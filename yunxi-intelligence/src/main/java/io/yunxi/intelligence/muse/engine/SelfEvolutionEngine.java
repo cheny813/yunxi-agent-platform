@@ -6,6 +6,7 @@ import io.yunxi.intelligence.muse.model.EvalReport;
 import io.yunxi.intelligence.muse.model.EvolveOutcome;
 import io.yunxi.intelligence.muse.prune.SkillPruner;
 import io.yunxi.intelligence.muse.refine.SkillRefiner;
+import io.yunxi.intelligence.muse.storage.SkillContentStore;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import lombok.RequiredArgsConstructor;
@@ -30,6 +31,8 @@ public class SelfEvolutionEngine {
     private final SkillRefiner refiner;
     private final SkillPruner pruner;
     private final EvolutionConfig config;
+    /** 技能正文共享存储：入口拉取最新正文、出口发布进化结果（cluster 下为对象存储）。 */
+    private final SkillContentStore skillContentStore;
 
     /** 暴露内部 {@link SkillPruner}，供治理工具（如 {@code SkillPruneTool}）在自进化闭环后触发剪枝。 */
     public SkillPruner getPruner() { return pruner; }
@@ -42,8 +45,9 @@ public class SelfEvolutionEngine {
      * @param initialContent  初始技能正文；为空时从 skillDir/SKILL.md 读取
      */
     public EvolveOutcome evolve(String skillName, String skillDir, String initialContent) {
+        // 入口：优先共享存储的最新正文（cluster 下各实例看到同一版本），无则回退调用方传入或本地磁盘。
         String content = (initialContent == null || initialContent.isBlank())
-                ? readDiskSkill(skillDir) : initialContent;
+                ? safeFetch(skillName, skillDir) : initialContent;
 
         EvolveOutcome outcome = EvolveOutcome.builder().skillName(skillName).build();
         int maxIter = config.getRefine().getMaxIterations();
@@ -87,7 +91,22 @@ public class SelfEvolutionEngine {
 
         outcome.setSucceeded(bestPass >= 1.0);
         outcome.setFinalContent(bestContent);
+        // 出口：把最优正文推回共享存储，供集群其他实例读取（local 实现写回本地目录，行为不变）。
+        if (bestContent != null && !bestContent.isBlank()) {
+            skillContentStore.publish(skillName, skillDir, bestContent);
+        }
         return outcome;
+    }
+
+    /** 共享存储拉取；无内容时回退本地磁盘，异常不阻断进化（降级为本地工作副本）。 */
+    private String safeFetch(String skillName, String skillDir) {
+        try {
+            String shared = skillContentStore.fetch(skillName, skillDir);
+            return shared == null || shared.isBlank() ? readDiskSkill(skillDir) : shared;
+        } catch (RuntimeException e) {
+            log.warn("[muse] skill={} 共享存储读取失败，回退本地磁盘: {}", skillName, e.getMessage());
+            return readDiskSkill(skillDir);
+        }
     }
 
     private String readDiskSkill(String skillDir) {

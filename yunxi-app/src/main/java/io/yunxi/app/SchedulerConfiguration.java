@@ -44,15 +44,37 @@ public class SchedulerConfiguration {
         return new YunxiSpringBeanJobFactory();
     }
 
+    /**
+     * standalone XXL 请求存储：进程内 Map。cluster 由 {@code RedisScheduledRequestStore} 提供共享实现，
+     * 两模式互斥，保证同一关切只有一个真相源。
+     */
+    @Bean
+    @org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+            name = "yunxi.cluster.mode", havingValue = "standalone", matchIfMissing = true)
+    public ScheduledRequestStore inMemoryScheduledRequestStore() {
+        return new InMemoryScheduledRequestStore();
+    }
+
     @Bean(destroyMethod = "shutdown")
     public YunxiAgentScheduler agentScheduler(
             SchedulerProperties properties,
             YunxiSpringBeanJobFactory jobFactory,
-            ScheduledJobExecutor executor) throws SchedulerException {
+            ScheduledJobExecutor executor,
+            ScheduledRequestStore scheduledRequestStore,
+            @org.springframework.beans.factory.annotation.Value("${yunxi.cluster.mode:standalone}") String clusterMode)
+            throws SchedulerException {
         // schedulerId 只作 JobDataMap 诊断标量，绝不作为 Quartz instanceName。
         String schedulerId = resolveSchedulerId(properties.getSchedulerId());
         if ("xxl-job".equalsIgnoreCase(properties.getBackend())) {
-            return new YunxiXxlJobScheduler(executor);
+            return new YunxiXxlJobScheduler(executor, scheduledRequestStore);
+        }
+        if ("cluster".equalsIgnoreCase(clusterMode) && properties.isEnabled()
+                && !"jdbc".equalsIgnoreCase(properties.getStore())) {
+            // 集群下 RAMJobStore 会让每个实例各自持有一份调度表 → 同一任务被多实例重复触发、
+            // 跨实例看不到/取消不掉任务（Quartz 官方集群方案是 JDBC JobStore + isClustered=true）。
+            // fail-fast：集群部署误配 ram 一律拒绝启动，避免生产重复调度。
+            throw new SchedulerException(
+                    "cluster mode requires scheduler store=jdbc (current=" + properties.getStore() + ")");
         }
         return new YunxiHarnessAgentScheduler(
                 createQuartzScheduler(properties, jobFactory), executor, schedulerId);

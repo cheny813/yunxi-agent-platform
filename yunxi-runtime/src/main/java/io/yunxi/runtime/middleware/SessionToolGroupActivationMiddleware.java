@@ -35,23 +35,34 @@ public class SessionToolGroupActivationMiddleware implements MiddlewareBase {
         this.registry = registry;
     }
 
+    /** 洋葱链层级：50，框架按 order 降序排列（外→内）：位于指标计数（90）之内、A2UI prompt（20）之外。 */
     @Override
     public int order() {
         return ORDER;
     }
 
+    /**
+     * 调用入口的会话级工具组补齐：
+     * ① 从本地配置镜像取该 Agent 的 build 期工具组（无配置则跳过）；
+     * ② 取本次调用作用域的 AgentState（经 resolveAgentState 保证并发安全，不用 agent.getAgentState()）；
+     * ③ 以并集语义并入 toolContext 的激活组——只增不删，既有激活组（含框架 meta tool 管理的）不受影响。
+     * 全程不碰共享 Toolkit 的可变标志，因此跨会话并发安全。
+     */
     @Override
     public Flux<AgentEvent> onAgent(
             Agent agent,
             RuntimeContext ctx,
             AgentInput input,
             Function<AgentInput, Flux<AgentEvent>> next) {
+        // ① 取本 Agent 的 canonical 工具组（build 期登记，本地只读镜像）。
         List<String> groups = registry.planFor(agent.getName());
         if (!groups.isEmpty()) {
+            // ② 用调用作用域的 state，避免并发下取到 agent 上的非线程安全共享 state。
             AgentState state = RuntimeContext.resolveAgentState(ctx, agent);
             if (state != null) {
                 ToolContextState toolContext = state.getToolContext();
                 if (toolContext != null) {
+                    // ③ 并集并入：补齐缺失组，不删除任何已激活组。
                     toolContext.addActivatedGroups(groups);
                 }
             }

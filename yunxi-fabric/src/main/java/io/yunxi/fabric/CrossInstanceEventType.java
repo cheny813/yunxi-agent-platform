@@ -12,6 +12,7 @@ package io.yunxi.fabric;
  *   <li>{@link #AGENT_DEF_CHANGED} — Agent 定义（agents dataId）快照发生增删改。</li>
  *   <li>{@link #TENANT_CONFIG_CHANGED} — 租户配置或租户→Agent 分配（allocation / tenants dataId）变更。</li>
  *   <li>{@link #SHARD_REBALANCE} — 实例成员集发生变更（上线 / 下线），需重算分片环。</li>
+ *   <li>{@link #MCP_RECOVERED} — 构建期不可达的 MCP 服务器恢复，所有实例须重新布建受影响 Agent。</li>
  * </ul>
  *
  * <p>新增事件类型必须在此登记；订阅方对未识别的 {@code type} 一律安全忽略，保证契约向前兼容。
@@ -25,5 +26,8 @@ public enum CrossInstanceEventType {
     TENANT_CONFIG_CHANGED,
 
     /** 实例成员集变更，需重算分片环。 */
-    SHARD_REBALANCE
+    SHARD_REBALANCE,
+
+    /** 构建期不可达的 MCP 服务器恢复：广播让所有实例重新布建，避免各实例 pending 表分叉。 */
+    MCP_RECOVERED
 }

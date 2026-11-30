@@ -57,7 +57,7 @@ class SelfEvolutionEngineTest {
         config.getRefine().setStopOnNoProgress(true);
         when(evaluator.evaluate(anyString(), anyString())).thenReturn(report(2, 0));
 
-        SelfEvolutionEngine engine = new SelfEvolutionEngine(evaluator, refiner, pruner, config);
+        SelfEvolutionEngine engine = new SelfEvolutionEngine(evaluator, refiner, pruner, config, new io.yunxi.intelligence.muse.storage.LocalSkillContentStore());
         EvolveOutcome outcome = engine.evolve("skill", "/dir", "initial");
 
         assertTrue(outcome.isSucceeded());
@@ -76,7 +76,7 @@ class SelfEvolutionEngineTest {
         when(refiner.refine(anyString(), anyString(), any(), anyInt())).thenReturn("refined");
         when(refiner.persist(any(), any(), any())).thenReturn(true);
 
-        SelfEvolutionEngine engine = new SelfEvolutionEngine(evaluator, refiner, pruner, config);
+        SelfEvolutionEngine engine = new SelfEvolutionEngine(evaluator, refiner, pruner, config, new io.yunxi.intelligence.muse.storage.LocalSkillContentStore());
         EvolveOutcome outcome = engine.evolve("skill", "/dir", "initial");
 
         assertFalse(outcome.isSucceeded());
@@ -95,7 +95,7 @@ class SelfEvolutionEngineTest {
         when(refiner.refine(anyString(), anyString(), any(), anyInt())).thenReturn("refined");
         when(refiner.persist(any(), any(), any())).thenReturn(true);
 
-        SelfEvolutionEngine engine = new SelfEvolutionEngine(evaluator, refiner, pruner, config);
+        SelfEvolutionEngine engine = new SelfEvolutionEngine(evaluator, refiner, pruner, config, new io.yunxi.intelligence.muse.storage.LocalSkillContentStore());
         EvolveOutcome outcome = engine.evolve("skill", "/dir", "initial");
 
         assertFalse(outcome.isSucceeded());

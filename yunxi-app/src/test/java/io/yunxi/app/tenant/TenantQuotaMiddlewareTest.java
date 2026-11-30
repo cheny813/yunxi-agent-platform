@@ -66,6 +66,17 @@ class TenantQuotaMiddlewareTest {
     }
 
     @Test
+    void decrScriptNeverLeavesNegativeConcurrentKey() {
+        // 回归：并发 key 在 Agent 运行超过 TTL（3600s）后过期，DECR 对不存在的 key
+        // 会创建负值且无 TTL，导致后续 INCR 得 0/-1，配额永久失效。
+        // 修复脚本必须在减到 ≤0 时删除 key，保证并发计数永不为负。
+        String script = TenantQuotaMiddleware.decrementScript();
+        assertThat(script).contains("decr");
+        assertThat(script).contains("del");
+        assertThat(script).contains("<= 0");
+    }
+
+    @Test
     void overDailyRequestLimit_throws() {
         TenantQuotaProperties props = new TenantQuotaProperties();
         props.setTenants(Map.of("t1", new TenantQuota(10L, null, null)));

@@ -6,57 +6,61 @@ import io.agentscope.core.event.AgentEvent;
 import io.agentscope.core.middleware.ActingInput;
 import io.agentscope.core.middleware.MiddlewareBase;
 import io.agentscope.core.middleware.ModelCallInput;
-import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
-import io.github.resilience4j.circuitbreaker.CircuitBreaker;
-import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
-import io.github.resilience4j.ratelimiter.RateLimiter;
-import io.github.resilience4j.ratelimiter.RateLimiterConfig;
+import io.agentscope.core.model.Model;
 import io.yunxi.capability.ModelRoutingPolicy;
 import io.yunxi.capability.RoutedModel;
 import io.yunxi.observability.AuditEvent;
 import io.yunxi.observability.AuditSink;
 import io.yunxi.observability.MetricRegistry;
-import java.time.Duration;
-import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import reactor.core.publisher.Flux;
 
 /**
- * 韧性中间件（order=200，最内层，紧贴核心执行）。
+ * 韧性中间件（order=200，位于洋葱链<strong>最外层</strong>——框架按 order 降序排列，数值越大越先拦截）。
  *
- * <p>职责：在模型调用与工具执行两个热点处施加限流与熔断，并复用 {@link ModelRoutingPolicy} 在熔断时决策兜底模型，
- * 闭环「故障转移 / 熔断缺失」内核缺口（内核提供模型实例但不提供跨调用韧性编排）。
+ * <p>职责：在模型调用与工具执行两个热点施加<strong>集群级</strong>限流与熔断，并在熔断打开时复用
+ * {@link ModelRoutingPolicy} 决策兜底模型，闭环「故障转移 / 熔断缺失」内核缺口。
  *
- * <p>设计要点：
+ * <p><strong>架构立场：集群是唯一部署形态。</strong>限流计数与熔断状态的唯一真相在共享后端
+ * （{@link ResilienceState}，生产由 Redis 实现），每个实例不再持有进程内 Resilience4j 状态——
+ * 否则同一配额被 N 个实例各算一遍、熔断在 A 实例打开而 B 实例继续放行，这在生产集群中必然出错。
+ * 因此本类只有一个构造器、一个状态来源，不存在「standalone 兜底」的第二条路径。
+ *
+ * <p>执行语义：
  * <ul>
- *   <li>限流：每个 {@code 模型} / {@code 工具} 维度独立 RateLimiter，超出即快速失败（Flux.error）。</li>
- *   <li>熔断：失败率超阈值后进入 OPEN，后续请求直接快速失败，避免对故障下游的无效重试风暴。</li>
- *   <li>故障转移：熔断打开时咨询路由策略取兜底模型 id，落指标与审计；真实模型切换由运行时装配完成。</li>
+ *   <li>限流维度：{@code model:<agent>:<model>} 与 {@code acting:<agent>}，集群内所有实例共享同一计数窗口。</li>
+ *   <li>熔断判定：调用前查共享状态；任一实例打开的熔断对全体生效，后续请求快速失败，避免故障下游的重试风暴。</li>
+ *   <li>结果回写：成功/失败经 {@link ResilienceState#recordOutcome} 原子更新共享滑动窗口，驱动状态机。</li>
+ *   <li>故障转移：熔断打开时由路由策略取兜底模型 id 并落审计；真实模型切换由运行时装配完成，本类不自行换模型。</li>
  * </ul>
  *
- * <p>本中间件只做协议无关的「保护 + 决策」，绝不持有任何横切语义的第二条真相。
+ * <p>本中间件只做协议无关的「保护 + 决策」，不持有任何横切语义的第二份真相，天然集群安全。
  */
 public class ResilienceMiddleware implements MiddlewareBase {
 
+    /** 度量入口：限流拒绝 / 熔断打开 / 故障转移均计数，不记录内容。 */
     private final MetricRegistry metricRegistry;
+    /** 审计汇点：熔断触发故障转移时落一条决策审计。 */
     private final AuditSink auditSink;
+    /** 模型路由策略：熔断打开时咨询兜底模型，真实切换由运行时装配完成。 */
     private final ModelRoutingPolicy routingPolicy;
+    /** 外部化阈值：限流/熔断参数的单一真相源，默认等于历史硬编码值。 */
     private final ResilienceThresholds thresholds;
-
-    private final ConcurrentHashMap<String, CircuitBreaker> circuitBreakers = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, RateLimiter> rateLimiters = new ConcurrentHashMap<>();
+    /** 集群韧性状态：限流计数与熔断状态的唯一真相，构造期必需注入。 */
+    private final ResilienceState state;
 
     public ResilienceMiddleware(
             MetricRegistry metricRegistry,
             AuditSink auditSink,
             ModelRoutingPolicy routingPolicy,
-            ResilienceThresholds thresholds) {
+            ResilienceThresholds thresholds,
+            ResilienceState state) {
         this.metricRegistry = metricRegistry;
         this.auditSink = auditSink;
         this.routingPolicy = routingPolicy;
         this.thresholds = thresholds;
+        this.state = state;
     }
 
     @Override
@@ -64,30 +68,34 @@ public class ResilienceMiddleware implements MiddlewareBase {
         return 200;
     }
 
+    /**
+     * 模型调用保护：先限流、再查集群熔断、执行后回写结果；熔断打开时触发故障转移决策。
+     */
     @Override
     public Flux<AgentEvent> onModelCall(
             Agent agent,
             RuntimeContext ctx,
             ModelCallInput input,
             Function<ModelCallInput, Flux<AgentEvent>> next) {
-        String key = "model:" + agent.getName() + ":" + input.model().getModelName();
-        if (!permit(key)) {
+        Model model = input.model();
+        String key = "model:" + agent.getName() + ":" + (model == null ? "unknown" : model.getModelName());
+        if (!state.acquirePermission(key, thresholds.limitForPeriod(), thresholds.limitRefreshSeconds())) {
+            metricRegistry.incrementCounter("model.call.rate_limited");
             return Flux.error(new RuntimeException("resilience rejected model call: " + key));
         }
-        CircuitBreaker cb = circuitBreaker(key);
-        if (!cb.tryAcquirePermission()) {
+        if (state.isCircuitOpen(key)) {
             metricRegistry.incrementCounter("model.call.circuit_open");
-            return Flux.error(CallNotPermittedException.createCallNotPermittedException(cb));
+            maybeFailover(key, agent, ctx, model == null ? "unknown" : model.getModelName());
+            return Flux.error(new RuntimeException("resilience circuit open: " + key));
         }
-        long start = System.nanoTime();
         return next.apply(input)
-                .doOnComplete(() -> cb.onSuccess(System.nanoTime() - start, java.util.concurrent.TimeUnit.NANOSECONDS))
-                .doOnError(error -> {
-                    cb.onError(System.nanoTime() - start, java.util.concurrent.TimeUnit.NANOSECONDS, error);
-                    maybeFailover(key, agent, ctx, input.model().getModelName(), cb, error);
-                });
+                .doOnComplete(() -> recordOutcome(key, true))
+                .doOnError(error -> recordOutcome(key, false));
     }
 
+    /**
+     * 工具执行保护：与模型调用同构，按 Agent 维度共享限流与熔断状态。
+     */
     @Override
     public Flux<AgentEvent> onActing(
             Agent agent,
@@ -95,41 +103,31 @@ public class ResilienceMiddleware implements MiddlewareBase {
             ActingInput input,
             Function<ActingInput, Flux<AgentEvent>> next) {
         String key = "acting:" + agent.getName();
-        if (!permit(key)) {
+        if (!state.acquirePermission(key, thresholds.limitForPeriod(), thresholds.limitRefreshSeconds())) {
+            metricRegistry.incrementCounter("tool.call.rate_limited");
             return Flux.error(new RuntimeException("resilience rejected tool execution: " + key));
         }
-        CircuitBreaker cb = circuitBreaker(key);
-        if (!cb.tryAcquirePermission()) {
+        if (state.isCircuitOpen(key)) {
             metricRegistry.incrementCounter("tool.call.circuit_open");
-            return Flux.error(CallNotPermittedException.createCallNotPermittedException(cb));
+            maybeFailover(key, agent, ctx, "tool");
+            return Flux.error(new RuntimeException("resilience circuit open: " + key));
         }
-        long start = System.nanoTime();
         return next.apply(input)
-                .doOnComplete(() -> cb.onSuccess(System.nanoTime() - start, java.util.concurrent.TimeUnit.NANOSECONDS))
-                .doOnError(error -> {
-                    cb.onError(System.nanoTime() - start, java.util.concurrent.TimeUnit.NANOSECONDS, error);
-                    maybeFailover(key, agent, ctx, "tool", cb, error);
-                });
+                .doOnComplete(() -> recordOutcome(key, true))
+                .doOnError(error -> recordOutcome(key, false));
     }
 
-    private boolean permit(String key) {
-        RateLimiter limiter =
-                rateLimiters.computeIfAbsent(key, k -> RateLimiter.of(k, rateLimiterConfig()));
-        return limiter.acquirePermission();
+    /** 把一次调用结果写入共享熔断状态机；阈值参数由外部化配置单一来源提供。 */
+    private void recordOutcome(String key, boolean success) {
+        state.recordOutcome(key, success,
+                thresholds.failureRateThreshold(), thresholds.slidingWindowSize(), thresholds.waitOpenSeconds());
     }
 
-    private CircuitBreaker circuitBreaker(String key) {
-        return circuitBreakers.computeIfAbsent(key, k -> CircuitBreaker.of(k, circuitBreakerConfig()));
-    }
-
-    private void maybeFailover(
-            String key,
-            Agent agent,
-            RuntimeContext ctx,
-            String primary,
-            CircuitBreaker cb,
-            Throwable error) {
-        if (routingPolicy == null || cb.getState() != CircuitBreaker.State.OPEN) {
+    /**
+     * 熔断打开时的故障转移决策：只咨询策略、落指标与审计，不自行切换模型。
+     */
+    private void maybeFailover(String key, Agent agent, RuntimeContext ctx, String primary) {
+        if (routingPolicy == null) {
             return;
         }
         RoutedModel routed = routingPolicy.route(agent.getName(), "", ctx);
@@ -145,23 +143,6 @@ public class ResilienceMiddleware implements MiddlewareBase {
                         "key", key,
                         "primary", primary,
                         "fallback", routed.fallbackModelIds().get(0))));
-    }
-
-    RateLimiterConfig rateLimiterConfig() {
-        return RateLimiterConfig.custom()
-                .limitForPeriod(thresholds.limitForPeriod())
-                .limitRefreshPeriod(Duration.ofSeconds(thresholds.limitRefreshSeconds()))
-                .timeoutDuration(Duration.ofMillis(0))
-                .build();
-    }
-
-    CircuitBreakerConfig circuitBreakerConfig() {
-        return CircuitBreakerConfig.custom()
-                .failureRateThreshold(thresholds.failureRateThreshold())
-                .slidingWindowType(CircuitBreakerConfig.SlidingWindowType.COUNT_BASED)
-                .slidingWindowSize(thresholds.slidingWindowSize())
-                .waitDurationInOpenState(Duration.ofSeconds(thresholds.waitOpenSeconds()))
-                .build();
     }
 
     private static String orEmpty(String value) {

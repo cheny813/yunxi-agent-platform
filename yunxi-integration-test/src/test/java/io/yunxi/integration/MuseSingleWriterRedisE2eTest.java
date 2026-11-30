@@ -96,8 +96,10 @@ class MuseSingleWriterRedisE2eTest {
         configB = new RedisDistributedRuntimeConfig(templateB, KEY_PREFIX);
 
         ModelFactory unusedModelFactory = modelId -> null;
-        refinerA = new SkillRefiner(unusedModelFactory, emptyRepoProvider(), new EvolutionConfig(), configA);
-        refinerB = new SkillRefiner(unusedModelFactory, emptyRepoProvider(), new EvolutionConfig(), configB);
+        io.yunxi.intelligence.muse.storage.SkillContentStore localStore =
+                new io.yunxi.intelligence.muse.storage.LocalSkillContentStore();
+        refinerA = new SkillRefiner(unusedModelFactory, emptyRepoProvider(), new EvolutionConfig(), configA, localStore);
+        refinerB = new SkillRefiner(unusedModelFactory, emptyRepoProvider(), new EvolutionConfig(), configB, localStore);
 
         try {
             skillDir = Files.createTempDirectory("muse-e2e-skill");

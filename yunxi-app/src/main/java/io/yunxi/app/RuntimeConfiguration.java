@@ -78,7 +78,8 @@ import io.yunxi.app.im.YunxiChannelRuntimeContextResolver;
 import io.yunxi.runtime.middleware.ChatAuditMiddleware;
 import io.yunxi.runtime.middleware.HitlMiddleware;
 import io.yunxi.runtime.middleware.IntentSignalMiddleware;
-import io.yunxi.runtime.middleware.OtelTracingMiddleware;
+import io.agentscope.core.tracing.OtelTracingMiddleware;
+import io.yunxi.runtime.middleware.InvocationMetricsMiddleware;
 import io.yunxi.runtime.middleware.ResilienceMiddleware;
 import io.yunxi.runtime.middleware.ResilienceThresholds;
 import io.yunxi.runtime.middleware.SessionToolGroupActivationMiddleware;
@@ -213,8 +214,14 @@ public class RuntimeConfiguration {
         return modelId -> ModelRegistry.resolve(modelId);
     }
 
-    /** 默认内存版审计事件出口。 */
+    /**
+     * standalone（开发/演示）审计出口：内存版。
+     * cluster 模式由 {@code RedisAuditSink}（@Component + @ConditionalOnProperty）提供唯一实现，
+     * 两条路径互斥，避免双 bean 歧义。
+     */
     @Bean
+    @org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+            name = "yunxi.cluster.mode", havingValue = "standalone", matchIfMissing = true)
     public AuditSink auditSink() {
         return new InMemoryAuditSink();
     }
@@ -231,17 +238,33 @@ public class RuntimeConfiguration {
         return new MicrometerMetricRegistry(meterRegistries.getIfAvailable(SimpleMeterRegistry::new));
     }
 
-    /** 默认内存版轨迹存储（保留插入序，供按时间回放）。 */
+    /**
+     * standalone（开发/演示）轨迹存储：内存版（保留插入序，供按时间回放）。
+     * cluster 模式由 {@code RedisTraceStore} 提供集群共享实现，互斥装配。
+     */
     @Bean
+    @org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+            name = "yunxi.cluster.mode", havingValue = "standalone", matchIfMissing = true)
     public TraceStore traceStore() {
         return new InMemoryTraceStore();
+    }
+
+    /**
+     * ResilienceState 装配兜底：仅当上下文未装配 Redis 实现（如独立上下文测试）时提供。
+     * 生产完整上下文总有 RedisResilienceState，本 bean 不激活；fail-open 不阻断业务。
+     */
+    @Bean
+    @org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean(io.yunxi.runtime.middleware.ResilienceState.class)
+    public io.yunxi.runtime.middleware.ResilienceState noOpResilienceState() {
+        return new io.yunxi.runtime.middleware.NoOpResilienceState();
     }
 
     @Bean
     public List<MiddlewareBase> protocolAgnosticMiddlewares(
             AuditSink auditSink, MetricRegistry metricRegistry, ModelRoutingPolicy modelRoutingPolicy,
             SessionToolGroupRegistry sessionToolGroupRegistry, TenantQuotaMiddleware tenantQuotaMiddleware,
-            ResilienceProperties resilienceProperties) {
+            ResilienceProperties resilienceProperties,
+            io.yunxi.runtime.middleware.ResilienceState resilienceState) {
         // 协议无关横切中间件在此统一装配（审计 / 追踪 / 人机协同 / 韧性 / 会话级工具组激活 / 租户配额 / 意图信号透传）。
         // 所有协议（web / A2A / AG-UI / Chat Completions）统一经此链；运行时装配点按 order 挂载。
         // 跨会话长期记忆已下沉为 AgentScope-Java 框架原生的 MEMORY.md（由框架组件扫描注册），
@@ -255,9 +278,13 @@ public class RuntimeConfiguration {
         return new ArrayList<>(List.of(
                 tenantQuotaMiddleware,
                 new ChatAuditMiddleware(auditSink),
-                new OtelTracingMiddleware(metricRegistry),
+                // 链路追踪用框架原生实现（含 span 父子链与 Reactor 上下文传播）；平台指标独立成件。
+                new OtelTracingMiddleware(),
+                new InvocationMetricsMiddleware(metricRegistry),
                 new HitlMiddleware(auditSink, metricRegistry),
-                new ResilienceMiddleware(metricRegistry, auditSink, modelRoutingPolicy, resilienceThresholds),
+                // 集群是唯一形态：限流/熔断状态由 RedisResilienceState 单一真相支撑，无进程内兜底。
+                new ResilienceMiddleware(metricRegistry, auditSink, modelRoutingPolicy, resilienceThresholds,
+                        resilienceState),
                 new SessionToolGroupActivationMiddleware(sessionToolGroupRegistry),
                 new IntentSignalMiddleware()));
     }
@@ -270,8 +297,10 @@ public class RuntimeConfiguration {
     @ConditionalOnProperty(name = "yunxi.cluster.mode", havingValue = "cluster")
     public DistributedRuntimeConfig clusterRuntimeConfig(
             StringRedisTemplate redisTemplate,
-            @Value("${yunxi.cluster.key-prefix:yunxi:}") String keyPrefix) {
-        return new RedisDistributedRuntimeConfig(redisTemplate, keyPrefix);
+            @Value("${yunxi.cluster.key-prefix:yunxi:}") String keyPrefix,
+            BaseStore unifiedBaseStoreFallback) {
+        // 会话状态/锁仍走 Redis；工作区/MEMORY/RAG/技能等文件统一走 BaseStore（一处配置）。
+        return new RedisDistributedRuntimeConfig(redisTemplate, keyPrefix, unifiedBaseStoreFallback);
     }
 
     /**
@@ -305,17 +334,30 @@ public class RuntimeConfiguration {
      */
     @Bean
     @ConditionalOnProperty(name = "yunxi.cluster.mode", havingValue = "standalone", matchIfMissing = true)
-    public DistributedRuntimeConfig standaloneRuntimeConfig() {
-        return new InMemoryDistributedRuntimeConfig();
+    public DistributedRuntimeConfig standaloneRuntimeConfig(BaseStore unifiedBaseStoreFallback) {
+        // 按类型注入唯一 BaseStore：完整上下文是 @Primary 的 FileStorageConfiguration.unifiedBaseStore，
+        // 独立上下文是本类 @ConditionalOnMissingBean 兜底 bean。两种形态下都只有一个真相。
+        return new InMemoryDistributedRuntimeConfig(unifiedBaseStoreFallback);
     }
 
     /**
-     * RAG 分块存储后端（框架共享存储抽象）。来自分布式运行时配置：分布式部署为框架 Redis 实现，
-     * 单机为内存实现。其存在使 RAG 检索平面（SharedStoreBackedDocumentChunkStore）按需装配。
+     * BaseStore 装配兜底：仅独立上下文（如 AnnotationConfigApplicationContext 集成测试）未扫到
+     * {@code FileStorageConfiguration} 时提供 InMemoryStore，保证所有文件功能有唯一后端。
+     * 完整 Spring Boot 上下文由 FileStorageConfiguration 提供 @Primary 的统一 bean，本 bean 不激活。
+     */
+    @Bean(name = "unifiedBaseStoreFallback")
+    @org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean(BaseStore.class)
+    public BaseStore unifiedBaseStoreFallback() {
+        return new io.agentscope.harness.agent.filesystem.remote.store.InMemoryStore();
+    }
+
+    /**
+     * RAG 分块存储后端：完整上下文取 @Primary 的 unifiedBaseStore（FileStorageConfiguration），
+     * 独立上下文取上面的 unifiedBaseStoreFallback；两者互斥，始终单一真相。
      */
     @Bean
-    public BaseStore documentChunkStoreBackend(DistributedRuntimeConfig config) {
-        return config.sharedChunkStore();
+    public BaseStore documentChunkStoreBackend(BaseStore unifiedBaseStoreFallback) {
+        return unifiedBaseStoreFallback;
     }
 
     /** 默认 AgentSpec 结构校验器。 */

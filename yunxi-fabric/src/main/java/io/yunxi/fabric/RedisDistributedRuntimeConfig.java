@@ -38,7 +38,21 @@ public class RedisDistributedRuntimeConfig implements DistributedRuntimeConfig {
      * @param redisTemplate 全局共享 StringRedisTemplate（必须挂载在全局 LettuceConnectionFactory 上）
      * @param keyPrefix Redis 键前缀
      */
+    /**
+     * 兼容构造器：自行装配 Redis BaseStore（旧行为，保留供既有测试/调用方）。
+     * 生产应改用 {@link #RedisDistributedRuntimeConfig(StringRedisTemplate, String, BaseStore)}，
+     * 让所有文件功能共用统一 BaseStore bean。
+     */
     public RedisDistributedRuntimeConfig(StringRedisTemplate redisTemplate, String keyPrefix) {
+        this(redisTemplate, keyPrefix, null);
+    }
+
+    /**
+     * 生产构造器：会话状态/锁仍走 Redis，文件存储（工作区/MEMORY/RAG/技能）由外部统一 {@link BaseStore} 提供。
+     *
+     * @param fileBaseStore 统一文件存储（s3/cos/local），为 null 时回退 Redis 实现（兼容）
+     */
+    public RedisDistributedRuntimeConfig(StringRedisTemplate redisTemplate, String keyPrefix, BaseStore fileBaseStore) {
         RedisConnectionFactory cf = redisTemplate.getConnectionFactory();
         if (!(cf instanceof LettuceConnectionFactory lcf)) {
             throw new IllegalStateException(
@@ -57,7 +71,10 @@ public class RedisDistributedRuntimeConfig implements DistributedRuntimeConfig {
                     "Unsupported Lettuce native client: " + nativeClient.getClass().getName());
         }
 
-        BaseStore baseStore = new YunxiRedisBaseStore(redisTemplate, keyPrefix);
+        // 文件存储统一由外部注入的 BaseStore 提供；null 仅兼容旧调用方（测试）回退 Redis 实现。
+        BaseStore baseStore = fileBaseStore != null
+                ? fileBaseStore
+                : new YunxiRedisBaseStore(redisTemplate, keyPrefix);
         this.sandboxGuard = new RedisSandboxExecutionGuard(redisTemplate, keyPrefix + "sandbox:lock:");
         this.distributedStore = DistributedStore.builder()
                 .agentStateStore(agentStateStore)

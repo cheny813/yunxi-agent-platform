@@ -111,22 +111,29 @@ public class A2aController {
             }
         }
         String tenant = resolveTenant(headers);
+        // resolveTenant 内 admit 已把租户与状态写入 ThreadLocal；先快照 status 供流式分支随订阅链传播。
+        io.yunxi.definition.TenantStatus admittedStatus = TenantContext.status();
+        allocation.assertAllowed(tenant, agentId);
+        AgentScopeA2aServer server = registry.get(agentId);
+        if (server == null) {
+            TenantContext.clear();
+            return ResponseEntity.notFound().build();
+        }
+        JsonRpcTransportWrapper transport =
+                server.getTransportWrapper(TransportProtocol.JSONRPC.asString(), JsonRpcTransportWrapper.class);
+        Object result = transport.handleRequest(body, headers, Map.of());
+        if (result instanceof Flux) {
+            @SuppressWarnings("unchecked")
+            Flux<JSONRPCResponse> flux = (Flux<JSONRPCResponse>) result;
+            Flux<ServerSentEvent<String>> sse =
+                    flux.map(response -> ServerSentEvent.<String>builder().data(toJson(response)).build());
+            // SSE 是 cold Flux，返回后才订阅；此处不能 finally clear，须把租户随订阅链传播，
+            // 否则异步执行时租户已被清空 → 存储键空间退化为共享（跨租户串写）。
+            TenantContext.clear();
+            return ResponseEntity.ok().contentType(MediaType.TEXT_EVENT_STREAM)
+                    .body(TenantContext.withTenant(sse, tenant, admittedStatus));
+        }
         try {
-            allocation.assertAllowed(tenant, agentId);
-            AgentScopeA2aServer server = registry.get(agentId);
-            if (server == null) {
-                return ResponseEntity.notFound().build();
-            }
-            JsonRpcTransportWrapper transport =
-                    server.getTransportWrapper(TransportProtocol.JSONRPC.asString(), JsonRpcTransportWrapper.class);
-            Object result = transport.handleRequest(body, headers, Map.of());
-            if (result instanceof Flux) {
-                @SuppressWarnings("unchecked")
-                Flux<JSONRPCResponse> flux = (Flux<JSONRPCResponse>) result;
-                Flux<ServerSentEvent<String>> sse =
-                        flux.map(response -> ServerSentEvent.<String>builder().data(toJson(response)).build());
-                return ResponseEntity.ok().contentType(MediaType.TEXT_EVENT_STREAM).body(sse);
-            }
             return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).body(toJson(result));
         } finally {
             TenantContext.clear();

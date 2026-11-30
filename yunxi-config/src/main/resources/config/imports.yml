@@ -33,4 +33,5 @@ spring:
       classpath:config/im.yml,
       classpath:config/scheduler.yml,
       classpath:config/resilience.yml,
-      classpath:config/tenant.yml
+      classpath:config/tenant.yml,
+      classpath:config/file-storage.yml

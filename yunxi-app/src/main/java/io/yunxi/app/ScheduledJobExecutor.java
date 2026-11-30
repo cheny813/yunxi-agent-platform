@@ -74,12 +74,18 @@ public class ScheduledJobExecutor {
         log.info("调度触发 agentId={} userId={} tenantId={} sessionId={}",
                 request.agentId(), userId, tenantId, sessionId);
 
-        Settle settle = TenantContext.withTenant(executionFacade.settle(command), tenantId, status).block();
-        if (settle == null) {
-            throw new IllegalStateException("scheduled execution returned no result for "
-                    + request.agentId());
+        try {
+            // withTenant 保证订阅链跨线程传播租户；block() 所在调用线程由 Reactor hook 恢复的 ThreadLocal
+            // 在此显式清理——admit 同步写入 + hook 恢复会让调用线程残留租户，线程池复用时会串租户。
+            Settle settle = TenantContext.withTenant(executionFacade.settle(command), tenantId, status).block();
+            if (settle == null) {
+                throw new IllegalStateException("scheduled execution returned no result for "
+                        + request.agentId());
+            }
+            return settle;
+        } finally {
+            TenantContext.clear();
         }
-        return settle;
     }
 
     private static String firstNonBlank(String value, String fallback) {

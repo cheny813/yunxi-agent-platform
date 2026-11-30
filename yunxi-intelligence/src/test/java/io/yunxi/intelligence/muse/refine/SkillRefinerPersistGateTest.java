@@ -49,7 +49,8 @@ class SkillRefinerPersistGateTest {
     }
 
     private SkillRefiner refiner() {
-        return new SkillRefiner(modelFactory, repoProvider, new EvolutionConfig(), runtimeConfig);
+        return new SkillRefiner(modelFactory, repoProvider, new EvolutionConfig(), runtimeConfig,
+                new io.yunxi.intelligence.muse.storage.LocalSkillContentStore());
     }
 
     @Test

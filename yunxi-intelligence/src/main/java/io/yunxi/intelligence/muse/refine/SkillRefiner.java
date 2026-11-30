@@ -15,13 +15,10 @@ import io.agentscope.harness.agent.gateway.TurnBusyException;
 import io.agentscope.harness.agent.gateway.TurnLease;
 import io.yunxi.intelligence.muse.config.EvolutionConfig;
 import io.yunxi.intelligence.muse.model.EvalReport;
+import io.yunxi.intelligence.muse.storage.SkillContentStore;
 import io.yunxi.runtime.ModelFactory;
 import io.yunxi.runtime.DistributedRuntimeConfig;
 import io.yunxi.intelligence.muse.model.TestCaseResult;
-import java.io.IOException;
-import java.io.UncheckedIOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import org.springframework.beans.factory.ObjectProvider;
@@ -35,9 +32,8 @@ import reactor.core.publisher.Flux;
  * 技能精炼器：按评估报告的失败反馈，让 LLM 修补技能正文。
  *
  * <p>仅做「评估反馈 -> 修补技能正文」这一 AgentScope 不覆盖的环节；
- * 模型调用复用 AgentScope 的 {@link Model#stream}，技能持久化复用 AgentScope 的
- * {@link AgentSkillRepository}。修补后的正文始终写回磁盘（评估器读磁盘跑测试），
- * 若已配置技能仓库则同时入库，供运行时加载。</p>
+ * 模型调用复用 AgentScope 的 {@link Model#stream}，技能持久化经 {@link SkillContentStore}
+ * （local=本地磁盘供评估器读测试 / s3=共享对象存储供集群），若已配置技能仓库则同时入库，供运行时加载。</p>
  */
 @Slf4j
 @Component
@@ -49,6 +45,8 @@ public class SkillRefiner {
     private final ObjectProvider<AgentSkillRepository> repoProvider;
     private final EvolutionConfig config;
     private final DistributedRuntimeConfig runtimeConfig;
+    /** 技能正文存储（local=本地文件 / s3=对象存储），统一写路径，避免直写本机磁盘造成集群分叉。 */
+    private final SkillContentStore skillContentStore;
 
     /** 技能演进写锁键前缀：按「技能名」粒度互斥，tenant 前缀位预留（默认 default）。 */
     private static final String SKILL_LOCK_PREFIX = "muse:skill:default:";
@@ -109,15 +107,9 @@ public class SkillRefiner {
     }
 
     private void writeAll(String skillName, String content, String skillDir) {
-        if (skillDir != null && !skillDir.isBlank()) {
-            try {
-                Path dir = Path.of(skillDir);
-                Files.createDirectories(dir);
-                Files.writeString(dir.resolve("SKILL.md"), content);
-            } catch (IOException e) {
-                throw new UncheckedIOException("技能正文写回磁盘失败: " + skillName, e);
-            }
-        }
+        // 统一走 SkillContentStore：local 实现写本地目录（评估器本地读测试不受影响），
+        // s3/cos 实现写共享对象存储；杜绝直写本机磁盘造成的集群分叉。
+        skillContentStore.publish(skillName, skillDir, content);
         AgentSkillRepository repo = repoProvider.getIfAvailable();
         if (repo != null) {
             AgentSkill skill = AgentSkill.builder()

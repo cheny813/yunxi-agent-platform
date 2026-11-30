@@ -82,6 +82,9 @@ class AgentProvisionerRecoveryTest {
         verify(gateway, times(1)).registerAgent(any(), any());
 
         // 探活：mcp1 恢复 → 换装，新实例替换四处真相源，主 Agent 重新绑定
+        // fail-open 也走 ConfigCenter 最新 spec（统一真相源），需 stub loadSpec。
+        when(loader.loadSpec("a")).thenReturn(java.util.Optional.of(spec()));
+        when(shardResolver.owns("a")).thenReturn(true);
         when(mcpDirectory.probe("mcp1")).thenReturn(true);
         p.probeAndRebuild();
         verify(gateway).registerAgent("a", agentA2);
@@ -91,6 +94,42 @@ class AgentProvisionerRecoveryTest {
         // 恢复完成：待换装清空，再次探活不重复重建
         p.probeAndRebuild();
         verify(configurer, times(2)).configureDetailed(any());
+    }
+
+    @Test
+    void reprovisionSingleAgentOnlyRebuildsTarget() {
+        // 独立桩：只精确重建 "a"，不先全量 provision，避免 configureDetailed 序列桩被消费。
+        when(loader.loadSpec("a")).thenReturn(java.util.Optional.of(spec()));
+        when(shardResolver.owns("a")).thenReturn(true);
+        when(configurer.configureDetailed(any()))
+                .thenReturn(new AgentConfigurer.ProvisionedAgent(agentA, List.of()));
+        AgentProvisioner p = new AgentProvisioner(loader, configurer, agui, a2a, gateway, List.of(),
+                adminRegistry, startupGate, shardResolver, mcpDirectory,
+                "localhost", 8080, "/a2a");
+
+        p.reprovisionSingleAgent("a");
+
+        // 只构建目标 1 次；b 从未被查询/构建/注册。
+        verify(configurer, times(1)).configureDetailed(any());
+        verify(gateway).registerAgent(org.mockito.ArgumentMatchers.eq("a"),
+                org.mockito.ArgumentMatchers.any());
+        verify(gateway, org.mockito.Mockito.never()).registerAgent(
+                org.mockito.ArgumentMatchers.eq("b"), org.mockito.ArgumentMatchers.any());
+        verify(loader, org.mockito.Mockito.never()).loadAllSpecs();
+    }
+
+    @Test
+    void reprovisionSingleAgentNoopForUnknownOrForeignAgent() {
+        AgentProvisioner p = provisioner();
+        when(loader.loadSpec("unknown")).thenReturn(java.util.Optional.empty());
+        p.reprovisionSingleAgent("unknown");
+        verify(configurer, org.mockito.Mockito.never()).configureDetailed(any());
+
+        // 非本实例分片：加载到了 spec 也不构建。
+        when(loader.loadSpec("foreign")).thenReturn(java.util.Optional.of(spec()));
+        when(shardResolver.owns("foreign")).thenReturn(false);
+        p.reprovisionSingleAgent("foreign");
+        verify(configurer, org.mockito.Mockito.never()).configureDetailed(any());
     }
 
     @Test

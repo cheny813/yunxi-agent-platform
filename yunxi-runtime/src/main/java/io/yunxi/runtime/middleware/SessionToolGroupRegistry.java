@@ -23,14 +23,24 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public class SessionToolGroupRegistry {
 
+    /**
+     * Agent 名 → build 期装配的工具组名列表。
+     * 本地 ConcurrentHashMap 而非 Redis：这是「配置镜像」——每个实例 build Agent 时都从同一份 AgentSpec
+     * 重写本实例条目，内容是配置的确定性派生，不是跨实例共享的运行态，故无集群一致性问题。
+     */
     private final Map<String, List<String>> plans = new ConcurrentHashMap<>();
 
-    /** 登记某 Agent 的 build 期工具组名（build 期调用一次）。 */
+    /**
+     * 登记某 Agent 的 build 期工具组名（AgentConfigurer 构建 Agent 时调用一次）。
+     * 列表做不可变拷贝，防止外部后续修改污染注册表。
+     */
     public void register(String agentName, List<String> activeGroups) {
         plans.put(agentName, List.copyOf(activeGroups));
     }
 
-    /** 返回该 Agent 的 yunxi 托管工具组名；未知 Agent 返回空列表（中间件据此跳过）。 */
+    /**
+     * 返回该 Agent 的 yunxi 托管工具组名；未知 Agent 返回空列表，中间件据此跳过会话回写。
+     */
     public List<String> planFor(String agentName) {
         return plans.getOrDefault(agentName, List.of());
     }

@@ -332,7 +332,7 @@ POST /api/mcp/servers?name=nutrition
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
-| `type` | string | 是 | 传输方式：`sse` / `stdio` / `streamable-http` |
+| `transport` | string | 是 | 传输方式：`sse` / `stdio` / `streamable-http`（字段名以 `McpServerConfig.transport` 为准，不是 `type`） |
 | `url` | string | sse/http 必填 | 服务器地址 |
 | `command` | string | stdio 必填 | 启动命令 |
 | `args` | array | stdio 可选 | 启动参数 |
@@ -366,7 +366,7 @@ curl -X POST "http://localhost:40001/api/mcp/servers?name=nutrition" \
 **注销一个服务器**
 
 ```http
-DELETE /api/mcp/servers/{name}
+DELETE /api/mcp/servers?name={name}
 ```
 
 从目录与 Naming 中移除，并卸载对应工具组。返回：

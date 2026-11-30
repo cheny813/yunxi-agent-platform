@@ -24,8 +24,11 @@ import org.springframework.stereotype.Component;
  * 分布式部署走框架 Redis 实现，单机走内存实现，
  * 共用同一存储抽象，不引入第二份分块存储真相源。</p>
  *
- * <p>检索为轻量「关键词命中率 × 时间衰减」融合打分（与原非向量行为一致：原实现以 null embedding 入参，
- * 实际依赖关键词 / 元数据融合而非稠密向量）。</p>
+ * <p><strong>多租户物理隔离</strong>：namespace = {@code ["yunxi-rag", tenant, collection]}，tenant 纳入存储层级，
+ * 检索只扫本租户 namespace——不做"混存 + 内存按 tenant 字段过滤"（那会留下越权面）。
+ * 按用户裁决不迁移旧数据：旧 key（平铺 namespace）不再可见。
+ *
+ * <p>检索为轻量「关键词命中率 × 时间衰减」融合打分。</p>
  */
 @Component
 @ConditionalOnProperty(name = "yunxi.rag.enabled", havingValue = "true", matchIfMissing = true)
@@ -33,7 +36,6 @@ import org.springframework.stereotype.Component;
 @ConditionalOnMissingBean(DocumentChunkStore.class)
 public class SharedStoreBackedDocumentChunkStore implements DocumentChunkStore {
 
-    private static final List<String> NAMESPACE = List.of("yunxi-rag");
     private static final Pattern TOKEN = Pattern.compile("[\\w\\u4e00-\\u9fff]+");
     private static final double HALF_LIFE_HOURS = 24.0;
 
@@ -53,15 +55,17 @@ public class SharedStoreBackedDocumentChunkStore implements DocumentChunkStore {
         value.put("content", chunk.content());
         value.put("ttlDays", chunk.ttlDays());
         value.put("createdAt", chunk.createdAt().toEpochMilli());
-        store.put(List.of("yunxi-rag", chunk.collection()), chunk.id(), value);
+        store.put(namespace(chunk.tenant(), chunk.collection()), chunk.id(), value);
     }
 
     @Override
     public void delete(String chunkId) {
-        for (StoreItem item : store.search(NAMESPACE, 0, Integer.MAX_VALUE)) {
+        // 按前缀扫全部分块 namespace（管理操作，非租户数据检索），从 value 读 tenant/collection 精确删除。
+        for (StoreItem item : store.search(List.of("yunxi-rag"), 0, Integer.MAX_VALUE)) {
             if (chunkId.equals(item.key())) {
                 String collection = (String) item.value().get("collection");
-                store.delete(List.of("yunxi-rag", collection), chunkId);
+                String tenant = (String) item.value().get("tenant");
+                store.delete(namespace(tenant, collection), chunkId);
                 return;
             }
         }
@@ -70,13 +74,23 @@ public class SharedStoreBackedDocumentChunkStore implements DocumentChunkStore {
     @Override
     public List<DocumentChunk> findAll(String tenant) {
         List<DocumentChunk> result = new ArrayList<>();
-        for (StoreItem item : store.search(NAMESPACE, 0, Integer.MAX_VALUE)) {
+        // 物理隔离：只扫本租户 namespace，不再全量扫描后内存过滤。
+        for (StoreItem item : store.search(List.of("yunxi-rag", safeTenant(tenant)), 0, Integer.MAX_VALUE)) {
             DocumentChunk c = toChunk(item);
             if (Objects.equals(c.tenant(), tenant)) {
                 result.add(c);
             }
         }
         return result;
+    }
+
+    /** 构造租户隔离 namespace。 */
+    private static List<String> namespace(String tenant, String collection) {
+        return List.of("yunxi-rag", safeTenant(tenant), collection);
+    }
+
+    private static String safeTenant(String tenant) {
+        return tenant == null || tenant.isBlank() ? "default" : tenant;
     }
 
     @Override

@@ -60,6 +60,23 @@ class RuntimePlaneWiringTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void tracingUsesFrameworkNativeMiddlewareAndMetricsSeparated() {
+        java.util.List<io.agentscope.core.middleware.MiddlewareBase> chain =
+                (java.util.List<io.agentscope.core.middleware.MiddlewareBase>)
+                        context.getBean("protocolAgnosticMiddlewares");
+        // 框架原生追踪中间件应真实进入装配链；yunxi 同名平行实现应彻底消失（铁律一：命名主权）。
+        assertTrue(chain.stream().anyMatch(m -> m.getClass().getName()
+                        .equals("io.agentscope.core.tracing.OtelTracingMiddleware")),
+                "链路追踪应改用 AgentScope-Java 框架原生 OtelTracingMiddleware");
+        assertTrue(chain.stream().anyMatch(m -> m instanceof io.yunxi.runtime.middleware.InvocationMetricsMiddleware),
+                "指标计数应独立为 InvocationMetricsMiddleware 中间件");
+        assertFalse(chain.stream().anyMatch(m -> m.getClass().getName()
+                        .equals("io.yunxi.runtime.middleware.OtelTracingMiddleware")),
+                "yunxi 同名平行追踪中间件必须从装配链移除");
+    }
+
+    @Test
     void ragEnabledByDefaultRegistersStoreAndToolRegistrar() {
         assertTrue(context.getBeanNamesForType(DocumentChunkStore.class).length > 0,
                 "RAG 默认启用，应注册 DocumentChunkStore 实现（共享存储后端）");

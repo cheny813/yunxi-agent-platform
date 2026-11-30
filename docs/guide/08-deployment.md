@@ -50,6 +50,8 @@
         │   共享存储层         │
         │  MySQL (主从)        │
         │  Redis (哨兵/集群)   │
+        │  对象存储(OBS/COS/   │
+        │   RustFS/MinIO)      │
         └─────────────────────┘
 ```
 
@@ -57,6 +59,17 @@
 - 无状态服务，可水平扩展
 - 共享存储，节点间共享
 - 负载均衡，故障自动转移
+
+**集群必需配置**（`yunxi.cluster.mode=cluster`）：
+| 关切 | 后端 | 配置项 |
+|---|---|---|
+| 限流 / 熔断 | Redis 共享计数 | `RedisResilienceState`（自动装配） |
+| 租户配额 / 会话闸门 | Redis | `config/tenant.yml` |
+| 审计 / 轨迹 | Redis | `RedisAuditSink` / `RedisTraceStore`（自动装配） |
+| 文件（工作区 / MEMORY / RAG 分块 / 技能正文） | 对象存储 | `yunxi.file-storage.backend=s3|cos` + bucket/endpoint/凭证（见 `config/file-storage.yml`） |
+| 配置中心 / AgentSpec | Nacos | `config/nacos.yml` |
+
+> 文件存储是**一处配置、一个 BaseStore**：`local` 仅开发验证；生产集群必须配 s3/cos，否则各实例文件副本分叉。会话状态/锁/计数仍走 Redis，与文件职责分离。
 
 > 平台采用 AP 取向（可用性 + 分区容错，最终一致性），适合多副本水平扩展场景。
 

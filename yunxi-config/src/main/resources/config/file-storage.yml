@@ -1,0 +1,19 @@
+# ============================================================
+# 文件存储（唯一配置入口）
+# ============================================================
+# 所有涉及文件的共享功能统一由此开关决定后端：
+#   Agent 工作区 / MEMORY.md / RAG 分块 / MUSE 技能正文
+# backend：
+#   local —— 进程内内存存储（默认，仅开发/单实例验证；多副本会分叉）
+#   s3   —— S3 兼容对象存储（华为 OBS / RustFS / MinIO）
+#   cos  —— 腾讯 COS（S3 兼容协议，endpoint 填 COS 区域端点）
+# 生产集群必须配 s3/cos + bucket + 凭证（环境变量注入，源码零明文）。
+yunxi:
+  file-storage:
+    backend: ${YUNXI_FILE_STORAGE_BACKEND:local}
+    bucket: ${YUNXI_FILE_STORAGE_BUCKET:}
+    key-prefix: ${YUNXI_FILE_STORAGE_KEY_PREFIX:yunxi/files/}
+    endpoint: ${YUNXI_FILE_STORAGE_ENDPOINT:}
+    region: ${YUNXI_FILE_STORAGE_REGION:us-east-1}
+    access-key: ${YUNXI_FILE_STORAGE_ACCESS_KEY:}
+    secret-key: ${YUNXI_FILE_STORAGE_SECRET_KEY:}

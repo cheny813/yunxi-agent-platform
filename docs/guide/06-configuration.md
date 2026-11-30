@@ -50,6 +50,7 @@
 │  - config/models.yml（模型 catalog）    │
 │  - config/mcp.yml / a2a.yml             │
 │  - config/security.yml / observability  │
+│  - config/file-storage.yml（文件存储唯一配置） │
 │  （均由 config/imports.yml 加载）       │
 ├─────────────────────────────────────────┤
 │  bootstrap 默认配置                      │

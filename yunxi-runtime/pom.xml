@@ -44,6 +44,12 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-security</artifactId>
         </dependency>
+        <!-- Reactor 跨线程上下文传播：租户 ThreadLocal 经 ThreadLocalAccessor 附着 Reactor Context，
+             在 publishOn/subscribeOn 切换线程后自动恢复，避免集群多租户下跨租户串写。 -->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>context-propagation</artifactId>
+        </dependency>
         <dependency>
             <groupId>io.agentscope</groupId>
             <artifactId>agentscope-core</artifactId>

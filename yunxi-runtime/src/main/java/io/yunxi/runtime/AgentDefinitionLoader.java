@@ -85,6 +85,19 @@ public class AgentDefinitionLoader {
     }
 
     /**
+     * 按 agentId 精确读取单个 AgentSpec（定义平面运行时真相源）。
+     * 供跨实例事件驱动的单 Agent 重建使用：只重布目标 Agent，不做全量 loadAllSpecs。
+     *
+     * @return 存在的定义；不存在返回 Optional.empty()
+     */
+    public java.util.Optional<AgentSpec> loadSpec(String agentId) {
+        if (agentId == null || agentId.isBlank()) {
+            return java.util.Optional.empty();
+        }
+        return java.util.Optional.ofNullable(configCenter.getAgentSpec(agentId));
+    }
+
+    /**
      * 把一份发布时定义同步到配置中心：缺失则导入，内容有差异则覆盖，内容一致则零写入。
      *
      * <p>比对用 {@link AgentSpec} 的结构相等（全字段逐层值比较），只影响该 agentId，不做整表重写。

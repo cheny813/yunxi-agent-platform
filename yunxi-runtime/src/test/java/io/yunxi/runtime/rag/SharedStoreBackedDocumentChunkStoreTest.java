@@ -65,6 +65,23 @@ class SharedStoreBackedDocumentChunkStoreTest {
     }
 
     @Test
+    void tenantIsPhysicalNamespaceNotJustMemoryFilter() {
+        InMemoryBaseStoreForTest backend = new InMemoryBaseStoreForTest();
+        SharedStoreBackedDocumentChunkStore store = new SharedStoreBackedDocumentChunkStore(backend);
+        store.save(DocumentChunk.of("tenantA", "kb", "u1", "c1", "租户A内容", null, 180));
+        store.save(DocumentChunk.of("tenantB", "kb", "u1", "c1", "租户B内容", null, 180));
+
+        // 存储层断言：tenantA namespace 下只有 tenantA 的分块，tenantB 物理上不在其中。
+        assertEquals(1, backend.search(List.of("yunxi-rag", "tenantA"), 0, 100).size(),
+                "tenantA namespace 应只含本租户分块");
+        assertEquals(1, backend.search(List.of("yunxi-rag", "tenantB"), 0, 100).size(),
+                "tenantB namespace 应只含本租户分块");
+        assertTrue(backend.search(List.of("yunxi-rag", "tenantA", "kb"), 0, 100).stream()
+                .allMatch(item -> "tenantA".equals(item.value().get("tenant"))),
+                "collection 命名空间下也只应有本租户数据");
+    }
+
+    @Test
     void crossTenantChunksAreInvisible() {
         SharedStoreBackedDocumentChunkStore store = store();
         store.save(DocumentChunk.of("tenantA", "kb", "u1", "c1", "租户A的私有内容", null, 180));

@@ -23,6 +23,19 @@ public class InMemoryDistributedRuntimeConfig implements DistributedRuntimeConfi
 
     private static final SessionTurnGate IN_PROCESS_GATE = new LocalSessionTurnGate();
 
+    /** 统一文件存储后端（外部注入；null 时回退进程内 InMemoryBaseStore 供兼容）。 */
+    private final BaseStore fileBaseStore;
+
+    /** 默认构造器：兼容既有调用方，使用进程内内存存储。 */
+    public InMemoryDistributedRuntimeConfig() {
+        this(null);
+    }
+
+    /** 生产构造器：所有文件功能共用外部统一 BaseStore（一处配置 yunxi.file-storage.*）。 */
+    public InMemoryDistributedRuntimeConfig(BaseStore fileBaseStore) {
+        this.fileBaseStore = fileBaseStore;
+    }
+
     /**
      * 进程内沙箱执行槽表（按隔离键串行化）。提升为实例字段，保证同一运行时配置实例返回的守卫共享同一张表，
      * 从而使单机内跨 Agent 的 AGENT/GLOBAL 作用域隔离键仍能互斥（AgentConfigurer 每构建 1 个 Agent 即调用一次
@@ -42,10 +55,10 @@ public class InMemoryDistributedRuntimeConfig implements DistributedRuntimeConfi
         return IN_PROCESS_GATE;
     }
 
-    /** 单机以内存 BaseStore 承载 RAG 分块（与分布式 Redis 实现共用同一抽象）。 */
+    /** 文件存储后端统一由一处配置注入；未注入时回退进程内 InMemoryBaseStore（兼容）。 */
     @Override
     public BaseStore sharedChunkStore() {
-        return new InMemoryBaseStore();
+        return fileBaseStore != null ? fileBaseStore : new InMemoryBaseStore();
     }
 
     /**

@@ -70,6 +70,8 @@ public class AgentProvisioner {
     private final StartupGate startupGate;
     private final AgentShardResolver shardResolver;
     private final McpDirectory mcpDirectory;
+    /** 跨实例事件总线（可选）：用于 MCP 恢复/定义变更时广播，让所有实例同时重新布建。 */
+    private final ObjectProvider<io.yunxi.fabric.CrossInstanceEventBus> eventBusProvider;
 
     /** 构建期 MCP 注册失败的待换装登记（agentId → 定义快照与失败服务器集合）。 */
     private final Map<String, PendingRebuild> pendingRebuilds = new ConcurrentHashMap<>();
@@ -79,6 +81,7 @@ public class AgentProvisioner {
 
     private static final Logger log = LoggerFactory.getLogger(AgentProvisioner.class);
 
+    /** 兼容构造器：无事件总线时仅本地重建（fail-open），供既有测试/独立上下文使用。 */
     public AgentProvisioner(
             AgentDefinitionLoader agentDefinitionLoader,
             AgentConfigurer agentConfigurer,
@@ -93,6 +96,29 @@ public class AgentProvisioner {
             @Value("${yunxi.a2a.host:localhost}") String a2aHost,
             @Value("${yunxi.a2a.port:8080}") int a2aPort,
             @Value("${yunxi.a2a.path-prefix:/a2a}") String a2aPathPrefix) {
+        this(agentDefinitionLoader, agentConfigurer, aguiAgentRegistry, a2aServerRegistry,
+                harnessGateway, middlewares, agentRegistryProvider, startupGate, shardResolver,
+                mcpDirectory, a2aHost, a2aPort, a2aPathPrefix, null);
+    }
+
+    /** 完整构造器：含跨实例事件总线，生产 Spring 装配使用。 */
+    @org.springframework.beans.factory.annotation.Autowired
+    public AgentProvisioner(
+            AgentDefinitionLoader agentDefinitionLoader,
+            AgentConfigurer agentConfigurer,
+            AguiAgentRegistry aguiAgentRegistry,
+            A2aServerRegistry a2aServerRegistry,
+            HarnessGateway harnessGateway,
+            List<MiddlewareBase> middlewares,
+            ObjectProvider<AgentRegistry> agentRegistryProvider,
+            StartupGate startupGate,
+            AgentShardResolver shardResolver,
+            McpDirectory mcpDirectory,
+            @Value("${yunxi.a2a.host:localhost}") String a2aHost,
+            @Value("${yunxi.a2a.port:8080}") int a2aPort,
+            @Value("${yunxi.a2a.path-prefix:/a2a}") String a2aPathPrefix,
+            ObjectProvider<io.yunxi.fabric.CrossInstanceEventBus> eventBusProvider) {
+        this.eventBusProvider = eventBusProvider;
         this.agentDefinitionLoader = agentDefinitionLoader;
         this.agentConfigurer = agentConfigurer;
         this.aguiAgentRegistry = aguiAgentRegistry;
@@ -209,31 +235,107 @@ public class AgentProvisioner {
         for (Map.Entry<String, PendingRebuild> entry : pendingRebuilds.entrySet()) {
             boolean recovered = entry.getValue().failedServers().stream().anyMatch(mcpDirectory::probe);
             if (recovered) {
-                rebuildAgent(entry.getKey(), entry.getValue());
+                // 事件驱动广播：不再只重建发现恢复的本实例，而是通知所有实例一起重新布建，
+                // 避免各实例 pending 表不一致导致同一 agent 在不同实例行为分叉。
+                boolean broadcast = publishRebuildEvent(entry.getKey());
+                if (!broadcast) {
+                    // fail-open 降级：总线不可用时本实例精确重建，同样以 ConfigCenter 最新 spec 为真相，
+                    // 不回退到 pending 表里的过期快照——彻底统一两条路径的真相源。
+                    reprovisionSingleAgent(entry.getKey());
+                }
             }
         }
     }
 
-    private void rebuildAgent(String agentId, PendingRebuild pending) {
+    /**
+     * 发布 MCP 恢复广播。
+     *
+     * @return true 表示广播已发出（本实例也会收到，无需再本地重建）；false 表示总线不可用，调用方须本地兜底。
+     */
+    private boolean publishRebuildEvent(String agentId) {
+        if (eventBusProvider == null) {
+            return false;
+        }
+        io.yunxi.fabric.CrossInstanceEventBus bus = eventBusProvider.getIfAvailable();
+        if (bus == null) {
+            return false;
+        }
+        bus.publish(io.yunxi.fabric.CrossInstanceEvent.of(
+                io.yunxi.fabric.CrossInstanceEventType.MCP_RECOVERED,
+                Map.of("agentId", agentId),
+                null));
+        log.info("MCP 恢复广播已发布：agent={}", agentId);
+        return true;
+    }
+
+    /** 启动时订阅总线：MCP 恢复事件到达后所有实例一起重新布建（不经 Spring 应用事件，避免双通道重复）。 */
+    @jakarta.annotation.PostConstruct
+    public void subscribeRebuildEvents() {
+        if (eventBusProvider == null) {
+            return;
+        }
+        io.yunxi.fabric.CrossInstanceEventBus bus = eventBusProvider.getIfAvailable();
+        if (bus == null) {
+            return;
+        }
+        bus.subscribe(io.yunxi.fabric.CrossInstanceEventType.MCP_RECOVERED, this::onMcpRecovered);
+        log.info("已订阅 MCP 恢复跨实例广播");
+    }
+
+    /**
+     * 按 agentId 精确重建单个 Agent（跨实例事件驱动的快路径）。
+     *
+     * <p>真相源是 ConfigCenter 的最新 AgentSpec（非各实例的 pending 表），因此不依赖 pending 对齐；
+     * 只构建并重注册目标 Agent，框架 {@code registerAgent} 按 ID 覆盖（HarnessGateway 原生能力）。
+     * 非本实例分片或定义不存在时 no-op（由 owner 实例处理）。
+     *
+     * @param agentId 事件载荷携带的目标 Agent ID
+     */
+    public void reprovisionSingleAgent(String agentId) {
+        java.util.Optional<AgentSpec> specOpt = agentDefinitionLoader.loadSpec(agentId);
+        if (specOpt.isEmpty()) {
+            log.warn("精确重建跳过：配置中心无 AgentSpec agent={}", agentId);
+            return;
+        }
+        if (!shardResolver.owns(agentId)) {
+            log.debug("精确重建跳过：非本实例分片 agent={}", agentId);
+            return;
+        }
         try {
-            AgentConfigurer.ProvisionedAgent rebuilt = agentConfigurer.configureDetailed(pending.spec());
-            registerAll(agentId, rebuilt.agent());
+            AgentConfigurer.ProvisionedAgent provisioned = agentConfigurer.configureDetailed(specOpt.get());
+            registerAll(agentId, provisioned.agent());
+            // 主 Agent 重建时同步更新主绑定，避免 mainAgentId 指向已替换的旧实例。
             if (agentId.equals(mainAgentId)) {
-                harnessGateway.bindMainAgent(rebuilt.agent());
+                harnessGateway.bindMainAgent(provisioned.agent());
             }
-            // 已缓存 A2A server 持有旧 Agent 引用，驱逐后经工厂基于新实例惰性重建。
+            // 已缓存的 A2A server 持有旧 Agent 引用，驱逐后经工厂基于新实例惰性重建。
             a2aServerRegistry.evict(agentId);
-            if (rebuilt.failedMcpServers().isEmpty()) {
-                pendingRebuilds.remove(agentId);
-                log.info("MCP 恢复换装完成：agent={} 失败服务器全部恢复，移除待换装登记", agentId);
+            if (!provisioned.failedMcpServers().isEmpty()) {
+                pendingRebuilds.put(agentId, new PendingRebuild(
+                        specOpt.get(), Set.copyOf(provisioned.failedMcpServers())));
             } else {
-                pendingRebuilds.put(agentId,
-                        new PendingRebuild(pending.spec(), Set.copyOf(rebuilt.failedMcpServers())));
-                log.info("MCP 恢复换装完成：agent={} 仍有失败服务器 {}，保留待换装登记",
-                        agentId, rebuilt.failedMcpServers());
+                pendingRebuilds.remove(agentId);
             }
+            log.info("Agent 精确重建完成：agent={}", agentId);
+        } catch (RuntimeException e) {
+            log.warn("Agent 精确重建失败：agent={}，保留现有实例", agentId, e);
+        }
+    }
+
+    /** 处理 MCP 恢复广播：所有实例收到后重新布建受影响 Agent（以 ConfigCenter 最新定义为真相）。 */
+    public void onMcpRecovered(io.yunxi.fabric.CrossInstanceEvent event) {
+        if (event.getType() != io.yunxi.fabric.CrossInstanceEventType.MCP_RECOVERED) {
+            return;
+        }
+        Object agentIdObj = event.getPayload() == null ? null : event.getPayload().get("agentId");
+        if (!(agentIdObj instanceof String agentId) || agentId.isBlank()) {
+            return;
+        }
+        try {
+            // 精确重建：只处理事件携带的 agentId，真相源是 ConfigCenter 最新定义（非各实例 pending 表）。
+            reprovisionSingleAgent(agentId);
         } catch (Exception e) {
-            log.warn("MCP 恢复换装失败：agent={}，保留待换装登记下轮重试", agentId, e);
+            log.warn("MCP 恢复广播处理失败：agent={}，本轮跳过", agentId, e);
         }
     }
 
