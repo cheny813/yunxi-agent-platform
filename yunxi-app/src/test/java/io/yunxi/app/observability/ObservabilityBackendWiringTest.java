@@ -18,6 +18,11 @@ class ObservabilityBackendWiringTest {
     @Nested
     @SpringBootTest(properties = {
             "yunxi.cluster.mode=cluster",
+            "yunxi.file-storage.backend=s3",
+            "yunxi.file-storage.bucket=test-bucket",
+            "yunxi.file-storage.endpoint=http://localhost:9000",
+            "yunxi.file-storage.access-key=test",
+            "yunxi.file-storage.secret-key=test",
             "spring.data.redis.host=127.0.0.1",
             "spring.data.redis.port=6379",
             "llm.api-key=dummy",

@@ -18,7 +18,7 @@ import org.springframework.stereotype.Component;
  * 使其他实例经订阅增量刷新哈希环。</p>
  */
 @Component
-@ConditionalOnProperty(name = "yunxi.shard.enabled", havingValue = "true")
+@ConditionalOnProperty(name = "yunxi.cluster.mode", havingValue = "cluster")
 public class ShardInstanceRegistrar implements DisposableBean {
 
     private final NamingService namingService;

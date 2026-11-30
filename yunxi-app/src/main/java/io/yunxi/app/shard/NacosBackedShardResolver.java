@@ -29,7 +29,7 @@ import org.springframework.stereotype.Component;
  * Nacos 不可达 / 实例列表为空时 fail-open：环退化为仅本实例（{@code owns} 永真），依赖 StartupGate 防并发风暴。</p>
  */
 @Component
-@ConditionalOnProperty(name = "yunxi.shard.enabled", havingValue = "true")
+@ConditionalOnProperty(name = "yunxi.cluster.mode", havingValue = "cluster")
 public class NacosBackedShardResolver implements AgentShardResolver {
 
     private final NamingService namingService;

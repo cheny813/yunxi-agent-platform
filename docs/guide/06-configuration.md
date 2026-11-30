@@ -635,7 +635,7 @@ management:
 | MILVUS_DATABASE | Milvus 数据库 | default |
 | MILVUS_USERNAME | Milvus 用户名 | root |
 | MILVUS_PASSWORD | Milvus 密码 | root |
-| OPENAI_API_KEY | OpenAI API Key | 空 |
+| OPENAI_API_KEY | OpenAI 及所有 OpenAI 兼容 Provider（DashScope / DeepSeek 等）的 API Key。**框架 `OpenAIModelProvider` 在模型创建期强校验非空**——裸跑 maven 或手动 `mvn spring-boot:run` 时必须显式设置（用脚本启动则已自动映射）；测试可用占位值 | 空 |
 | BAIDU_API_KEY | 百度千帆 API Key | 空 |
 | HUAWEI_API_KEY | 华为盘古 API Key | 空 |
 | OSS_SECRET_KEY / HUAWEI_SECRET_KEY / MINIO_SECRET_KEY | 对象存储密钥 | 空 |

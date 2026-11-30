@@ -21,7 +21,12 @@ import org.springframework.test.context.TestPropertySource;
 @TestPropertySource(properties = {
         "yunxi.security.user-name=admin",
         "yunxi.security.user-password=test-secret",
-        "yunxi.cluster.mode=cluster"
+        "yunxi.cluster.mode=cluster",
+        "yunxi.file-storage.backend=s3",
+        "yunxi.file-storage.bucket=test-bucket",
+        "yunxi.file-storage.endpoint=http://localhost:9000",
+        "yunxi.file-storage.access-key=test",
+        "yunxi.file-storage.secret-key=test"
 })
 class ClusterModeSwitchTest {
 

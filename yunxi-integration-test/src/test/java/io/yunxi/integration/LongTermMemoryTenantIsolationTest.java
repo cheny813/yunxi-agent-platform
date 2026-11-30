@@ -63,7 +63,8 @@ class LongTermMemoryTenantIsolationTest {
         template = template(factory);
         ping(factory);
 
-        RedisDistributedRuntimeConfig backend = new RedisDistributedRuntimeConfig(template, KEY_PREFIX);
+        RedisDistributedRuntimeConfig backend =
+                new RedisDistributedRuntimeConfig(template, KEY_PREFIX, new io.agentscope.harness.agent.filesystem.remote.store.InMemoryStore());
         tenantStore = new TenantAwareDistributedStore(
                 backend.distributedStore(), new TenantConfig(true, "default"), null);
 

@@ -29,7 +29,7 @@ import io.yunxi.ingress.ShardForwarder;
  * 由调用方本地兜底构建处理（不静默丢失请求、不 5xx）。</p>
  */
 @Component
-@ConditionalOnProperty(name = "yunxi.shard.enabled", havingValue = "true")
+@ConditionalOnProperty(name = "yunxi.cluster.mode", havingValue = "cluster")
 public class AgentForwardingRouter implements ShardForwarder {
 
     private final AgentShardResolver resolver;

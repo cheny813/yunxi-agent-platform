@@ -18,11 +18,10 @@ import org.springframework.data.redis.core.StringRedisTemplate;
  *
  * <p>通过 AgentScope-Java 的 {@link DistributedStore} 组合能力（mixed-stores）装配：会话状态存储用
  * 框架原生的 {@link RedisAgentStateStore}（经 {@code .lettuceClient} 对接全局 Lettuce 工厂的 native
- * RedisClient），RAG 分块共享区用 {@link YunxiRedisBaseStore}（基于全局 StringRedisTemplate）。
+ * RedisClient），文件存储（工作区/MEMORY/RAG/技能）由外部统一 {@link BaseStore} 注入。
  *
- * <p>全局 {@code RedisConnectionFactory}（Spring Boot 默认 Lettuce，spring.data.redis.*）由会话状态存储
- * 与 RAG 共享区共用。框架 {@code RedisStore} 仅提供 {@code UnifiedJedis} 构造器、无 Lettuce 入口，
- * 故 baseStore 由 {@link YunxiRedisBaseStore} 对接全局工厂实现。</p>
+ * <p>全局 {@code RedisConnectionFactory}（Spring Boot 默认 Lettuce，spring.data.redis.*）只服务于会话状态与
+ * 分布式锁；文件存储不依赖 Redis，遵循"一个功能不同时依赖两个共享后端"的边界。</p>
  */
 public class RedisDistributedRuntimeConfig implements DistributedRuntimeConfig {
 
@@ -32,25 +31,12 @@ public class RedisDistributedRuntimeConfig implements DistributedRuntimeConfig {
     private final RedisSandboxExecutionGuard sandboxGuard;
 
     /**
-     * 构建分布式运行时后端：全部对接全局共享 Redis 模板（由全局 LettuceConnectionFactory 支撑），
-     * 不引入任何 yunxi 自管的第二份 Redis 客户端。
+     * 构建分布式运行时后端：会话状态/锁对接全局共享 Redis 模板（由全局 LettuceConnectionFactory 支撑），
+     * 文件存储由外部统一 {@link BaseStore} 注入，不引入任何 yunxi 自管的第二份客户端。
      *
      * @param redisTemplate 全局共享 StringRedisTemplate（必须挂载在全局 LettuceConnectionFactory 上）
      * @param keyPrefix Redis 键前缀
-     */
-    /**
-     * 兼容构造器：自行装配 Redis BaseStore（旧行为，保留供既有测试/调用方）。
-     * 生产应改用 {@link #RedisDistributedRuntimeConfig(StringRedisTemplate, String, BaseStore)}，
-     * 让所有文件功能共用统一 BaseStore bean。
-     */
-    public RedisDistributedRuntimeConfig(StringRedisTemplate redisTemplate, String keyPrefix) {
-        this(redisTemplate, keyPrefix, null);
-    }
-
-    /**
-     * 生产构造器：会话状态/锁仍走 Redis，文件存储（工作区/MEMORY/RAG/技能）由外部统一 {@link BaseStore} 提供。
-     *
-     * @param fileBaseStore 统一文件存储（s3/cos/local），为 null 时回退 Redis 实现（兼容）
+     * @param fileBaseStore 统一文件存储（s3/cos/local），不得为 null
      */
     public RedisDistributedRuntimeConfig(StringRedisTemplate redisTemplate, String keyPrefix, BaseStore fileBaseStore) {
         RedisConnectionFactory cf = redisTemplate.getConnectionFactory();
@@ -71,10 +57,9 @@ public class RedisDistributedRuntimeConfig implements DistributedRuntimeConfig {
                     "Unsupported Lettuce native client: " + nativeClient.getClass().getName());
         }
 
-        // 文件存储统一由外部注入的 BaseStore 提供；null 仅兼容旧调用方（测试）回退 Redis 实现。
-        BaseStore baseStore = fileBaseStore != null
-                ? fileBaseStore
-                : new YunxiRedisBaseStore(redisTemplate, keyPrefix);
+        // 文件存储统一由外部注入的 BaseStore 提供，不得为 null（一个功能不同时依赖两个共享后端）。
+        BaseStore baseStore = java.util.Objects.requireNonNull(
+                fileBaseStore, "fileBaseStore must not be null; inject the unified BaseStore bean");
         this.sandboxGuard = new RedisSandboxExecutionGuard(redisTemplate, keyPrefix + "sandbox:lock:");
         this.distributedStore = DistributedStore.builder()
                 .agentStateStore(agentStateStore)
@@ -85,7 +70,7 @@ public class RedisDistributedRuntimeConfig implements DistributedRuntimeConfig {
         this.sharedChunkStore = baseStore;
     }
 
-    /** 返回组合式分布式存储：agentStateStore=全局 Lettuce 的 RedisAgentStateStore，baseStore=yunxi 自实现。 */
+    /** 返回组合式分布式存储：agentStateStore=全局 Lettuce 的 RedisAgentStateStore，baseStore=外部统一注入。 */
     @Override
     public DistributedStore distributedStore() {
         return distributedStore;
@@ -97,7 +82,7 @@ public class RedisDistributedRuntimeConfig implements DistributedRuntimeConfig {
         return sessionTurnGate;
     }
 
-    /** 复用全局工厂承载 RAG 分块（yunxi 自实现 YunxiRedisBaseStore）。 */
+    /** 返回外部统一注入的 BaseStore（文件存储，不依赖 Redis）。 */
     @Override
     public BaseStore sharedChunkStore() {
         return sharedChunkStore;

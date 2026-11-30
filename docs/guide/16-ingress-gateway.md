@@ -111,7 +111,7 @@ Agent.streamEvents(RuntimeContext, List<Msg>)
 
 多实例部署时，网关在「路由」环节增加一层**按 Agent 归属的分片**，让同一 `agentId` 的请求始终落在持有该 Agent 的实例，避免每实例全量布建：
 
-- **归属计算**：`AgentShardResolver` 是唯一归属入口。`yunxi.shard.enabled=false`（默认）时装配 `AllOwnsShardResolver`（本实例拥有全部 Agent，行为等同单机）；开启后装配 `NacosBackedShardResolver`，从 `NamingService`（服务名 `yunxi.shard.service-name`，默认 `yunxi-runtime`）发现实例集，每实例映射 `yunxi.shard.virtual-nodes`（默认 160）个虚拟节点构成一致性哈希环，`agentId` 经 MD5 取 long 落环定位 owner，实例增删仅迁移约 1/N 归属。
+- **归属计算**：`AgentShardResolver` 是唯一归属入口。`yunxi.cluster.mode=standalone`（默认）时装配 `AllOwnsShardResolver`（本实例拥有全部 Agent，行为等同单机）；`cluster` 时装配 `NacosBackedShardResolver`，从 `NamingService`（服务名 `yunxi.shard.service-name`，默认 `yunxi-runtime`）发现实例集，每实例映射 `yunxi.shard.virtual-nodes`（默认 160）个虚拟节点构成一致性哈希环，`agentId` 经 MD5 取 long 落环定位 owner，实例增删仅迁移约 1/N 归属。分片由部署形态派生，无独立 `yunxi.shard.enabled` 开关。
 - **实例注册**：`ShardInstanceRegistrar` 把本实例（`app-host-port` 身份）注册进 Nacos，携带 `baseUrl` metadata，供转发寻址。
 - **仅 owner 布建**：`AgentProvisioner` 按 `owns(agentId)` 过滤，非 owner 实例不为该 Agent 创建 HarnessAgent。
 - **请求转发**：`AgentForwardingRouter`（实现 `ShardForwarder`）对 non-owned 请求从 owner 实例 metadata 取 `baseUrl`，以 HTTP 转发并透传原始请求体，web 四协议入口（`ConversationController`）统一走这一条路径；超时由 `yunxi.shard.forward.connect-timeout-ms`（默认 3000）与 `read-timeout-ms`（默认 10000）控制。

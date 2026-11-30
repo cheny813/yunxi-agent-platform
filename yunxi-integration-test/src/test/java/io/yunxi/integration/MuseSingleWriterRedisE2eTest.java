@@ -92,8 +92,10 @@ class MuseSingleWriterRedisE2eTest {
         ping(factoryA);
         ping(factoryB);
 
-        configA = new RedisDistributedRuntimeConfig(templateA, KEY_PREFIX);
-        configB = new RedisDistributedRuntimeConfig(templateB, KEY_PREFIX);
+        configA = new RedisDistributedRuntimeConfig(templateA, KEY_PREFIX,
+                new io.agentscope.harness.agent.filesystem.remote.store.InMemoryStore());
+        configB = new RedisDistributedRuntimeConfig(templateB, KEY_PREFIX,
+                new io.agentscope.harness.agent.filesystem.remote.store.InMemoryStore());
 
         ModelFactory unusedModelFactory = modelId -> null;
         io.yunxi.intelligence.muse.storage.SkillContentStore localStore =

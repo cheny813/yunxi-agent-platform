@@ -115,34 +115,23 @@ public class S3BaseStore implements BaseStore {
     }
 
     /**
-     * 列举命名空间下全部条目（分页 by continuation token），按 key 排序后分页返回。
+     * 列举命名空间下条目并按 offset/limit 分页返回。
+     *
+     * <p>性能优化（2026-11-30）：不再全量列举所有 key 后本地切片。改为两阶段——
+     * ① 用 {@code start-after} 服务端跳过 offset 个 data key（只列 key，不读对象内容）；
+     * ② 从 offset 位置只拉 limit 个 key 并逐个读内容。复杂度从 O(全量 key) 降为 O(offset+limit)。
+     *
+     * <p>限制：本分页依赖 S3 通用桶的 UTF-8 key 字典序（AWS 官方文档保证）。目录桶（directory bucket）
+     * 不保证排序，在本实现下 offset 语义可能偏移——生产须使用通用桶（MinIO/OBS/COS 均满足）。
+     * {@link Collections#sort} 仅对当前页内排序，作用是防御单页乱序，不保证跨页全局序。
      */
     @Override
     public List<StoreItem> search(List<String> namespace, int limit, int offset) {
         String prefix = namespacePrefix(namespace);
-        List<String> dataKeys = new ArrayList<>();
-        String continuation = null;
-        do {
-            ListObjectsV2Response response = s3Client.listObjectsV2(
-                    ListObjectsV2Request.builder()
-                            .bucket(bucketName)
-                            .prefix(prefix)
-                            .continuationToken(continuation)
-                            .build());
-            for (S3Object object : response.contents()) {
-                String k = object.key();
-                if (k.endsWith(JSON_SUFFIX) && !k.endsWith(VERSION_SUFFIX)) {
-                    dataKeys.add(k);
-                }
-            }
-            continuation = response.isTruncated() ? response.nextContinuationToken() : null;
-        } while (continuation != null);
-
-        Collections.sort(dataKeys);
-        int start = Math.min(offset, dataKeys.size());
-        int end = Math.min(start + limit, dataKeys.size());
+        List<String> dataKeys = listDataKeys(prefix, offset, limit);
         List<StoreItem> items = new ArrayList<>();
-        for (String dataKey : dataKeys.subList(start, end)) {
+
+        for (String dataKey : dataKeys) {
             // 直接用完整对象 key 读取：不能再经 get(namespace, itemKey) 重拼，
             // 那会把 namespace 段重复拼接（前缀列举时已包含 namespace），导致永远读不到。
             String json = getString(dataKey);
@@ -159,6 +148,80 @@ public class S3BaseStore implements BaseStore {
             }
         }
         return items;
+    }
+
+    /**
+     * 两阶段列举目标 data key：先跳 offset，再取 limit。只列 key 不读内容。
+     * version 对象与 data 对象混在同一前缀下，故需过滤 {@code .json} 且排除 {@code .version}。
+     */
+    private List<String> listDataKeys(String prefix, int offset, int limit) {
+        if (limit <= 0) {
+            return List.of();
+        }
+        int skipped = 0;
+        String startAfter = null;
+        // 阶段①：跳过 offset 个 data key（服务端分页，单页上限 1000）。
+        // data 与 version 对象在同前缀下交替出现，故每页用满 1000 而非 offset-skipped，
+        // 避免 version 对象占位导致跳不足。
+        while (skipped < offset) {
+            ListObjectsV2Request.Builder req = ListObjectsV2Request.builder()
+                    .bucket(bucketName)
+                    .prefix(prefix)
+                    .maxKeys(1000);
+            if (startAfter != null) {
+                req.startAfter(startAfter);
+            }
+            ListObjectsV2Response response = s3Client.listObjectsV2(req.build());
+            List<S3Object> objects = response.contents();
+            if (objects.isEmpty()) {
+                return List.of();
+            }
+            for (S3Object object : objects) {
+                String k = object.key();
+                if (k.endsWith(JSON_SUFFIX) && !k.endsWith(VERSION_SUFFIX)) {
+                    skipped++;
+                }
+                startAfter = k;
+                if (skipped >= offset) {
+                    break;
+                }
+            }
+            if (!response.isTruncated()) {
+                return List.of();
+            }
+        }
+        // 阶段②：从当前位置拉 limit 个 data key（可能跨多页）。
+        List<String> out = new ArrayList<>();
+        while (out.size() < limit) {
+            int want = Math.min(1000, limit - out.size());
+            ListObjectsV2Request.Builder req = ListObjectsV2Request.builder()
+                    .bucket(bucketName)
+                    .prefix(prefix)
+                    .maxKeys(want);
+            if (startAfter != null) {
+                req.startAfter(startAfter);
+            }
+            ListObjectsV2Response response = s3Client.listObjectsV2(req.build());
+            List<S3Object> objects = response.contents();
+            if (objects.isEmpty()) {
+                break;
+            }
+            for (S3Object object : objects) {
+                String k = object.key();
+                startAfter = k;
+                if (k.endsWith(JSON_SUFFIX) && !k.endsWith(VERSION_SUFFIX)) {
+                    out.add(k);
+                    if (out.size() >= limit) {
+                        break;
+                    }
+                }
+            }
+            if (!response.isTruncated()) {
+                break;
+            }
+        }
+        Collections.sort(out);
+        return out;
     }
 
     /** 删除条目：data 与 version 对象一并删除。 */

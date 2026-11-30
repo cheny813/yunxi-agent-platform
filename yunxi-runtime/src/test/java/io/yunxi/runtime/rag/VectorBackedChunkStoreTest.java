@@ -31,6 +31,7 @@ class VectorBackedChunkStoreTest {
     /** 内存版 BaseStore 替身（与 SharedStoreBackedDocumentChunkStoreTest 同构）。 */
     private static final class MemStore implements BaseStore {
         private final Map<String, StoreItem> map = new java.util.concurrent.ConcurrentHashMap<>();
+        private final java.util.List<List<String>> lastNamespaces = new java.util.ArrayList<>();
 
         @Override
         public StoreItem get(List<String> namespace, String key) {
@@ -44,6 +45,7 @@ class VectorBackedChunkStoreTest {
 
         @Override
         public List<StoreItem> search(List<String> namespace, int offset, int limit) {
+            lastNamespaces.add(namespace);
             String p = String.join("/", namespace) + "/";
             List<StoreItem> out = new java.util.ArrayList<>();
             map.forEach((k, v) -> {
@@ -142,6 +144,24 @@ class VectorBackedChunkStoreTest {
         DocumentChunk a = DocumentChunk.create("tenantA", "cA", "kb", "u1", "cA", "x", 30);
         DocumentChunk b = DocumentChunk.create("tenantB", "cB", "kb", "u1", "cB", "x", 30);
         assertNotEquals(a.id(), b.id(), "不同租户的分块主键应不同");
+    }
+
+    @Test
+    void namespaceIncludesTenant_physicalIsolation() {
+        MemStore store = new MemStore();
+        VectorBackedChunkStore chunkStore =
+                new VectorBackedChunkStore(store, new FakeEmbedding(), new InMemoryVectorIndexFake());
+
+        chunkStore.save(DocumentChunk.create("tenantA", "shared", "kb", "u1", "shared", "A", 30));
+        chunkStore.save(DocumentChunk.create("tenantB", "shared", "kb", "u1", "shared", "B", 30));
+
+        chunkStore.findAll("tenantA");
+        chunkStore.findAll("tenantB");
+        List<String> nsA = store.lastNamespaces.get(store.lastNamespaces.size() - 2);
+        List<String> nsB = store.lastNamespaces.get(store.lastNamespaces.size() - 1);
+        assertEquals(List.of("yunxi-rag", "tenantA"), nsA);
+        assertEquals(List.of("yunxi-rag", "tenantB"), nsB);
+        assertNotEquals(nsA, nsB, "不同租户的文件必须落在不同 namespace 前缀");
     }
 
     @Test

@@ -127,6 +127,25 @@ class S3FileStorageE2eTest {
     }
 
     @Test
+    @DisplayName("大数据量分页：跨 continuation 边界 + offset 定位正确")
+    void searchPagingAcrossThousandKeys() {
+        List<String> ns = List.of("yunxi-rag", "paging-tenant", "kb");
+        // 构造 >1000 个 key（跨 AWS 单页 1000 上限），串行 put 避免限流。
+        for (int i = 0; i < 1005; i++) {
+            storeA.put(ns, String.format("key-%04d", i), Map.of("content", "v" + i));
+        }
+
+        // offset=998 跨第 1000 边界取 10 条：应得到 key-0998..key-1004（共 7 条）。
+        List<StoreItem> page = storeB.search(ns, 10, 998);
+        assertEquals(7, page.size(), "跨 continuation 边界的分页条数应正确");
+        assertEquals("key-0998", page.get(0).key());
+        assertEquals("key-1004", page.get(page.size() - 1).key());
+
+        // offset 超界返回空。
+        assertTrue(storeB.search(ns, 10, 2000).isEmpty());
+    }
+
+    @Test
     @DisplayName("删除：data 与 version 对象一并删除，跨实例不可见")
     void deleteRemovesBothObjects() {
         List<String> ns = List.of("yunxi-rag", "tenantA", "kb");

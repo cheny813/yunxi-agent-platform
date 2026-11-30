@@ -108,7 +108,7 @@ class RuntimePlaneWiringTest {
 
     @Test
     void shardDisabledByDefaultRegistersAllOwnsResolver() {
-        // 分片默认关闭（yunxi.shard.enabled 缺失 → matchIfMissing），应装配全量兜底解析器（owns 永真），
+        // 单机形态（yunxi.cluster.mode 缺失 → standalone matchIfMissing），应装配全量兜底解析器（owns 永真），
         // 保证 AgentProvisioner 始终注入一个 AgentShardResolver；NacosBackedShardResolver 不应在上下文内。
         assertTrue(context.getBeanNamesForType(AgentShardResolver.class).length == 1,
                 "分片关闭时应恰好存在一个默认 AgentShardResolver");

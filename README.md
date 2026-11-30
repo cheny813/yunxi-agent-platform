@@ -40,7 +40,7 @@ yunxi Agent Platform 是一个**企业级多智能体协作平台**，构建于�
 | **统一执行引擎** | `yunxi-runtime` 的统一执行门面（`ExecutionFacade`）负责 web / A2A 自有协议的调用编排（意图识别、RAG、记忆构建、权限快照、实体注入、指标、阶段状态、审计），经框架 `Agent.streamEvents` 接缝衔接；协议无关的横切（内容安全 / 画像 / 追踪 / 记忆压缩）实现为 AgentScope-Java Middleware 对所有协议统一生效，详见 [17. 统一执行引擎](docs/guide/17-execution-engine.md) |
 | **可观测与轨迹模型** | 链路追踪用 AgentScope-Java **框架原生** `OtelTracingMiddleware`（含 span 父子链与 Reactor 上下文传播），OTLP 上报 Collector → Jaeger；平台计数指标独立为 `InvocationMetricsMiddleware` 经 `MetricRegistry` 汇出。轨迹 `TraceRecord`/`TraceStore` 有 `InMemoryTraceStore`（开发）与 `RedisTraceStore`（cluster 条件装配）两实现，审计同理有 `RedisAuditSink`，详见 [14. 可观测](docs/guide/14-observability.md) |
 | **集群与多租户** | 生产按集群部署（`yunxi.cluster.mode=cluster`）：限流/熔断计数经 Redis 跨实例累加、租户配额与会话闸门走 Redis、审计与轨迹走 Redis；MCP 恢复经跨实例事件总线广播让所有实例同步重建 Agent；RAG 分块 namespace 含 tenant 做物理隔离。
-| **水平扩展（分片路由）** | `yunxi.shard.enabled=true` 后按 `consistentHash(agentId)` 在 Nacos 实例环上选出 owner 实例：每实例只布建 owned Agent，其余请求经 HTTP 转发至 owner；AG-UI SSE 由 HTTP 边界过滤器原字节透传转发（不破坏流式语义），归属表缺失或 owner 不可达时 fail-open 本地兜底 |
+| **水平扩展（分片路由）** | `yunxi.cluster.mode=cluster` 时自动开启分片，按 `consistentHash(agentId)` 在 Nacos 实例环上选出 owner 实例：每实例只布建 owned Agent，其余请求经 HTTP 转发至 owner；AG-UI SSE 由 HTTP 边界过滤器原字节透传转发（不破坏流式语义），归属表缺失或 owner 不可达时 fail-open 本地兜底；standalone 形态全量布建，无独立 shard 开关 |
 | **AgentScope 深度集成** | 复用 AgentScope-Java 的 `Model`/`Toolkit`/`Middleware`/`DistributedStore` 体系 |
 | **MCP 协议** | 完整支持 Model Context Protocol；MCP 服务定义位于独立的 [`yunxi-mcp-servers`](https://gitcode.com/chenyao813/yunxi-mcp-servers) 仓库（30+ 个服务模块，按需选用），由平台 `yunxi-config/src/main/resources/config/mcp.yml` 按名声明接入——当前仅声明 `nutrition-mcp` 与 `text2sql-mcp`，且两者均 `enabled: false`（不启用时平台仍可正常启动对话）；支持运行期动态注册（Nacos 持久化、目标不可达自动重连） |
 | **文件存储（集群统一）** | 所有文件类共享功能（Agent 工作区 / MEMORY.md / RAG 分块 / MUSE 技能正文）由**唯一配置** `yunxi.file-storage.backend=local\|s3\|cos` 决定后端，共用**一个** `BaseStore` bean：local=进程内（仅开发），s3=华为 OBS/RustFS/MinIO，cos=腾讯 COS（S3 兼容端点）。会话状态/锁/计数仍走 Redis，与文件存储职责分离 |
@@ -100,7 +100,11 @@ MCP 服务来自独立的 [`yunxi-mcp-servers`](https://gitcode.com/chenyao813/y
 
 ### 第四步：配置大模型（DashScope 密钥）
 
-平台默认对话模型为 `yunxi-config/src/main/resources/config/models.yml` 中 `catalog.qwen3`（当前指向 `deepseek-v4.1-flash-1017`，经 DashScope OpenAI 兼容端点调用），`defaults.llm` 与 Agent 定义的 `primary` 均指向该键；模型清单与路由在 `yunxi.models` 段调整。密钥通过环境变量 `DASHSCOPE_API_KEY` 注入（仓库不含任何密钥；`start-yunxi.ps1` 同时把它映射为 `OPENAI_API_KEY` 并设定 `OPENAI_BASE_URL` 指向兼容端点）。该变量**非强制**：缺失时后端仍能启动，仅对话会失败。
+平台默认对话模型为 `yunxi-config/src/main/resources/config/models.yml` 中 `catalog.qwen3`（当前指向 `deepseek-v4.1-flash-1017`，经 DashScope OpenAI 兼容端点调用），`defaults.llm` 与 Agent 定义的 `primary` 均指向该键；模型清单与路由在 `yunxi.models` 段调整。密钥通过环境变量 `DASHSCOPE_API_KEY` 注入（仓库不含任何密钥；`start-yunxi.ps1` 同时把它映射为 `OPENAI_API_KEY` 并设定 `OPENAI_BASE_URL` 指向兼容端点）。
+
+> **注意 `OPENAI_API_KEY` 的隐性契约**：框架 `OpenAIModelProvider` 在创建 `openai:` 前缀模型时**硬编码要求 `OPENAI_API_KEY` 非空**（取调用方传入 key 或该环境变量，不读 `models.yml` 的 `api-key-env`）。因此：
+> - 经 `start-yunxi.ps1` 启动时，脚本已做 `DASHSCOPE_API_KEY → OPENAI_API_KEY` 映射，无需额外操作；
+> - **手动 `mvn spring-boot:run` 或裸跑 Maven 测试时，必须自行设置 `OPENAI_API_KEY`**（见下方代码块），否则启动时 `AgentProvisioner` 创建模型即抛异常，导致上下文加载失败、agent 注册失败——不只是"对话时失败"。测试环境可用占位值（仅验证装配，不发起真实调用）。
 
 启动时有两种填法，二选一：
 

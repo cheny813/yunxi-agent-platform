@@ -70,6 +70,8 @@
 | 配置中心 / AgentSpec | Nacos | `config/nacos.yml` |
 
 > 文件存储是**一处配置、一个 BaseStore**：`local` 仅开发验证；生产集群必须配 s3/cos，否则各实例文件副本分叉。会话状态/锁/计数仍走 Redis，与文件职责分离。
+>
+> **启动期强制校验**：`cluster.mode=cluster` 且 `yunxi.file-storage.backend` 为空或 `local` 时，`ClusterFileStorageGuardian` 直接拒绝启动（fail-closed，错误信息指明设置 `YUNXI_FILE_STORAGE_BACKEND=s3|cos` 与 bucket/凭证）。这不是"建议"而是硬约束——配错即无法启动。
 
 > 平台采用 AP 取向（可用性 + 分区容错，最终一致性），适合多副本水平扩展场景。
 

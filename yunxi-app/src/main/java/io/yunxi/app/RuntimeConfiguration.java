@@ -549,23 +549,25 @@ public class RuntimeConfiguration {
             A2uiStreamProcessor a2uiStreamProcessor,
             MacroDslStreamProcessor macroDslStreamProcessor) {
         // 四协议聚合的 HTTP 入口；经此唯一端点对外暴露运行时，所有横切关切已由运行时装配点统一承担。
-        // shardForwarder 以 ObjectProvider 注入：分片关闭时无 ShardForwarder bean → 空 → fail-open 本地兜底。
+        // shardForwarder 以 ObjectProvider 注入：standalone 形态无 bean → 空 → 本地兜底；cluster 形态装配
+        // AgentForwardingRouter，按 agentId 转发到 owner 实例（RAG/技能写入因此天然单写者）。
         return new ConversationController(ingressGateway, protocolUserIdResolver, tenantResolver,
                 tenantConfig, shardForwarder, a2uiStreamProcessor, macroDslStreamProcessor);
     }
 
     /**
-     * 分片路由总开关：{@code yunxi.shard.enabled}（默认关闭）。开启后本实例仅布建命中一致性哈希环分片的 agent，
-     * 关闭时全量布建（fail-open，行为等同现状）。
+     * 分片路由由部署形态派生：{@code yunxi.cluster.mode=cluster} 时自动开启，本实例仅布建命中一致性哈希环
+     * 分片的 agent；{@code standalone}（默认）时全量布建（行为等同单机）。不再有独立的 shard.enabled 开关，
+     * 避免"是否集群"出现双份真相。
      */
 
     /**
-     * Nacos 命名服务 Bean：仅当分片开启时创建，供 {@link NacosBackedShardResolver} 与
+     * Nacos 命名服务 Bean：仅 cluster 形态（分片开启）时创建，供 {@link NacosBackedShardResolver} 与
      * {@link io.yunxi.app.shard.ShardInstanceRegistrar} 复用（沿用 {@code nacos-client:3.2.4}，不引 spring-cloud-alibaba）。
      * 连接参数复用 {@link ConfigCenterNacosProperties} 的 serverAddr / namespace（同一 Nacos 集群）。
      */
     @Bean
-    @ConditionalOnProperty(name = "yunxi.shard.enabled", havingValue = "true")
+    @ConditionalOnProperty(name = "yunxi.cluster.mode", havingValue = "cluster")
     public NamingService shardNamingService(ConfigCenterNacosProperties props) throws NacosException {
         Properties properties = new Properties();
         properties.setProperty("serverAddr", props.getServerAddr());
@@ -576,11 +578,11 @@ public class RuntimeConfiguration {
     }
 
     /**
-     * 分片关闭时的默认 {@link AgentShardResolver}：本实例拥有全部 agent（{@code owns} 永真），
-     * 保证 {@code AgentProvisioner} 始终注入一个解析器；分片开启时由 {@link NacosBackedShardResolver} 取代（互斥）。
+     * 单机（默认）形态的默认 {@link AgentShardResolver}：本实例拥有全部 agent（{@code owns} 永真），
+     * 保证 {@code AgentProvisioner} 始终注入一个解析器；cluster 形态由 {@link NacosBackedShardResolver} 取代（互斥）。
      */
     @Bean
-    @ConditionalOnProperty(name = "yunxi.shard.enabled", havingValue = "false", matchIfMissing = true)
+    @ConditionalOnProperty(name = "yunxi.cluster.mode", havingValue = "standalone", matchIfMissing = true)
     public AgentShardResolver allOwnsShardResolver() {
         return new AllOwnsShardResolver();
     }
@@ -590,7 +592,7 @@ public class RuntimeConfiguration {
      * 超时 / 重试当前取默认，后续可在配置中开放。
      */
     @Bean
-    @ConditionalOnProperty(name = "yunxi.shard.enabled", havingValue = "true")
+    @ConditionalOnProperty(name = "yunxi.cluster.mode", havingValue = "cluster")
     public RestTemplate forwardingRestTemplate(
             @Value("${yunxi.shard.forward.connect-timeout-ms:3000}") int connectTimeout,
             @Value("${yunxi.shard.forward.read-timeout-ms:10000}") int readTimeout) {

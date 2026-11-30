@@ -21,7 +21,8 @@ import java.util.Optional;
  *
  * <p>设计要点：
  * <ul>
- *   <li>正排内容以 {@link BaseStore} 为唯一真相源（命名空间 {@code ["yunxi-rag", collection]}），向量仅作为派生索引；</li>
+ *   <li>正排内容以 {@link BaseStore} 为唯一真相源（命名空间 {@code ["yunxi-rag", tenant, collection]}，
+ *       租户维度纳入存储层级做物理隔离），向量仅作为派生索引；</li>
  *   <li>写入时先嵌入文本再写向量索引（{@link VectorIndex}），并同步落 BaseStore；</li>
  *   <li>检索时先嵌入查询，走向量最近邻，再回查 BaseStore 还原内容；</li>
  *   <li>向量库不可用（Milvus 缺失/未启动）时，检索/写入将抛出明确异常，由上层工具返回友好提示（不静默降级到关键词）。</li>
@@ -55,7 +56,7 @@ public class VectorBackedChunkStore implements DocumentChunkStore {
     public void save(DocumentChunk chunk) {
         float[] vector = embedding.embed(chunk.content());
         index.upsert(chunk.id(), chunk.tenant(), chunk.collection(), chunk.userId(), vector);
-        store.put(namespace(chunk.collection()), chunk.id(),
+        store.put(namespace(chunk.tenant(), chunk.collection()), chunk.id(),
                 Map.of("json", chunk.toJson()));
         log.debug("[RAG] 向量写入 chunk={}, collection={}, user={}", chunk.id(), chunk.collection(), chunk.userId());
     }
@@ -67,7 +68,7 @@ public class VectorBackedChunkStore implements DocumentChunkStore {
         List<String> ids = index.search(tenant, collection, userId, qv, topK);
         List<DocumentChunk> out = new ArrayList<>();
         for (String id : ids) {
-            StoreItem item = store.get(namespace(collection), id);
+            StoreItem item = store.get(namespace(tenant, collection), id);
             if (item != null) {
                 DocumentChunk.fromJson((String) item.value().get("json"))
                         .filter(c -> Objects.equals(c.tenant(), tenant))
@@ -79,40 +80,42 @@ public class VectorBackedChunkStore implements DocumentChunkStore {
 
     @Override
     public void delete(String chunkId) {
-        Optional<String> collection = resolveCollection(chunkId);
+        Optional<DocumentChunk> found = resolveChunk(chunkId);
         index.delete(chunkId);
-        collection.ifPresent(c -> store.delete(namespace(c), chunkId));
+        found.ifPresent(c -> store.delete(namespace(c.tenant(), c.collection()), chunkId));
     }
 
     @Override
     public List<DocumentChunk> findAll(String tenant) {
         List<DocumentChunk> out = new ArrayList<>();
-        for (StoreItem si : store.search(NAMESPACE_PREFIX, 0, Integer.MAX_VALUE)) {
+        // 物理隔离：只列举本租户前缀，不再全量扫描后内存过滤。
+        List<String> prefix = new ArrayList<>(NAMESPACE_PREFIX);
+        prefix.add(tenant);
+        for (StoreItem si : store.search(prefix, 0, Integer.MAX_VALUE)) {
             Object json = si.value().get("json");
             if (json instanceof String s) {
-                DocumentChunk.fromJson(s)
-                        .filter(c -> Objects.equals(c.tenant(), tenant))
-                        .ifPresent(out::add);
+                DocumentChunk.fromJson(s).ifPresent(out::add);
             }
         }
         return out;
     }
 
-    private Optional<String> resolveCollection(String chunkId) {
-        // BaseStore 无按主键反查命名空间的能力，扫描 yunxi-rag 下所有记录定位所属 collection。
+    private Optional<DocumentChunk> resolveChunk(String chunkId) {
+        // BaseStore 无按主键反查命名空间的能力，扫描 yunxi-rag 全租户定位（主键含 tenant，跨租户不撞）。
         for (StoreItem si : store.search(NAMESPACE_PREFIX, 0, Integer.MAX_VALUE)) {
             if (chunkId.equals(si.key())) {
                 Object json = si.value().get("json");
                 if (json instanceof String s) {
-                    return DocumentChunk.fromJson(s).map(DocumentChunk::collection);
+                    return DocumentChunk.fromJson(s);
                 }
             }
         }
         return Optional.empty();
     }
 
-    private List<String> namespace(String collection) {
+    private List<String> namespace(String tenant, String collection) {
         List<String> ns = new ArrayList<>(NAMESPACE_PREFIX);
+        ns.add(tenant);
         ns.add(collection);
         return ns;
     }
