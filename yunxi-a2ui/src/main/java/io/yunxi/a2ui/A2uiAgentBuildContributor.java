@@ -13,9 +13,9 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 /**
- * A2UI 装配贡献点：per-Agent 声明（spec 的 a2ui 段）与全局开关
- * yunxi.agent.a2ui.enabled 二者 OR 生效——任一开启即向该 Agent 注入
- * A2UI 协议说明中间件，均关闭时不注入（对 Agent 零影响）。
+ * A2UI 装配贡献点：per-Agent 声明（spec 的 a2ui 段）永远优先于全局开关
+ * yunxi.agent.a2ui.enabled——局部显式 enabled=true 强制开启，显式 enabled=false 强制关闭（覆盖全局），
+ * 仅当局部未声明（a2ui 段缺失）时才跟随全局开关。
  *
  * <p>判定只在本类一处实现；接线由运行时统一的 AgentBuildContributor 循环完成，
  * 运行时不感知 a2ui 具体实现。</p>
@@ -28,11 +28,12 @@ public class A2uiAgentBuildContributor implements AgentBuildContributor {
 
     @Override
     public MiddlewareBase buildTimeMiddleware(AgentSpec spec) {
-        boolean perAgent = spec.a2ui() != null && spec.a2ui().enabled();
-        if (!globalEnabled && !perAgent) {
-            return null;
+        // 局部显式声明优先于全局开关：enabled=false 覆盖全局开启，
+        // enabled=true 在全局关闭时仍开启；局部未声明时才跟随全局。
+        if (spec.a2ui() != null) {
+            return spec.a2ui().enabled() ? new A2uiPromptMiddleware(basicCatalogPrompt()) : null;
         }
-        return new A2uiPromptMiddleware(basicCatalogPrompt());
+        return globalEnabled ? new A2uiPromptMiddleware(basicCatalogPrompt()) : null;
     }
 
     private static String basicCatalogPrompt() {

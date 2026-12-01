@@ -10,8 +10,8 @@ import java.lang.reflect.Field;
 import org.junit.jupiter.api.Test;
 
 /**
- * A2UI 装配贡献点契约：per-Agent 声明与全局开关二者 OR 生效——任一开启即注入协议说明
- * 中间件，均关闭时不注入（对 Agent 零影响）。
+ * A2UI 装配贡献点契约：per-Agent 局部声明永远优先于全局开关——
+ * 局部显式 false 覆盖全局开启，局部显式 true 在全局关闭时仍开启；局部未声明时跟随全局。
  */
 class A2uiAgentBuildContributorTest {
 
@@ -31,6 +31,23 @@ class A2uiAgentBuildContributorTest {
         MiddlewareBase middleware = contributor.buildTimeMiddleware(spec(null));
         assertThat(middleware).isNotNull();
         assertThat(promptOf(middleware)).contains("<a2ui-json>");
+    }
+
+    @Test
+    void globalOnButPerAgentExplicitlyOffContributesNothing() throws Exception {
+        A2uiAgentBuildContributor contributor = new A2uiAgentBuildContributor();
+        setGlobalEnabled(contributor, true);
+
+        // 局部显式关闭须覆盖全局开启（局部永远大于全局）。
+        assertThat(contributor.buildTimeMiddleware(spec(new AgentSpec.A2uiConfig(false)))).isNull();
+    }
+
+    @Test
+    void globalOnAndPerAgentExplicitlyOnContributesMiddleware() throws Exception {
+        A2uiAgentBuildContributor contributor = new A2uiAgentBuildContributor();
+        setGlobalEnabled(contributor, true);
+
+        assertThat(contributor.buildTimeMiddleware(spec(new AgentSpec.A2uiConfig(true)))).isNotNull();
     }
 
     @Test
