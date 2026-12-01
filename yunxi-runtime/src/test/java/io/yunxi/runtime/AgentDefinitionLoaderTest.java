@@ -1,6 +1,8 @@
 package io.yunxi.runtime;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.yunxi.config.ConfigCenter;
 import io.yunxi.config.ConfigFragment;
@@ -70,7 +72,49 @@ class AgentDefinitionLoaderTest {
                 "非发布时定义的 Agent 不属于加载器管辖，不得被改动");
     }
 
+    @Test
+    void duplicateAgentIdIsRejected() {
+        AgentSpec a = withId(firstPublishedSpecSeed(), "same-id");
+        AgentSpec b = withId(withName(a, "另一个名字"), "same-id");
+
+        IllegalStateException ex = assertThrows(
+                IllegalStateException.class,
+                () -> AgentDefinitionLoader.assertGloballyUnique(List.of(a, b)));
+        assertTrue(ex.getMessage().contains("agentId"), "错误须指明是 agentId 冲突");
+    }
+
+    @Test
+    void duplicateAgentNameIsRejected() {
+        AgentSpec a = withName(firstPublishedSpecSeed(), "重复名称");
+        AgentSpec b = withId(withName(a, "重复名称"), "different-id");
+
+        IllegalStateException ex = assertThrows(
+                IllegalStateException.class,
+                () -> AgentDefinitionLoader.assertGloballyUnique(List.of(a, b)));
+        assertTrue(ex.getMessage().contains("agentName"), "错误须指明是 agentName 冲突");
+    }
+
+    @Test
+    void uniqueDefinitionsPass() {
+        AgentSpec a = withId(withName(firstPublishedSpecSeed(), "名称A"), "id-a");
+        AgentSpec b = withId(withName(a, "名称B"), "id-b");
+        AgentDefinitionLoader.assertGloballyUnique(List.of(a, b));
+    }
+
     /** 先跑一次加载以取到真实的 classpath 定义，再据此构造测试用变体。 */
+    private AgentSpec firstPublishedSpecSeed() {
+        InMemoryConfigCenter center = new InMemoryConfigCenter();
+        new AgentDefinitionLoader(center, new DefaultAgentSpecValidator()).load();
+        return firstPublishedSpec(center);
+    }
+
+    private AgentSpec withName(AgentSpec spec, String name) {
+        return new AgentSpec(
+                new AgentSpec.Identity(spec.identity().agentId(), name, spec.identity().description()),
+                spec.skill(), spec.mcp(), spec.state(), spec.permission(), spec.toolkit(),
+                spec.subagents(), spec.sandbox(), spec.schedule(), spec.plan(), spec.intent());
+    }
+
     private AgentSpec firstPublishedSpecAfterSeed(InMemoryConfigCenter center) {
         new AgentDefinitionLoader(center, new DefaultAgentSpecValidator()).load();
         return firstPublishedSpec(center);

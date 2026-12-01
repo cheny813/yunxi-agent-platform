@@ -4,7 +4,11 @@ import io.yunxi.config.ConfigCenter;
 import io.yunxi.definition.AgentSpec;
 import io.yunxi.definition.AgentSpecValidator;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 import java.util.logging.Logger;
 import jakarta.annotation.PostConstruct;
 import org.springframework.core.io.Resource;
@@ -57,6 +61,7 @@ public class AgentDefinitionLoader {
             log.severe("扫描 AgentSpec 失败: " + e.getMessage());
             return;
         }
+        List<AgentSpec> loaded = new ArrayList<>();
         for (Resource resource : resources) {
             String label = safeName(resource);
             try {
@@ -72,9 +77,40 @@ public class AgentDefinitionLoader {
                     log.severe("跳过 AgentSpec " + label + ": " + String.join("; ", result.errors()));
                     continue;
                 }
-                syncToConfigCenter(spec);
+                loaded.add(spec);
             } catch (Exception e) {
                 log.severe("解析 AgentSpec 失败 " + label + ": " + e.getMessage());
+            }
+        }
+        // 全局唯一性先于任何写入校验：避免"边加载边写"时校验失败导致配置中心被部分污染。
+        assertGloballyUnique(loaded);
+        for (AgentSpec spec : loaded) {
+            syncToConfigCenter(spec);
+        }
+    }
+
+    /**
+     * 启动期全局唯一性门禁：agentId 与 agentName 都必须全平台唯一。
+     *
+     * <p>这是租户隔离链的前置契约——限流 key 用 agentName、调度 field 用 agentId、
+     * 审计轨迹按 agentId 归属；若两者可重复，跨租户资源会互相覆盖或互扰。定义平面本就是全平台
+     * 统一真相源（{@link ConfigCenter} 持有全量定义），故唯一性是平台级不变量，fail-closed。
+     *
+     * @throws IllegalStateException 存在重复 agentId 或 agentName 时
+     */
+    public static void assertGloballyUnique(Collection<AgentSpec> specs) {
+        Set<String> ids = new HashSet<>();
+        Set<String> names = new HashSet<>();
+        for (AgentSpec spec : specs) {
+            String id = spec.identity().agentId();
+            String name = spec.identity().name();
+            if (!ids.add(id)) {
+                throw new IllegalStateException(
+                        "重复的 agentId: " + id + "（全平台必须唯一，否则按 agentId 寻址的缓存/调度/审计会串写）");
+            }
+            if (!names.add(name)) {
+                throw new IllegalStateException(
+                        "重复的 agentName: " + name + "（全平台必须唯一，否则按 agentName 的限流/熔断会跨租户互扰）");
             }
         }
     }
