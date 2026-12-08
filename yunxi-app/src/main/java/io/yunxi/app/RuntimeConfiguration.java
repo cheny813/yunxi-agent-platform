@@ -2,6 +2,7 @@ package io.yunxi.app;
 
 import io.agentscope.core.agui.registry.AguiAgentRegistry;
 import io.agentscope.core.middleware.MiddlewareBase;
+import io.yunxi.app.admin.ApplicationCredentialAdminController;
 import io.yunxi.capability.ConfigurableModelRoutingPolicy;
 import io.yunxi.capability.ModelProperties;
 import io.yunxi.capability.InMemoryMcpDirectory;
@@ -11,8 +12,11 @@ import io.yunxi.capability.RoutedModel;
 import io.yunxi.capability.FineRankingScorer;
 import io.yunxi.capability.ModelResolver;
 import io.yunxi.capability.RuleBasedFineRankingScorer;
+import io.yunxi.capability.SystemOneFineRankingScorer;
 import io.yunxi.capability.Telev1FineRankingScorer;
+import io.agentscope.extensions.judge.jev.JevClient;
 import io.yunxi.config.ConfigCenter;
+import io.yunxi.config.ConfigRevisionGate;
 import io.yunxi.config.InMemoryConfigCenter;
 import io.yunxi.definition.AgentSpecValidator;
 import io.yunxi.definition.DefaultAgentSpecValidator;
@@ -27,9 +31,13 @@ import io.yunxi.ingress.MacroDslStreamProcessor;
 import io.yunxi.ingress.ProtocolAdapter;
 import io.yunxi.ingress.WebProtocolAdapter;
 import io.yunxi.app.mcp.McpNacosProperties;
-import io.yunxi.app.config.ConfigCenterNacosProperties;
-import io.yunxi.app.config.NacosBackedConfigCenter;
+import io.yunxi.app.config.ConfigCenterMysqlProperties;
+import io.yunxi.app.config.IdentityProperties;
+import io.yunxi.app.config.JdbcBackedConfigCenter;
 import io.yunxi.app.config.ResilienceProperties;
+import io.yunxi.runtime.tenant.HeaderIdentityResolver;
+import io.yunxi.runtime.tenant.JwtIdentityResolver;
+import io.yunxi.runtime.tenant.TenantIdentityResolver;
 import io.yunxi.app.config.TenantProperties;
 import io.yunxi.app.config.TenantQuotaProperties;
 import io.yunxi.app.shard.AgentShardResolver;
@@ -41,6 +49,8 @@ import io.yunxi.runtime.tenant.HeaderTenantResolver;
 import io.yunxi.runtime.tenant.TenantConfig;
 import io.yunxi.runtime.tenant.TenantLifecycleService;
 import io.yunxi.runtime.tenant.TenantResolver;
+import io.yunxi.runtime.IngressGate;
+import io.yunxi.runtime.TenantAccessGuard;
 import io.yunxi.runtime.TenantAgentAllocationService;
 import io.yunxi.intelligence.IntentEngine;
 import io.yunxi.intelligence.IntentEngineConfiguration;
@@ -52,8 +62,11 @@ import io.yunxi.observability.InMemoryTraceStore;
 import io.yunxi.observability.MetricRegistry;
 import io.yunxi.observability.MicrometerMetricRegistry;
 import io.yunxi.observability.TraceStore;
+import io.opentelemetry.api.OpenTelemetry;
+import io.opentelemetry.sdk.OpenTelemetrySdk;
+import io.opentelemetry.sdk.trace.SdkTracerProvider;
+import io.yunxi.app.observability.TraceStoreSpanProcessor;
 import org.springframework.scheduling.annotation.EnableScheduling;
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.web.client.RestTemplate;
@@ -71,6 +84,7 @@ import io.yunxi.runtime.DistributedRuntimeConfig;
 import io.yunxi.runtime.ExecutionFacade;
 import io.agentscope.core.model.ModelRegistry;
 import io.yunxi.runtime.ModelFactory;
+import io.yunxi.runtime.RuntimeAgentCatalog;
 import io.yunxi.runtime.MuseToolRegistrar;
 import io.yunxi.runtime.ProtocolUserIdResolver;
 import io.agentscope.harness.agent.gateway.HarnessGateway;
@@ -119,27 +133,68 @@ import org.springframework.context.annotation.Import;
 @Configuration
 @Import({IntentEngineConfiguration.class})
 @EnableScheduling
-@EnableConfigurationProperties({ModelProperties.class, McpNacosProperties.class, MemoryProperties.class, ConfigCenterNacosProperties.class, TenantProperties.class, TenantQuotaProperties.class, ResilienceProperties.class})
+@EnableConfigurationProperties({ModelProperties.class, McpNacosProperties.class, MemoryProperties.class, ConfigCenterMysqlProperties.class, IdentityProperties.class, TenantProperties.class, TenantQuotaProperties.class, ResilienceProperties.class})
 public class RuntimeConfiguration {
 
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(RuntimeConfiguration.class);
+
     /**
-     * 配置中心单一接线点：opt-in 切换后端。
-     * 仅当 {@code yunxi.config.nacos.enabled=true} 时启用 Nacos 后端（多实例共享 Agent 定义真相源）；
-     * 否则降级为默认内存版。两者通过 ConditionalOnMissingBean 互斥，保证全局唯一 ConfigCenter Bean。
+     * 配置中心单一接线点：按 {@code yunxi.config.backend} 三选一，保证全局唯一 ConfigCenter Bean。
+     *
+     * <ul>
+     *   <li>{@code mysql}（推荐）：MySQL 权威 + 内存镜像，连接参数复用 MYSQL_* 环境变量（与调度库同源）；</li>
+     * <p><b>生产只有一个真相源：MySQL</b>。不存在后端开关——配置项 {@code yunxi.config.backend}
+     * 显式传 nacos/memory 会 fail-fast，装配路径无条件走 MySQL，
+     * 避免出现多个 ConfigCenter 实现导致定义与租户状态双份真相。进程内实现仅测试代码直接 new，
+     * 不在生产装配路径上。
+     *
+     * <p>集群失效广播经 {@link CrossInstanceEventBus} 扇出，standalone 下 bus 为 null 自动跳过。
+     */
+    /**
+     * ConfigCenter 与审计共享的 MySQL 连接池；@Primary 使按类型注入的既有消费方
+     * （如 JdbcJevDecisionWriter）在 skillStoreDataSource 也启用时仍能确定目标。
      */
     @Bean
-    @ConditionalOnProperty(name = "yunxi.config.nacos.enabled", havingValue = "true")
-    public ConfigCenter nacosConfigCenter(ConfigCenterNacosProperties props,
-            ObjectProvider<StringRedisTemplate> redisTemplateProvider) {
-        // 复用平台全局 RedisConnectionFactory（StringRedisTemplate 由 spring-boot-starter-data-redis 自动配置）；
-        // 未配置 Redis 时 getIfAvailable() 返回 null，NacosBackedConfigCenter 自动退化为纯 Nacos + 内存读缓存。
-        return new NacosBackedConfigCenter(props, redisTemplateProvider);
+    @org.springframework.context.annotation.Primary
+    public javax.sql.DataSource configCenterDataSource(ConfigCenterMysqlProperties mysqlProps) {
+        if (mysqlProps.getJdbcUrl() == null || mysqlProps.getJdbcUrl().isBlank()) {
+            throw new IllegalStateException(
+                    "未配置 MYSQL_JDBC_URL：ConfigCenter 无法连接 MySQL 权威库");
+        }
+        com.zaxxer.hikari.HikariConfig hikari = new com.zaxxer.hikari.HikariConfig();
+        hikari.setJdbcUrl(mysqlProps.getJdbcUrl());
+        hikari.setUsername(mysqlProps.getJdbcUser());
+        hikari.setPassword(mysqlProps.getJdbcPassword());
+        hikari.setDriverClassName("com.mysql.cj.jdbc.Driver");
+        hikari.setPoolName("yunxi-config-center-pool");
+        hikari.setMaximumPoolSize(4);
+        return new com.zaxxer.hikari.HikariDataSource(hikari);
     }
 
+    /**
+     * 配置中心 bean：按 {@code yunxi.config.backend} 选择实现（当前仅 mysql）。
+     * 生产实现读 MySQL 并维护本实例内存镜像，写后经事件总线广播失效；总线不可达时 fail-open。
+     */
     @Bean
-    @ConditionalOnMissingBean(ConfigCenter.class)
-    public ConfigCenter inMemoryConfigCenter() {
-        return new InMemoryConfigCenter();
+    public ConfigCenter configCenter(
+            @Value("${yunxi.config.backend:mysql}") String backend,
+            ConfigCenterMysqlProperties mysqlProps,
+            javax.sql.DataSource configCenterDataSource,
+            ObjectProvider<CrossInstanceEventBus> eventBusProvider,
+            ConfigRevisionGate revisionGate) {
+        String mode = backend == null ? "mysql" : backend.trim().toLowerCase();
+        if (!"mysql".equals(mode)) {
+            throw new IllegalStateException(
+                    "yunxi.config.backend 只支持 mysql（唯一真相源），收到=" + backend);
+        }
+        CrossInstanceEventBus bus = eventBusProvider.getIfAvailable();
+        JdbcBackedConfigCenter center = new JdbcBackedConfigCenter(
+                configCenterDataSource, bus, mysqlProps.getTablePrefix(), revisionGate);
+        // 订阅其它实例的失效广播：从共享库重读镜像（最终一致）；standalone 下 bus 为 null 自动跳过。
+        center.subscribeInvalidation();
+        log.info("[ConfigCenter] 已装配 MySQL 唯一真相源：table={} 失效广播={}",
+                mysqlProps.getTablePrefix() + "config", bus != null ? "启用" : "关闭（单实例）");
+        return center;
     }
 
     /** 默认内存版 MCP 目录。跨 Agent 共享底层 MCP 客户端连接（clientCache），消灭 N×S 连接爆炸。 */
@@ -162,6 +217,7 @@ public class RuntimeConfiguration {
                 redisTemplateProvider, lockKey, allowConcurrentLeaders, Duration.ofSeconds(ttlSeconds));
     }
 
+    /** 启动闸门禁用时的空实现：所有检查直接放行，仅供本地开发/测试显式关闭时使用。 */
     @Bean
     @ConditionalOnProperty(name = "yunxi.startup-gate.enabled", havingValue = "false")
     public StartupGate noOpStartupGate() {
@@ -183,16 +239,30 @@ public class RuntimeConfiguration {
     }
 
     /**
-     * 可选精排器：默认关闭。开启后由本地决策模型对自动选型候选做二次排序；
-     * 决策模型不可用或打分失败时由 {@link Telev1FineRankingScorer} 自动回退规则式。
+     * 可选精排器（双通道，按 {@code yunxi.models.auto.fine-ranking.impl} 二选一）：
+     * {@code systemone}（默认）经框架 JEV 客户端直连 SystemOne 判定服务（商业决策模型，见 jev.yml）；
+     * {@code chat} 经 chat 契约用本地决策模型（model-id，须支持 chat/completions）。
+     * 两通道实现同一 {@link FineRankingScorer} 接口；判定不可用或打分失败一律自动回退规则式。
      */
     @Bean
     @ConditionalOnProperty(prefix = "yunxi.models.auto.fine-ranking", name = "enabled", havingValue = "true")
-    public FineRankingScorer telev1FineRankingScorer(
-            @Value("${yunxi.models.auto.fine-ranking.model-id:ollama:tev1:0.8b}") String modelId) {
-        // 决策模型经框架 ModelRegistry 按 provider:model 解析（须带 provider 前缀）；不可解析时回退规则式。
-        ModelResolver resolver = ModelRegistry::resolve;
-        return new Telev1FineRankingScorer(resolver, modelId);
+    public FineRankingScorer decisionFineRankingScorer(
+            @Value("${yunxi.models.auto.fine-ranking.impl:systemone}") String impl,
+            @Value("${yunxi.models.auto.fine-ranking.model-id:ollama:tev1:0.8b}") String modelId,
+            ObjectProvider<JevClient> jevClientProvider) {
+        if ("chat".equalsIgnoreCase(impl)) {
+            // 决策模型经框架 ModelRegistry 按 provider:model 解析（须带 provider 前缀）；不可解析时回退规则式。
+            ModelResolver resolver = ModelRegistry::resolve;
+            return new Telev1FineRankingScorer(resolver, modelId);
+        }
+        JevClient client = jevClientProvider.getIfAvailable();
+        if (client == null) {
+            // 仅 judge-mode=local-chat 时无 SystemOne 客户端：回退 chat 通道并提示配置组合。
+            log.warn("fine-ranking.impl=systemone 但 judge-mode!=remote-systemone（无 SystemOne 客户端），"
+                    + "精排回退 chat 通道（model-id={}）", modelId);
+            return new Telev1FineRankingScorer(ModelRegistry::resolve, modelId);
+        }
+        return new SystemOneFineRankingScorer(client);
     }
 
     /** 未启用决策模型精排时的默认精排器（恒等，沿用规则式结果）。 */
@@ -227,6 +297,85 @@ public class RuntimeConfiguration {
     }
 
     /**
+     * 通用 kind-revision 栅栏：版本键按 kind 隔离，供 ConfigCenter 读写边界兜底广播丢失。
+     *
+     * <p>Redis 经 ObjectProvider 取用；无 Redis 的 standalone 装配退化为 no-op（版本恒 0、读恒新鲜），
+     * 不阻断主流程。key 前缀复用 cluster 统一前缀，与其它键空间隔离。</p>
+     */
+    @Bean
+    public ConfigRevisionGate configRevisionGate(
+            ObjectProvider<StringRedisTemplate> redisTemplateProvider,
+            @Value("${yunxi.cluster.key-prefix:yunxi:}") String keyPrefix) {
+        StringRedisTemplate redis = redisTemplateProvider.getIfAvailable();
+        return redis == null
+                ? ConfigRevisionGate.noOp()
+                : new ConfigRevisionGate(redis, keyPrefix + "config:revision:");
+    }
+
+    /** 应用凭证验签服务：纯判定，凭证新鲜度由 ConfigCenter 读路径的版本栅栏兜底。 */
+    @Bean
+    public ApplicationCredentialAuthenticator applicationCredentialAuthenticator(
+            io.yunxi.config.ConfigCenter configCenter, MetricRegistry metricRegistry) {
+        return new ApplicationCredentialAuthenticator(configCenter, metricRegistry);
+    }
+
+    /** 轮换密钥工厂：keyId 用 UUID，secret 用安全随机 32 字节 Base64。 */
+    @Bean
+    public ApplicationCredentialAdminController.RotationKeyFactory rotationKeyFactory() {
+        return new ApplicationCredentialAdminController.RotationKeyFactory() {
+            @Override
+            public String newKeyId() {
+                return java.util.UUID.randomUUID().toString();
+            }
+
+            /** 生成 32 字节安全随机 secret，用 URL 安全的无填充 Base64 编码后仅首返调用方。 */
+            @Override
+            public String newSecret() {
+                byte[] bytes = new byte[32];
+                new java.security.SecureRandom().nextBytes(bytes);
+                return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+            }
+        };
+    }
+
+    /**
+     * 控制面管理操作审计出口：唯一 MySQL 落库实现（与 ConfigCenter 共用 @Primary DataSource）。
+     * 表名由配置白名单校验，表由部署期 SQL 脚本创建；standalone 也写库，与 ConfigCenter 同拓扑。
+     */
+    @Bean
+    public io.yunxi.observability.AdminAuditSink adminAuditSink(
+            @org.springframework.beans.factory.annotation.Qualifier("configCenterDataSource") javax.sql.DataSource dataSource,
+            @org.springframework.beans.factory.annotation.Value(
+                    "${yunxi.audit.admin-table:yunxi_admin_audit}") String table) {
+        // 审计 payload 仅简单 Map，独立 ObjectMapper 不依赖 Spring 定制 bean（精简测试上下文也能装配）。
+        return new io.yunxi.app.observability.JdbcAdminAuditSink(
+                dataSource, new com.fasterxml.jackson.databind.ObjectMapper(), table);
+    }
+
+    /**
+     * 调度执行记录存储：唯一 MySQL 落库实现（与 ConfigCenter 共用 @Primary DataSource）。
+     * 表名由配置白名单校验，表由部署期 SQL 脚本创建；standalone 也写库，与 ConfigCenter 同拓扑。
+     */
+    @Bean
+    public io.yunxi.observability.ScheduledRunStore scheduledRunStore(
+            @org.springframework.beans.factory.annotation.Qualifier("configCenterDataSource")
+            javax.sql.DataSource dataSource,
+            @org.springframework.beans.factory.annotation.Value(
+                    "${yunxi.scheduler.run-table:yunxi_scheduled_run}") String table) {
+        return new io.yunxi.app.schedule.JdbcScheduledRunStore(dataSource, table);
+    }
+
+    /**
+     * 调度结果 webhook 投递通道：调度段声明 {@code webhookUrl} 时每次触发终态 JSON POST 到该地址
+     * （群机器人 webhook 直接可用）；未配置零请求，发送失败 fail-observable。
+     */
+    @Bean
+    public io.yunxi.app.schedule.DeliveryChannel webhookDeliveryChannel() {
+        return new io.yunxi.app.schedule.WebhookDeliveryChannel(
+                io.yunxi.app.schedule.WebhookDeliveryChannel.restClientPoster());
+    }
+
+    /**
      * 度量注册表：桥接到进程内 Micrometer registry（导出通道由 {@code management.otlp.metrics.export.*}
      * 决定，未启用导出时度量仍可经 actuator 指标端点读取）。消费方只依赖 {@link MetricRegistry}，不感知导出实现。
      *
@@ -250,13 +399,25 @@ public class RuntimeConfiguration {
     }
 
     /**
-     * ResilienceState 装配兜底：仅当上下文未装配 Redis 实现（如独立上下文测试）时提供。
-     * 生产完整上下文总有 RedisResilienceState，本 bean 不激活；fail-open 不阻断业务。
+     * 轨迹采集桥的追踪提供器（应用自有 OpenTelemetry SDK）：把框架 OtelTracingMiddleware 产生的
+     * span 经 {@link TraceStoreSpanProcessor} 落入轨迹存储，使管理端 /v1/admin/traces 查询有数据。
+     * 关闭（yunxi.trace.ingest.enabled=false）时不装配本 bean，中间件回退全局默认 no-op，零采集。
      */
+    @Bean(destroyMethod = "close")
+    @org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+            name = "yunxi.trace.ingest.enabled", havingValue = "true", matchIfMissing = true)
+    public SdkTracerProvider traceIngestTracerProvider(TraceStore traceStore) {
+        return SdkTracerProvider.builder()
+                .addSpanProcessor(new TraceStoreSpanProcessor(traceStore))
+                .build();
+    }
+
+    /** 应用自有 OpenTelemetry 实例：仅供框架追踪中间件消费，不注册全局单例。 */
     @Bean
-    @org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean(io.yunxi.runtime.middleware.ResilienceState.class)
-    public io.yunxi.runtime.middleware.ResilienceState noOpResilienceState() {
-        return new io.yunxi.runtime.middleware.NoOpResilienceState();
+    @org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+            name = "yunxi.trace.ingest.enabled", havingValue = "true", matchIfMissing = true)
+    public OpenTelemetry traceIngestOpenTelemetry(SdkTracerProvider traceIngestTracerProvider) {
+        return OpenTelemetrySdk.builder().setTracerProvider(traceIngestTracerProvider).build();
     }
 
     @Bean
@@ -264,9 +425,13 @@ public class RuntimeConfiguration {
             AuditSink auditSink, MetricRegistry metricRegistry, ModelRoutingPolicy modelRoutingPolicy,
             SessionToolGroupRegistry sessionToolGroupRegistry, TenantQuotaMiddleware tenantQuotaMiddleware,
             ResilienceProperties resilienceProperties,
-            io.yunxi.runtime.middleware.ResilienceState resilienceState) {
-        // 协议无关横切中间件在此统一装配（审计 / 追踪 / 人机协同 / 韧性 / 会话级工具组激活 / 租户配额 / 意图信号透传）。
-        // 所有协议（web / A2A / AG-UI / Chat Completions）统一经此链；运行时装配点按 order 挂载。
+            io.yunxi.runtime.middleware.ResilienceState resilienceState,
+            ConfigCenter configCenter,
+            TenantAccessGuard tenantAccessGuard,
+            org.springframework.beans.factory.ObjectProvider<OpenTelemetry> traceIngestOpenTelemetry,
+            ObjectProvider<io.yunxi.runtime.jev.JevGovernanceMiddleware> jevGovernanceMiddleware) {
+        // 协议无关横切中间件在此统一装配（租户准入 / 审计 / 追踪 / 人机协同 / 韧性 / 会话级工具组激活 / 租户配额 / 意图信号透传 / 调用者策略门）。
+        // 所有协议（web / A2A / AG-UI / Chat Completions / IM 渠道）统一经此链；运行时装配点按 order 挂载。
         // 跨会话长期记忆已下沉为 AgentScope-Java 框架原生的 MEMORY.md（由框架组件扫描注册），
         // 不再由 yunxi 自建中间件接兂，故此处只装配 yunxi 拥有的横切中间件。
         ResilienceThresholds resilienceThresholds = new ResilienceThresholds(
@@ -275,18 +440,29 @@ public class RuntimeConfiguration {
                 resilienceProperties.getLimitForPeriod(),
                 resilienceProperties.getLimitRefreshSeconds(),
                 resilienceProperties.getWaitOpenSeconds());
-        return new ArrayList<>(List.of(
+        // 轨迹采集桥开启时注入应用自有 SDK（span 落入轨迹存储）；关闭时无 bean，走全局默认 no-op。
+        OpenTelemetry ingestOtel = traceIngestOpenTelemetry.getIfAvailable();
+        List<MiddlewareBase> middlewares = new ArrayList<>(List.of(
                 tenantQuotaMiddleware,
+                // 租户准入闸门（order=150，配额之外 / 韧性之内，越大越外层）：所有协议统一做租户状态 +
+                // Agent 分配越权拦截，取代四协议入口散点断言；身份由入口订阅链绑定。
+                new io.yunxi.app.tenant.TenantAccessMiddleware(tenantAccessGuard),
                 new ChatAuditMiddleware(auditSink),
                 // 链路追踪用框架原生实现（含 span 父子链与 Reactor 上下文传播）；平台指标独立成件。
-                new OtelTracingMiddleware(),
+                ingestOtel != null ? new OtelTracingMiddleware(ingestOtel) : new OtelTracingMiddleware(),
                 new InvocationMetricsMiddleware(metricRegistry),
                 new HitlMiddleware(auditSink, metricRegistry),
+                // 调用者策略门（order=100 先于其余中间件）：数据驱动的 allow/deny/ask 清单 + 参数级规则，
+                // 策略存配置平面（kind=caller_policy），无策略调用者完全透传、零行为变化。
+                new io.yunxi.runtime.middleware.CallerPolicyMiddleware(configCenter, auditSink),
                 // 集群是唯一形态：限流/熔断状态由 RedisResilienceState 单一真相支撑，无进程内兜底。
                 new ResilienceMiddleware(metricRegistry, auditSink, modelRoutingPolicy, resilienceThresholds,
                         resilienceState),
                 new SessionToolGroupActivationMiddleware(sessionToolGroupRegistry),
                 new IntentSignalMiddleware()));
+        // 裸上下文（手工 AnnotationConfigApplicationContext）未扫描治理配置时跳过，保持既有测试/嵌入场景可装配。
+        jevGovernanceMiddleware.ifAvailable(middlewares::add);
+        return middlewares;
     }
 
     /**
@@ -367,11 +543,33 @@ public class RuntimeConfiguration {
     }
 
     @Bean
-    public AgentDefinitionLoader agentDefinitionLoader(ConfigCenter configCenter, AgentSpecValidator agentSpecValidator) {
+    public AgentDefinitionLoader agentDefinitionLoader(ConfigCenter configCenter, AgentSpecValidator agentSpecValidator,
+            @org.springframework.beans.factory.annotation.Value("${yunxi.definition.parse-failure-mode:skip}") String parseFailureMode) {
         // 定义加载器：启动期扫描 classpath agent-definitions/*.yml，写入配置中心（全平台 Agent 定义唯一真相源）。
         // AgentDefinitionLoader 未标注 @Component，故在此显式声明以确保 @PostConstruct 触发
         // （io.yunxi.runtime 现已纳入应用组件扫描，但本类仍需显式装配）。
-        return new AgentDefinitionLoader(configCenter, agentSpecValidator);
+        // 解析失败口径由 yunxi.definition.parse-failure-mode 决定（默认 skip，fail-fast 供严格环境）。
+        return new AgentDefinitionLoader(configCenter, agentSpecValidator, parseFailureMode);
+    }
+
+    /**
+     * 在线创建 Agent 管线：模板派生 → 发布门禁 → 版本化 → 回滚。非共享存储或缺审计时构造即失败
+     * （管线安全不变量，见 {@link RuntimeAgentCatalog}）；MCP 已注册服务名经 {@link McpDirectory}
+     * 动态求值（发布门禁取当时值，服务注销后仍引用该服务的在线定义在下次发布 / 回滚时被拒绝）。
+     */
+    @Bean
+    public RuntimeAgentCatalog runtimeAgentCatalog(
+            ConfigCenter configCenter,
+            AgentSpecValidator agentSpecValidator,
+            McpDirectory mcpDirectory,
+            AuditSink auditSink) {
+        return new RuntimeAgentCatalog(
+                configCenter,
+                agentSpecValidator,
+                () -> mcpDirectory.all().stream()
+                        .map(io.yunxi.capability.McpServerSpec::name)
+                        .collect(java.util.stream.Collectors.toSet()),
+                auditSink);
     }
 
     /** 会话级工具组注册表（供工具组激活中间件读取）。 */
@@ -430,6 +628,7 @@ public class RuntimeConfiguration {
                 tenantConfig);
     }
 
+    /** AG-UI 协议层的进程内 Agent 注册表：所有 Agent 经 AgentProvisioner 注册于此，作为唯一 Agent 真相源。 */
     @Bean
     public AguiAgentRegistry aguiAgentRegistry() {
         // 框架协议层 in-process 单例 Agent 真相源（AgentScope-Java AguiAgentRegistry，源自 agentscope-extensions-agui）。
@@ -466,10 +665,33 @@ public class RuntimeConfiguration {
         return gw;
     }
 
-    /** 租户 → Agent 分配授权服务：四协议真实闸门注入本服务做越权拦截（与各入口自身绑定的 TenantContext 配合）。 */
+    /** 租户 → Agent 分配授权服务：Guard 的分配真相源消费者。 */
     @Bean
     public TenantAgentAllocationService tenantAgentAllocationService(ConfigCenter configCenter) {
         return new TenantAgentAllocationService(configCenter);
+    }
+
+    /**
+     * 统一准入 Guard：协议入口在建立响应流之前同步判定（保证 HTTP 404/423 语义），
+     * 执行期 TenantAccessMiddleware 调用同一实例做纵深兜底。两种时机、一份策略。
+     */
+    @Bean
+    public TenantAccessGuard tenantAccessGuard(TenantLifecycleService tenantLifecycleService,
+            TenantAgentAllocationService tenantAgentAllocationService, ConfigCenter configCenter) {
+        return new TenantAccessGuard(tenantLifecycleService, tenantAgentAllocationService, configCenter);
+    }
+
+    /** 入站前置闸门：协议入口在建立响应流之前调用，保证拒绝能映射为 HTTP 404/423。 */
+    @Bean
+    public IngressGate ingressGate(TenantAccessGuard tenantAccessGuard) {
+        return new IngressGate(tenantAccessGuard);
+    }
+
+    /** 凭证过期扫描器的 ConfigCenter 持有者（打破调度器与配置工厂的循环依赖）。 */
+    @Bean
+    public CredentialLifecycleScheduler.ConfigCenterHolder credentialConfigCenterHolder(
+            ConfigCenter configCenter) {
+        return new CredentialLifecycleScheduler.ConfigCenterHolder(configCenter);
     }
 
     /**
@@ -479,9 +701,8 @@ public class RuntimeConfiguration {
      * TenantAgentAllocationService 拦截。
      */
     @Bean
-    public ExecutionFacade executionFacade(HarnessGateway harnessGateway,
-            TenantAgentAllocationService allocationService) {
-        return new DefaultExecutionFacade(harnessGateway, allocationService);
+    public DefaultExecutionFacade executionFacade(HarnessGateway harnessGateway) {
+        return new DefaultExecutionFacade(harnessGateway);
     }
 
     /**
@@ -500,14 +721,80 @@ public class RuntimeConfiguration {
     @Bean
     public IngressGateway ingressGateway(ExecutionFacade executionFacade,
             List<ProtocolAdapter> protocolAdapters, IntentEngine intentEngine,
-            TenantLifecycleService tenantLifecycleService) {
-        return new IngressGateway(executionFacade, protocolAdapters, intentEngine, tenantLifecycleService);
+            TenantLifecycleService tenantLifecycleService, IngressGate ingressGate) {
+        return new IngressGateway(executionFacade, protocolAdapters, intentEngine, tenantLifecycleService, ingressGate);
     }
 
     /** 多租户解析器 Bean：按配置头名从入站 HTTP 头提取租户（默认 {@code X-Tenant-Id}）。 */
     @Bean
     public TenantResolver tenantResolver(TenantProperties tenantProperties) {
         return new HeaderTenantResolver(tenantProperties.getHeaderName());
+    }
+
+    /**
+     * 调用方身份解析 SPI 单点装配：按 {@code yunxi.identity.mode} 二选一（dev / jwt）。
+     *
+     * <p>dev 仅供本地开发；jwt 为生产模式，配置缺失时 fail-fast（不静默退化为裸头信任）。
+     * JWT 公钥由 JWKS URL 提供，按 token 的 kid 动态选取并随 IdP 密钥轮换刷新。</p>
+     */
+    @Bean
+    public TenantIdentityResolver tenantIdentityResolver(
+            IdentityProperties properties,
+            @org.springframework.beans.factory.annotation.Value("${yunxi.cluster.mode:standalone}") String clusterMode) {
+        String mode = properties.getMode() == null ? "dev" : properties.getMode().trim().toLowerCase();
+        // 集群形态 + dev 身份的组合在启动期直接拒绝：多实例生产部署下每实例自行信任裸头，
+        // 可被内网任意调用方伪造身份跨实例越权——身份配错没有合法场景，fail-closed。
+        if ("cluster".equalsIgnoreCase(clusterMode) && "dev".equals(mode)) {
+            throw new IllegalStateException(
+                    "yunxi.identity.mode=dev 不允许与 yunxi.cluster.mode=cluster 同时使用："
+                            + "多实例部署下裸头身份可被伪造跨实例越权，"
+                            + "请切换为 yunxi.identity.mode=jwt 或改回 standalone 形态");
+        }
+        switch (mode) {
+            case "dev":
+                log.info("[身份] dev 模式：裸头解析，不做验签（仅供本地开发）");
+                return new HeaderIdentityResolver();
+            case "jwt":
+                if (properties.getJwtIssuer().isBlank() || properties.getJwtAudience().isBlank()
+                        || properties.getJwtJwksUrl().isBlank()) {
+                    throw new IllegalStateException(
+                            "yunxi.identity.mode=jwt 但 jwt-issuer / jwt-audience / jwt-jwks-url 未全配：拒绝启动");
+                }
+                try {
+                    com.nimbusds.jose.jwk.source.RemoteJWKSet<com.nimbusds.jose.proc.SecurityContext> jwkSource =
+                            new com.nimbusds.jose.jwk.source.RemoteJWKSet<>(
+                                    new java.net.URL(properties.getJwtJwksUrl()));
+                    JwtIdentityResolver.PublicKeyResolver keyResolver = kid -> {
+                        try {
+                            com.nimbusds.jose.jwk.JWKMatcher.Builder matcherBuilder =
+                                    new com.nimbusds.jose.jwk.JWKMatcher.Builder()
+                                            .keyType(com.nimbusds.jose.jwk.KeyType.RSA);
+                            if (kid != null) {
+                                matcherBuilder.keyID(kid);
+                            }
+                            java.util.List<com.nimbusds.jose.jwk.JWK> keys = jwkSource.get(
+                                    new com.nimbusds.jose.jwk.JWKSelector(matcherBuilder.build()), null);
+                            if (keys.size() == 1 && keys.get(0) instanceof com.nimbusds.jose.jwk.RSAKey rsa) {
+                                return rsa.toRSAPublicKey();
+                            }
+                            log.debug("[身份] JWKS 按 kid={} 未唯一匹配 RSA 公钥（命中 {} 个）", kid, keys.size());
+                            return null;
+                        } catch (com.nimbusds.jose.JOSEException e) {
+                            log.warn("[身份] JWKS 拉取失败: {}", e.getMessage());
+                            return null;
+                        }
+                    };
+                    log.info("[身份] jwt 模式：issuer={} audience={} JWKS 已接入（按 kid 动态选取）",
+                            properties.getJwtIssuer(), properties.getJwtAudience());
+                    return new JwtIdentityResolver(
+                            keyResolver, properties.getJwtIssuer(), properties.getJwtAudience());
+                } catch (Exception e) {
+                    throw new IllegalStateException("接入 JWKS 失败: " + e.getMessage(), e);
+                }
+            default:
+                throw new IllegalStateException(
+                        "未知 yunxi.identity.mode=" + properties.getMode() + "（可选：dev / jwt）");
+        }
     }
 
     /** 租户生命周期编排（四协议准入闸门 {@code admit} 的单一实现）。 */
@@ -564,15 +851,17 @@ public class RuntimeConfiguration {
     /**
      * Nacos 命名服务 Bean：仅 cluster 形态（分片开启）时创建，供 {@link NacosBackedShardResolver} 与
      * {@link io.yunxi.app.shard.ShardInstanceRegistrar} 复用（沿用 {@code nacos-client:3.2.4}，不引 spring-cloud-alibaba）。
-     * 连接参数复用 {@link ConfigCenterNacosProperties} 的 serverAddr / namespace（同一 Nacos 集群）。
+     * 连接参数来自 {@code yunxi.nacos.*}——服务发现的独立配置，与已删除的 ConfigCenter Nacos 后端无关。
      */
     @Bean
     @ConditionalOnProperty(name = "yunxi.cluster.mode", havingValue = "cluster")
-    public NamingService shardNamingService(ConfigCenterNacosProperties props) throws NacosException {
+    public NamingService shardNamingService(
+            @Value("${yunxi.nacos.server-addr:127.0.0.1:8848}") String serverAddr,
+            @Value("${yunxi.nacos.namespace:public}") String namespace) throws NacosException {
         Properties properties = new Properties();
-        properties.setProperty("serverAddr", props.getServerAddr());
-        if (props.getNamespace() != null && !props.getNamespace().isBlank()) {
-            properties.setProperty("namespace", props.getNamespace());
+        properties.setProperty("serverAddr", serverAddr);
+        if (namespace != null && !namespace.isBlank()) {
+            properties.setProperty("namespace", namespace);
         }
         return NacosFactory.createNamingService(properties);
     }

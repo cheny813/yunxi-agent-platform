@@ -15,8 +15,10 @@ import reactor.core.publisher.Flux;
  */
 public class FailoverModelProvider implements Model {
 
+    /** 有序的回退候选列表：第 0 位为主模型，其后依次为主模型失败时的回退目标，元素为框架 {@link Model} 实例。 */
     private final List<Model> candidates;
 
+    /** 基于有序候选列表构造故障转移 provider；列表为 null 或空时抛出 {@link IllegalArgumentException}。 */
     public FailoverModelProvider(List<Model> candidates) {
         if (candidates == null || candidates.isEmpty()) {
             throw new IllegalArgumentException("at least one model candidate is required");
@@ -41,6 +43,7 @@ public class FailoverModelProvider implements Model {
         return new FailoverModelProvider(all);
     }
 
+    /** 委托主模型流式执行，并按候选顺序用 onErrorResume 逐级挂接回退模型。 */
     @Override
     public Flux<ChatResponse> stream(List<Msg> messages, List<ToolSchema> tools, GenerateOptions options) {
         Flux<ChatResponse> result = candidates.get(0).stream(messages, tools, options);
@@ -51,6 +54,7 @@ public class FailoverModelProvider implements Model {
         return result;
     }
 
+    /** 返回主模型（首位候选）的逻辑名称，作为本 provider 对外的模型名。 */
     @Override
     public String getModelName() {
         return candidates.get(0).getModelName();

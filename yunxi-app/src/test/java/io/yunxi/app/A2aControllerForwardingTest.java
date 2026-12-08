@@ -10,6 +10,7 @@ import static org.mockito.Mockito.when;
 import io.yunxi.app.A2aServerRegistry;
 import io.yunxi.ingress.ShardForwarder;
 import io.yunxi.runtime.TenantAgentAllocationService;
+import io.yunxi.runtime.IngressGate;
 import io.yunxi.runtime.tenant.TenantConfig;
 import io.yunxi.runtime.tenant.TenantLifecycleService;
 import io.yunxi.runtime.tenant.TenantResolver;
@@ -32,7 +33,7 @@ import org.springframework.http.ResponseEntity;
 class A2aControllerForwardingTest {
 
     @Mock A2aServerRegistry registry;
-    @Mock TenantAgentAllocationService allocation;
+    @Mock IngressGate ingressGate;
     @Mock TenantResolver tenantResolver;
     @Mock TenantConfig tenantConfig;
     @Mock TenantLifecycleService tenantLifecycleService;
@@ -42,8 +43,8 @@ class A2aControllerForwardingTest {
     private A2aController controllerWith(ShardForwarder resolver) {
         ObjectProvider<ShardForwarder> provider = mock(ObjectProvider.class);
         when(provider.getIfAvailable()).thenReturn(resolver);
-        return new A2aController(registry, allocation, tenantResolver, tenantConfig,
-                tenantLifecycleService, provider);
+        return new A2aController(registry, tenantResolver, tenantConfig,
+                tenantLifecycleService, ingressGate, provider);
     }
 
     @Test
@@ -57,13 +58,13 @@ class A2aControllerForwardingTest {
         assertEquals(HttpStatus.OK, result.getStatusCode());
         assertEquals("owner-response", result.getBody());
         // 转发命中后不应触达本地解析/注册表路径
-        verifyNoInteractions(registry, allocation, tenantLifecycleService, tenantResolver);
+        verifyNoInteractions(registry, ingressGate, tenantLifecycleService, tenantResolver);
     }
 
     @Test
     void forwarderAbsentFallsThroughToLocal() {
-        A2aController local = new A2aController(registry, allocation, tenantResolver, tenantConfig,
-                tenantLifecycleService, mock(ObjectProvider.class));
+        A2aController local = new A2aController(registry, tenantResolver, tenantConfig,
+                tenantLifecycleService, ingressGate, mock(ObjectProvider.class));
         // forwarder 为 null → handle 不进入转发分支，故不依赖 servletRequest 的 URI/Method；
         // 落本地路径后 registry.get 返回 null → 404（agent 本地不存在）。
         when(tenantResolver.resolve(any())).thenReturn("t1");

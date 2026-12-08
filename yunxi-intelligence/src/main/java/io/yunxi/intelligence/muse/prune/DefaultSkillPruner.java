@@ -23,13 +23,17 @@ import org.springframework.stereotype.Component;
 @ConditionalOnProperty(name = "yunxi.muse.enabled", havingValue = "true", matchIfMissing = true)
 public class DefaultSkillPruner implements SkillPruner {
 
+    /** MUSE 自进化配置。 */
     private final EvolutionConfig config;
+    /** 技能正文相似度计算器（TF-IDF 余弦）。 */
     private final SimpleSkillMerger merger = new SimpleSkillMerger();
 
+    /** 构造剪枝器。 */
     public DefaultSkillPruner(EvolutionConfig config) {
         this.config = config;
     }
 
+    /** 体检技能库，依次执行低使用率归档、画像翻案、相似度合并，返回全部处置决策。 */
     @Override
     public List<PruneDecision> review(List<SkillMeta> skills) {
         List<PruneDecision> decisions = new ArrayList<>();
@@ -80,7 +84,7 @@ public class DefaultSkillPruner implements SkillPruner {
      *       疑为个性化过拟合，标记为需泛化（不删除）。</li>
      * </ul>
      *
-     * <p>无画像数据（{@code usageProfile == null}）的技能一律跳过，保持原有判定。</p>
+     * <p>无画像数据（{@code usageProfile == null}）的技能一律跳过，仅按使用率与相似度规则判定。</p>
      */
     private void applyProfileAwareRules(List<SkillMeta> skills, List<PruneDecision> decisions) {
         EvolutionConfig.ProfileAware cfg = config.getPruner().getProfileAware();

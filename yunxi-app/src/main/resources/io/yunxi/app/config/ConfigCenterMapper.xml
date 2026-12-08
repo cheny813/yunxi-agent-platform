@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="io.yunxi.app.config.ConfigCenterMapper">
+
+    <!-- ${table} 来自部署配置 YUNXI_CONFIG_TABLE_PREFIX，非用户输入；其余参数一律 #{} 预编译绑定。 -->
+    <select id="loadAll" resultType="string">
+        SELECT payload FROM ${table} WHERE kind = #{kind}
+    </select>
+
+    <select id="readOne" resultType="string">
+        SELECT payload FROM ${table} WHERE kind = #{kind} AND item_id = #{itemId}
+    </select>
+
+    <insert id="upsert">
+        INSERT INTO ${table} (kind, item_id, payload, updated_at)
+        VALUES (#{kind}, #{itemId}, #{payload}, #{updatedAt})
+        ON DUPLICATE KEY UPDATE payload = VALUES(payload), updated_at = VALUES(updated_at)
+    </insert>
+
+    <insert id="insertIfAbsent">
+        INSERT IGNORE INTO ${table} (kind, item_id, payload, updated_at)
+        VALUES (#{kind}, #{itemId}, #{payload}, #{updatedAt})
+    </insert>
+
+    <delete id="delete">
+        DELETE FROM ${table} WHERE kind = #{kind} AND item_id = #{itemId}
+    </delete>
+
+    <!-- 变更信号：与配置数据写入在同一 SqlSession 事务内提交，崩溃时两者同回滚。 -->
+    <insert id="appendChange">
+        INSERT INTO ${table}_change_log (kind, item_id, op, ts)
+        VALUES (#{kind}, #{itemId}, #{op}, #{ts})
+    </insert>
+
+    <!-- 回放查询：按自增 seq 升序取增量；follower 提交游标后才前移。 -->
+    <select id="readChanges" resultType="java.util.Map">
+        SELECT seq, kind, item_id AS itemId, op, ts
+        FROM ${table}_change_log
+        WHERE seq &gt; #{sinceSeq}
+        ORDER BY seq ASC
+        LIMIT #{limit}
+    </select>
+
+    <select id="currentSeq" resultType="long">
+        SELECT COALESCE(MAX(seq), 0) FROM ${table}_change_log
+    </select>
+
+</mapper>

@@ -16,11 +16,16 @@ import java.util.Set;
  * <ul>
  *   <li>租户显式条目存在 → 返回该集合（可能为空集合 = 允许无 Agent）；</li>
  *   <li>否则回落全局默认（若非空）；</li>
- *   <li>否则返回 {@link Optional#empty()} 表示「未定义分配」→ 授权 fail-open 全部允许（向后兼容）。</li>
+ *   <li>否则返回 {@link Optional#empty()} 表示「未定义分配」→ 授权 fail-open 全部允许。</li>
  * </ul>
+ */
+/**
+ * @param entries       租户显式分配：key=tenantId，value=该租户允许取用的 agentId 集合（空集合表示允许但无可用 Agent）
+ * @param defaultAgents 全局默认允许的 agentId 集合，仅在租户无显式条目时生效
  */
 public record TenantAgentAllocation(Map<String, Set<String>> entries, Set<String> defaultAgents) {
 
+    /** 空值归一化：entries / defaultAgents 为 null 时分别替换为空 Map / 空 Set，避免 resolve 时空指针。 */
     public TenantAgentAllocation {
         entries = entries == null ? Collections.emptyMap() : entries;
         defaultAgents = defaultAgents == null ? Collections.emptySet() : defaultAgents;

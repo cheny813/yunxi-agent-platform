@@ -23,9 +23,15 @@ import org.springframework.stereotype.Component;
 @Component
 public class A2uiAgentBuildContributor implements AgentBuildContributor {
 
+    /** 全局 A2UI 开关，取自配置 {@code yunxi.agent.a2ui.enabled}，默认 false（关闭）；仅当 Agent 定义未声明 a2ui 段时生效。 */
     @Value("${yunxi.agent.a2ui.enabled:false}")
     private boolean globalEnabled;
 
+    /**
+     * 构建期贡献：按「局部声明优先于全局开关」决定是否注册协议注入中间件。
+     *
+     * @return 中间件实例表示启用；{@code null} 表示该 Agent 不启用 A2UI
+     */
     @Override
     public MiddlewareBase buildTimeMiddleware(AgentSpec spec) {
         // 局部显式声明优先于全局开关：enabled=false 覆盖全局开启，
@@ -36,6 +42,7 @@ public class A2uiAgentBuildContributor implements AgentBuildContributor {
         return globalEnabled ? new A2uiPromptMiddleware(basicCatalogPrompt()) : null;
     }
 
+    /** 读取 classpath 下 basic catalog 的 JSON 并生成系统提示词；资源缺失或读取失败时抛 IllegalStateException（fail-fast）。 */
     private static String basicCatalogPrompt() {
         try (InputStream in = A2uiAgentBuildContributor.class
                 .getResourceAsStream("/spec/v1_0/catalogs/basic/catalog.json")) {

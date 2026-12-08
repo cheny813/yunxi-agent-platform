@@ -28,8 +28,14 @@ public class RedisAuditSink implements AuditSink {
 
     /** 审计降级警告入口。 */
     private static final Logger log = LoggerFactory.getLogger(RedisAuditSink.class);
-    /** 审计 List 键：与韧性/租户键空间隔离。 */
-    private static final String AUDIT_KEY = "yunxi:audit:events";
+    /** 审计 List 键前缀：按租户分段，租户维度由 BPP 注入的 event.tenantId() 提供（未绑定走 _global）。 */
+    private static final String AUDIT_KEY_PREFIX = "yunxi:audit:events:";
+
+    /** 按租户构造审计 key，未绑定身份的事件归到 _global 段，不丢事件。 */
+    private static String auditKey(AuditEvent event) {
+        String tenant = event.tenantId();
+        return AUDIT_KEY_PREFIX + (tenant == null || tenant.isEmpty() ? "_global" : tenant);
+    }
     /** 审计保留上限（条数），防止无限增长。 */
     private static final long MAX_ENTRIES = 100_000L;
     /** 审计保留时长：30 天，兼顾排查需要与内存成本。 */
@@ -40,6 +46,7 @@ public class RedisAuditSink implements AuditSink {
     /** 平台 Redis 模板延迟提供者。 */
     private final ObjectProvider<StringRedisTemplate> redisProvider;
 
+    /** 注入序列化器与 Redis 提供者构造审计汇点；序列化器自注册 JSR310 模块以正确处理 Instant。 */
     public RedisAuditSink(ObjectMapper mapper, ObjectProvider<StringRedisTemplate> redisProvider) {
         // 审计事件含 Instant：裸 ObjectMapper 无 JSR310 模块会静默序列化失败（fail-open 丢审计），
         // 这里按 classpath 可用性自注册，保证任何装配路径都能正确落审计。
@@ -56,9 +63,10 @@ public class RedisAuditSink implements AuditSink {
         }
         try {
             String json = mapper.writeValueAsString(event);
-            redis.opsForList().leftPush(AUDIT_KEY, json);
-            redis.opsForList().trim(AUDIT_KEY, 0, MAX_ENTRIES - 1);
-            redis.expire(AUDIT_KEY, TTL);
+            String key = auditKey(event);
+            redis.opsForList().leftPush(key, json);
+            redis.opsForList().trim(key, 0, MAX_ENTRIES - 1);
+            redis.expire(key, TTL);
         } catch (JsonProcessingException e) {
             log.warn("[Audit] 审计事件序列化失败，跳过: {}", e.getMessage());
         } catch (RuntimeException e) {

@@ -7,16 +7,19 @@
 #   - embedding 类为本地矢量模型（bge-m3），仅用于检索 embedding。
 # 因此 defaults.llm 必须指向真正的对话模型，绝不可把 decision / embedding 模型当 llm 默认。
 # 离线演示等确有理由的场景可用 allow-local-llm: true 显式豁免校验（生产不得打开）。
+# 本地 provider 族由 local-providers 声明（默认仅 ollama）；接入新本地 provider 承载 llm 前须在此登记。
 yunxi:
   models:
     allow-local-llm: false
+    local-providers:
+      - ollama
     catalog:
       # 远程对话 / 推理模型（DashScope，密钥经 DASHSCOPE_API_KEY 注入）。
       # qwen4-max 只提供 OpenAI 兼容端点：走框架原生 OpenAIModelProvider，
       # base-url/key 由 OPENAI_BASE_URL / OPENAI_API_KEY 注入（见 start-yunxi.ps1）。
       qwen3:
         provider: openai
-        model: deepseek-v4.1-flash-1017
+        model: qwen4-35b-a3b
         api-key-env: DASHSCOPE_API_KEY
         type: llm
       qwen4-max:
@@ -74,7 +77,9 @@ yunxi:
       example-assistant:
         primary: auto
         fallbacks:
-          - qwen3.8-max
+          # 兜底模型须为 catalog 内已声明的逻辑名（未知名会在模型工厂处被静默丢弃，
+          # 不产生报错——命名错误只能靠人工核对，故此处以注释显式约束）。
+          - qwen3.8-flash
       resident-nutrition-assistant:
         # 显式绑定轻量对话模型：绕开 auto 自动选型的视觉分支（原生多模态端点免费额度耗尽 403）。
         # 注意：qwen3.8-27b 免费额度已耗尽（403 FreeTierOnly），需在 DashScope 控制台
@@ -87,12 +92,16 @@ yunxi:
       llm: qwen3
       decision: local-decision
       embedding: local-embedding
-    # 自动选型精排（可选增强）：开启后由本地决策模型对候选做二次排序；
+    # 自动选型精排（可选增强）：开启后由决策模型对候选做二次排序；
     # 决策模型不可用或打分失败时自动回退到规则式（能力满足 + 成本最低）。
-    # 决策模型（tev1:0.8b） id 须带 provider 前缀；调用带 think=false 关闭思考
-    # （思考型模型回答不落在 content 内则解析恒为空）；决策模型只回首个偏好时按「提首 + 补位」语义成完整序列。
-    # tev1:0.8b 仅作决策模型占位，能力画像质量有限；生产更换更强决策模型后画像自动增强。
+    # 精排通道（impl 二选一）：
+    #   systemone —— 经共享 SystemOne 判定客户端直连商业决策模型 decision-model（见 jev.yml），
+    #                候选逻辑名即闭集选项，按校准概率分布降序产出偏好序列（最优提首 + 缺失按原序补位）；
+    #   chat      —— 经 chat 契约用本地决策模型（model-id 须支持 chat/completions），
+    #                调用带 think=false 关闭思考（思考型模型回答不落在 content 内则解析恒为空）。
+    # 两通道语义对齐（「提首 + 补位」），对自动选型透明可替换。
     auto:
       fine-ranking:
         enabled: true
+        impl: systemone
         model-id: ollama:tev1:0.8b

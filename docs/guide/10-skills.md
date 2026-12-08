@@ -237,8 +237,8 @@ MUSE 代码位于 `yunxi-intelligence` 模块，核心类职责：
 | `SelfEvolutionEngine` | 闭环编排入口（`@Component`），串联 evaluate → refine → 再 evaluate，直到测试全过或达到 `refine.max-iterations` |
 | `SkillEvaluator`（接口）/ `DefaultSkillEvaluator`（实现） | 在沙箱中执行技能自带的测试脚本，产出 `EvalReport`（通过率、失败信息） |
 | `SkillRefiner` | 调用 LLM，依据 `EvalReport` 生成修补后的技能正文，并写回磁盘/技能仓库 |
-| `SkillPruner`（接口）/ `DefaultSkillPruner`（实现） | 基于使用率与相似度，合并（`SimpleSkillMerger`）/ 删除冗余技能；画像驱动判据为设计态（见下） |
-| `UsageProfile`（模型类） | 画像模型已定义；聚合器 `UsageProfileAggregator` 与画像存储 `RedisUserProfileStore` **尚未实现**（设计态，见下） |
+| `SkillPruner`（接口）/ `DefaultSkillPruner`（实现） | 基于使用率与相似度，合并（`SimpleSkillMerger`）/ 删除冗余技能；画像驱动判据已接入（见下） |
+| `UsageProfile`（模型类）/ `UsageProfileAggregator`（聚合器） | 从技能使用事件表聚合服务端使用次数与去重使用者数，剪枝时覆盖模型自报值（见下） |
 | `SandboxRunner`（接口）/ `LocalSubprocessSandboxRunner`、`DockerSandboxRunner`（实现） | 隔离执行环境，确保修补过程不影响主进程 |
 | `BuiltinSkillLoader` | 应用启动时把 classpath 内 `builtin-skills/` 的 `tests/` 物化到 `builtin-export-dir`（默认 `.agentscope/workspace/skills`）；`SKILL.md` 由 `ClasspathSkillRepository` 零复制加载，不落地 |
 | `MuseToolRegistrarImpl` | 注册 MUSE 元工具组（`SkillEvalTool` / `SkillRefineTool` / `SkillPruneTool`）供 Agent 调用 |
@@ -246,9 +246,9 @@ MUSE 代码位于 `yunxi-intelligence` 模块，核心类职责：
 
 `EvalReport` 是闭环的"事实来源"：eval 产出它，refine 消费它，prune 也参考它的执行统计。
 
-### 画像驱动的剪枝判据（设计态未接入）
+### 画像驱动的剪枝判据
 
-> **现状（2026-11-13 直读代码）**：只有画像模型 `UsageProfile`（`muse.prune` 包，含单测）；`UsageProfileAggregator`、`RedisUserProfileStore` **尚未实现**，`SkillPruneTool` 的 Javadoc 亦明确「该只读聚合器暂不接入」。配置绑定 `yunxi.muse.pruner.profile-aware.*`（`EvolutionConfig.ProfileAware`）已定义，但无消费方。因此当前剪枝只使用「使用率 + 相似度」两条判据，下述画像判据为设计目标。
+> **现状**：`UsageProfileAggregator` 已实现并接入 `SkillPruneTool`：剪枝前从技能使用事件表（`skill_usage_event`）聚合服务端使用次数与去重使用者数，覆盖模型自报的 `usage_count`，模型不再能伪造使用数据。遥测随 `yunxi.skill.jdbc.enabled` 自动启用（可用 `yunxi.muse.usage.enabled` 显式覆盖）；未启用时 `SkillPruneTool` 不引入聚合器，剪枝退化为原有两条判据。
 
 `SkillMeta.usageCount` 是**全局累计计数**，本身分不清两种本质不同的情况：
 
@@ -258,20 +258,17 @@ MUSE 代码位于 `yunxi-intelligence` 模块，核心类职责：
 | 1 个用户用了 10 次 | 看起来"高频" | 单一用户过拟合，**标记需泛化** |
 | 新人刚用 1 次 | 看起来"低频" | 样本不足，不应归档 |
 
-设计上，剪枝引入**使用者广度**维度：把「使用次数」升级为「谁在用」。数据来源为两处**只读**输入——调用轨迹（`TraceStore`）与用户画像存储，由 `UsageProfileAggregator` 聚合为 `UsageProfile`：
+剪枝引入**使用者广度**维度：把「使用次数」升级为「谁在用」。数据源为技能使用事件表（`skill_usage_event`，append-only，运行时中间件在技能调用意向进入时记录），由 `UsageProfileAggregator` 聚合为 `UsageProfile`：
 
-- `distinctUsers`：去重使用者数（区分「多人各一次」与「单人多次」）
-- `categoryDistribution`：画像类别 → 覆盖的不同用户数
-- `successCalls`：轨迹终态为成功的调用数
+- `distinctUsers`：去重使用者数（区分「多人各一次」与「单人多次」）——当前画像判据消费此字段
+- `categoryDistribution` / `successCalls`：画像类别覆盖数与成功调用数——事件语义为「调用意向」（进入即记、不分成败），故这两项不填充
 
-设计聚合链路：轨迹标识格式为 `userId:sessionId`，使用者身份可直接从中解析（无需扩展轨迹结构）；轨迹中技能调用表现为 `TOOL_CALL` 节点，按负载里的工具名匹配。
-
-**设计上的两类处置**（在原有两条规则之上追加，**只做修正、不新增删除**，避免误杀小众领域的核心技能）：
+**两类处置**（在原有两条规则之上追加，**只做修正、不新增删除**，避免误杀小众领域的核心技能）：
 
 1. **撤销归档**：某技能被第一遍判为低使用率，但去重使用者数达到阈值 → 多用户使用证明有通用价值，移除其归档决定。
 2. **标记过拟合**：去重使用者数为 1 且调用次数达到阈值 → 标记为 `OVERFIT`（需泛化），**不删除**——「只有一类用户在用」可能恰恰是该行业的核心技能。
 
-**设计上的边界与降级**：开关关闭或画像 / 轨迹数据缺失时，聚合返回空值，剪枝退化为原有两条规则，行为与未引入该特性时一致；聚合异常隔离，不影响剪枝产出。轨迹存储只提供「枚举」而非「按技能反查」，故聚合需枚举近期轨迹后逐个过滤，扫描量受上限约束。
+**边界与降级**：遥测未启用或技能无事件记录时，`usageCount` 归零、画像为 null，低使用率判据可命中；剪枝行为与未引入该特性时一致。画像判据只读事件存储、绝不回写，开关由 `yunxi.muse.usage.enabled` 控制（默认跟随技能 JDBC 后端）。
 
 ### 配置
 
@@ -296,11 +293,9 @@ yunxi:
     pruner:
       similarity-threshold: 0.85        # 余弦相似度超过该值则建议合并
       min-usage: 1                      # 使用次数低于该值标记为可剪枝
-      max-skills: 200                   # 技能库上限，超出触发剪枝
       # 画像驱动判据（只读用户画像，不反向修改画像）；关闭或数据缺失时退化为上面两条规则
       profile-aware:
         enabled: true
-        scan-limit: 500                 # 轨迹枚举上限（性能护栏，超长历史下结果为近似）
         overfit-usage-threshold: 5      # 单一使用者高频阈值 → 标记过拟合（需泛化）
         general-usage-threshold: 3      # 使用者广度阈值 → 撤销低使用率归档
 ```

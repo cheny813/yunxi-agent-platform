@@ -1,3 +1,6 @@
+# AI 编码助手 SDD 工作流中间产物（过程台账，非产品代码/交付文档）
+.superpowers/
+
 # Maven 编译输出
 target/
 # 构建产物：每个模块下的 build-out（配置片段/文档生成），随构建自动刷新
@@ -109,6 +112,8 @@ build/
 .env.local
 .env.*.local
 .env.aistio
+# 营养师前端的 .env 随仓提交（开发期凭证与上游配置，模板见 .env.example）
+!yunxi-nutritionist-web/.env
 启动项目.bat
 
 # 本地测试文件

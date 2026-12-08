@@ -56,6 +56,11 @@ class HybridIntentEngineTest {
         public void recordGauge(String name, double value) {
             gauges.put(name, value);
         }
+
+        @Override
+        public io.yunxi.observability.MetricSnapshot snapshot() {
+            return new io.yunxi.observability.MetricSnapshot(counters, gauges, java.time.Instant.now());
+        }
     }
 
     private static final class RecordingAuditSink implements AuditSink {

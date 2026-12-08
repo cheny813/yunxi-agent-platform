@@ -33,7 +33,6 @@ import org.springframework.stereotype.Component;
  *     pruner:
  *       similarity-threshold: 0.85
  *       min-usage: 1
- *       max-skills: 200
  * </pre>
  */
 @Data
@@ -46,12 +45,6 @@ public class EvolutionConfig {
 
     /** 用于「评估反馈->修补技能」的 LLM 模型名（走 yunxi ModelFactory） */
     private String model = "qwen-max";
-
-    /** 模型供应商（dashscope/openai/anthropic/...），缺省回退全局配置 */
-    private String provider = "dashscope";
-
-    /** 技能 markdown 正文里约定的测试脚本相对路径（默认 tests/） */
-    private String testDir = "tests";
 
     /** 内建技能落地目录：启动时把 builtin-skills 资源复制到此处（供评估器跑测试、可被技能仓库加载） */
     private String builtinExportDir = ".agentscope/workspace/skills";
@@ -109,8 +102,6 @@ public class EvolutionConfig {
         private double similarityThreshold = 0.85;
         /** 使用次数低于此值的低质技能进入剪枝候选 */
         private int minUsage = 1;
-        /** 技能库上限，超出触发剪枝 */
-        private int maxSkills = 200;
         /** 画像驱动的剪枝判据（用户画像作为只读输入） */
         @NestedConfigurationProperty
         private ProfileAware profileAware = new ProfileAware();
@@ -119,20 +110,14 @@ public class EvolutionConfig {
     /**
      * 画像驱动的剪枝判据配置。
      *
-     * <p>开关关闭或画像数据缺失时，剪枝行为与未引入本特性时完全一致（只有下面两条原有规则）。</p>
+     * <p>开关关闭或画像数据缺失时，剪枝仅依据使用率与相似度两条规则判定。</p>
      */
     @Data
     public static class ProfileAware {
         /**
-         * 是否启用画像驱动判据。默认开启；关闭后仅保留使用率与相似度两条原有规则。
+         * 是否启用画像驱动判据。默认开启；关闭后仅依据使用率与相似度两条规则判定。
          */
         private boolean enabled = true;
-
-        /**
-         * 轨迹枚举上限。聚合需枚举近期轨迹后逐个过滤（轨迹存储无按技能反查能力），
-         * 该值是对扫描成本的护栏，超长历史下聚合结果为近似。
-         */
-        private int scanLimit = 500;
 
         /**
          * 单一使用者高频使用阈值：去重使用者数为 1 且调用次数达到该值，判为过拟合（需泛化）。

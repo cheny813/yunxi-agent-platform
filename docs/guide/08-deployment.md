@@ -67,9 +67,20 @@
 | 租户配额 / 会话闸门 | Redis | `config/tenant.yml` |
 | 审计 / 轨迹 | Redis | `RedisAuditSink` / `RedisTraceStore`（自动装配） |
 | 文件（工作区 / MEMORY / RAG 分块 / 技能正文） | 对象存储 | `yunxi.file-storage.backend=s3|cos` + bucket/endpoint/凭证（见 `config/file-storage.yml`） |
-| 配置中心 / AgentSpec | Nacos | `config/nacos.yml` |
+| 配置中心 / AgentSpec | **MySQL**（唯一真相源） | `MYSQL_JDBC_URL` + `yunxi_config` 表；Nacos 只管服务发现与 MCP 目录快照，不承载配置中心 |
 
 > 文件存储是**一处配置、一个 BaseStore**：`local` 仅开发验证；生产集群必须配 s3/cos，否则各实例文件副本分叉。会话状态/锁/计数仍走 Redis，与文件职责分离。
+
+**Redis 服务端拓扑（与 `yunxi.cluster.mode` 正交）**：上表的"共享 Redis"可以是单节点（云 Redis 主从 / 哨兵由基础设施保障高可用），也可以是 Redis Cluster 拓扑。切 Redis Cluster 时由部署进程注入环境变量（Spring Boot relaxed binding 直接绑定，无需在 `config/*.yml` 声明该键）：
+
+```powershell
+$env:SPRING_DATA_REDIS_CLUSTER_NODES = "host1:7000,host2:7001,host3:7002"
+$env:REDIS_PASSWORD = "your-password"
+$env:REDIS_DATABASE = "0"      # Redis Cluster 只支持 db0，非 0 启动期拒绝
+```
+
+仓库提供 6 节点（3 主 3 从）基线编排 `deploy/infra/docker-compose-redis-cluster.yml`，与单节点 `docker-compose.yml` 可并存但必须用独立 project 名启动（`docker compose -p yunxi-redis-cluster -f docker-compose-redis-cluster.yml up -d`），否则同目录默认 project 会争用 network / volume。切 Cluster 前需确认：① `REDIS_DATABASE=0`（`RedisClusterTopologyGuardian` 启动期 fail-fast）；② 跨实例事件总线用 Stream 重放模式（Redis Cluster 的 pub/sub 不跨节点广播）；③ 所有 Lua 脚本的 key 带 hash tag（平台韧性 / 微信状态 / 消息总线均已内置）。C9 真实验证测试见 `RedisClusterTopologyE2eTest`（需 `-Dyunxi.redis.cluster.it=true` 与真实 Cluster 节点）。
+
 >
 > **启动期强制校验**：`cluster.mode=cluster` 且 `yunxi.file-storage.backend` 为空或 `local` 时，`ClusterFileStorageGuardian` 直接拒绝启动（fail-closed，错误信息指明设置 `YUNXI_FILE_STORAGE_BACKEND=s3|cos` 与 bucket/凭证）。这不是"建议"而是硬约束——配错即无法启动。
 
@@ -97,7 +108,7 @@ yunxi:
 > **cluster 形态下分布式锁为 fail-closed**：Redis 不可用时获取锁失败即抛异常、沙箱执行受阻，不会静默降级为进程内信号量（否则多实例并发越权 / last-write-wins 覆盖）。运维须保证 Redis 高可用。standalone 形态无跨实例隔离需求，不受此约束。
 | RAG 分块存储 | 按（tenant, collection, userId, chunkId）实体键化 | 同左，且 **tenant 为自然键首位**，存储主键按租户派生，跨租户不可见 |
 
-> 生产集群硬性前置：必须提供**共享 Redis**，连接参数走 `spring.data.redis.*`（Spring Boot 3.x 绑定前缀）。未设 `mode=cluster` 时即便拉起多个实例也仍按单机装配——属配置缺口，运行时不会自动降级为集群。
+> **Redis 与 Nacos 都是必备基础设施**：配置版本栅栏（`ConfigRevisionGate`）在所有形态下依赖 Redis 作为快路径，MCP 目录（`NacosMcpRegistrationSource`）在所有形态下强依赖 Nacos——Nacos 不可达 fail-fast，Redis 不可达时配置读取降级到 DB 变更日志追平（不阻断启动、不阻断读）。standalone 与 cluster 同一条路径。Redis 连接参数走 `spring.data.redis.*`（Spring Boot 3.x 绑定前缀）。未设 `mode=cluster` 时即便拉起多个实例也仍按单机装配——属配置缺口，运行时不会自动降级为集群。
 
 > RAG 租户隔离依赖请求期 `TenantContext` 绑定（由租户解析器在入口注入）。多租户场景须确保入口已正确解析并绑定租户，否则检索回落单租户语义。
 
@@ -202,7 +213,7 @@ aistio 编排包含 5 个容器（均默认启动）：
 - 主机端口统一落在空闲高位段，避开本地已占用的 5432 / 8080 / 8081 等；如需本地调试数据库，可在 `aistio-db` 的 `ports` 中自行加 `"5432:5432"`（与宿主机 Postgres 冲突时勿加）。
 - yunxi 侧接入需在 `config/aistio.yml`（统一配置中心的 `config/*.yml` 之一）配置 `yunxi.aistio.*`（详见 [配置指南 · aistio 管控面](./06-configuration.md#aistio)）。
 
-> 配套的 MCP 服务（来自 `yunxi-mcp-servers` 项目）不在此编排内：平台 `config/mcp.yml` 当前仅声明 `nutrition-mcp`（40602）与 `text2sql-mcp`（40110），且默认关闭。开发联调时按需拉起对应 Java 进程并置 `enabled: true`（详情见仓库 README）。
+> 配套的 MCP 服务（来自 `yunxi-mcp-servers` 项目）不在此编排内：平台 `config/mcp.yml` 当前仅声明 `nutrition-mcp`（40602）与 `text2sql-mcp`（40110），且默认关闭。开发联调时按需拉起对应 Java 进程并置 `enabled: true`（首次引导场景）或经 `POST /api/mcp/servers` 动态注册（详情见仓库 README）。注意 Nacos 目录底座本身是必备的，不可达会导致启动失败。
 
 确认 aistio 各平面健康：
 

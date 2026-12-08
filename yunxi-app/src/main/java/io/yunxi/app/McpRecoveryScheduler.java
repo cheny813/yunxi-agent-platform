@@ -21,8 +21,11 @@ public class McpRecoveryScheduler {
 
     private static final Logger log = LoggerFactory.getLogger(McpRecoveryScheduler.class);
 
+    /** 探测回调：复用 AgentProvisioner 的重建逻辑，不另造恢复路径。 */
     private final AgentProvisioner agentProvisioner;
+    /** 探测周期（秒）；≤0 表示禁用探测。 */
     private final long probeIntervalSeconds;
+    /** 守护线程执行器，仅在探测启用时创建；停止时 shutdownNow 释放。 */
     private ScheduledExecutorService executor;
 
     public McpRecoveryScheduler(
@@ -32,6 +35,7 @@ public class McpRecoveryScheduler {
         this.probeIntervalSeconds = probeIntervalSeconds;
     }
 
+    /** 应用启动后按配置间隔启动守护线程轮询 MCP 恢复；间隔 ≤0 时不启动（探测禁用）。 */
     @PostConstruct
     public void start() {
         if (probeIntervalSeconds <= 0) {
@@ -57,6 +61,7 @@ public class McpRecoveryScheduler {
         log.info("MCP 恢复探测已启动，间隔 {}s", probeIntervalSeconds);
     }
 
+    /** 应用关闭时中断探测线程并释放调度资源（幂等：未启动时无操作）。 */
     @PreDestroy
     public void stop() {
         if (executor != null) {

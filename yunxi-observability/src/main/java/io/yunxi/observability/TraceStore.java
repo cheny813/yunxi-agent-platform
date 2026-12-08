@@ -16,4 +16,11 @@ public interface TraceStore {
 
     /** 最近的轨迹 id，新的在前，最多 {@code limit} 条。 */
     List<String> recentTraceIds(int limit);
+
+    /**
+     * 按租户 + 可选条件分页查询轨迹（创建时间倒序）。
+     *
+     * <p>tenantId 由 {@link TraceQuery} 强制非空，实现不得提供跨租户全量查询。</p>
+     */
+    List<TraceRecord> query(TraceQuery query);
 }

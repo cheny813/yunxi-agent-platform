@@ -27,6 +27,7 @@ import org.springframework.context.annotation.Configuration;
 @EnableConfigurationProperties(IntentProperties.class)
 public class IntentEngineConfiguration {
 
+    /** 日志器：记录 JEV 云端客户端缺失时的降级告警。 */
     private static final Logger LOG = LoggerFactory.getLogger(IntentEngineConfiguration.class);
 
     /** 归一化器。 */
@@ -63,27 +64,36 @@ public class IntentEngineConfiguration {
 
     /**
      * JEV 云端判定分类器（可选增强，impl=jev 时装配）：复用框架 JEV 闭集契约做类型化语义判定。
-     * 云端 Key（TYPESAFE_API_KEY / JEV_API_KEY）缺失或客户端装配失败时回落本地决策模型实现，
+     * 判定客户端优先复用装配层的共享 {@link JevClient}（商业决策模型，judge-mode=remote-systemone 时存在，
+     * 端点 / 部署 / 密钥与 JEV 判定内核同源单点配置）；不存在时回落框架默认构造（读
+     * TYPESAFE_API_KEY / JEV_API_KEY）；两条路径都不可用时回落本地决策模型实现，
      * 保持启动安全与三级降级链路完整。
      */
     @Bean
     @ConditionalOnMissingBean(IntentClassifier.class)
     @ConditionalOnProperty(name = "yunxi.intent.classifier.impl", havingValue = "jev")
     public IntentClassifier jevIntentClassifier(IntentProperties properties,
+            ObjectProvider<JevClient> jevClientProvider,
             ObjectProvider<ModelResolver> resolverProvider,
             ObjectProvider<ObjectMapper> mapperProvider) {
         LocalDecisionIntentClassifier local = newLocalClassifier(properties, resolverProvider, mapperProvider);
+        JevClient client = jevClientProvider.getIfAvailable();
+        if (client != null) {
+            return new JevIntentClassifier(client, local);
+        }
         try {
-            JevClient client = JevClient.builder()
+            client = JevClient.builder()
                     .timeout(Duration.ofMillis(properties.getClassifier().getTimeoutMillis()))
                     .build();
             return new JevIntentClassifier(client, local);
         } catch (IllegalArgumentException e) {
-            LOG.warn("classifier.impl=jev 但云端 API Key 未配置（TYPESAFE_API_KEY / JEV_API_KEY），回落本地决策模型");
+            LOG.warn("classifier.impl=jev 但无共享 SystemOne 客户端且云端 API Key 未配置"
+                    + "（TYPESAFE_API_KEY / JEV_API_KEY），回落本地决策模型");
             return local;
         }
     }
 
+    /** 按配置构造本地决策模型分类器，供本地分类器 Bean 与 JEV 降级路径共享。 */
     private LocalDecisionIntentClassifier newLocalClassifier(IntentProperties properties,
             ObjectProvider<ModelResolver> resolverProvider,
             ObjectProvider<ObjectMapper> mapperProvider) {

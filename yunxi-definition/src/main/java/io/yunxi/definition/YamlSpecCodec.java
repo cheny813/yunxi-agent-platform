@@ -9,6 +9,7 @@ import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
  */
 public class YamlSpecCodec implements SpecCodec {
 
+    /** YAML 专用 ObjectMapper（AgentSpec 原样序列化，磁盘形态与契约形态一致）。 */
     private final ObjectMapper mapper = new ObjectMapper(new YAMLFactory());
 
     /** 把 AgentSpec 序列化为 YAML 文本；失败包装为 {@link IllegalArgumentException}。 */

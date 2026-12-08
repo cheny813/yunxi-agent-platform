@@ -20,24 +20,29 @@ import org.springframework.stereotype.Component;
  *
  * <p>入参为 JSON 数组，每项含 name/usage_count/content。返回各项处置决策。</p>
  *
- * <p><b>使用数据来源</b>：usage_count 字段仅保留兼容——聚合器可用（yunxi.muse.usage.enabled=true）
- * 时，使用次数与使用者画像一律以服务端事件表聚合结果覆盖，模型自报值不参与判定；
- * 聚合器不可用时保持旧行为（模型自报值生效），便于关闭态零回归。</p>
+ * <p><b>使用数据来源</b>：聚合器可用（yunxi.muse.usage.enabled=true）时，使用次数与使用者画像
+ * 一律以服务端事件表聚合结果覆盖，模型自报的 usage_count 不参与判定；
+ * 聚合器不可用时直接使用模型自报的 usage_count。</p>
  */
 @Slf4j
 @Component
 @ConditionalOnProperty(name = "yunxi.muse.enabled", havingValue = "true", matchIfMissing = true)
 public class SkillPruneTool {
 
+    /** JSON 解析器，用于解析 skills_json 入参。 */
     private static final ObjectMapper MAPPER = Json.objectMapper();
+    /** 自进化引擎，提供剪枝器。 */
     private final SelfEvolutionEngine engine;
+    /** 画像聚合器提供者，可选；可用时用服务端事件覆盖模型自报的使用数据。 */
     private final ObjectProvider<UsageProfileAggregator> aggregator;
 
+    /** 构造剪枝工具。 */
     public SkillPruneTool(SelfEvolutionEngine engine, ObjectProvider<UsageProfileAggregator> aggregator) {
         this.engine = engine;
         this.aggregator = aggregator;
     }
 
+    /** 工具入口：解析技能元信息 JSON，做画像覆盖后执行剪枝体检并返回决策文本。 */
     @Tool(name = "muse_skill_prune",
             description = "对技能库做剪枝体检：返回每个技能的处置（保留/归档/合并/需泛化）。"
                     + "skills_json 为 JSON 数组，每项 {name, usage_count, content}。")

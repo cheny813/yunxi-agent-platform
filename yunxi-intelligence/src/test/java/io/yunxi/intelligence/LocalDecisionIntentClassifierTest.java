@@ -113,12 +113,15 @@ class LocalDecisionIntentClassifierTest {
                     "decision", 3000L, 512, 2000, true, MAPPER);
 
             assertNull(classifier.classify("hi", Map.of(), CANDIDATES), "解析失败必须降级为 null（引擎走关键词级）");
+            // 连续失败只 WARN 一次（S-3 节流），后续降 DEBUG，避免逐请求刷屏。
+            assertNull(classifier.classify("hi", Map.of(), CANDIDATES));
+            assertNull(classifier.classify("hi", Map.of(), CANDIDATES));
 
-            boolean warned = appender.list.stream().anyMatch(ev ->
+            long warnCount = appender.list.stream().filter(ev ->
                     ev.getLevel() == ch.qos.logback.classic.Level.WARN
-                            && String.valueOf(ev.getFormattedMessage()).contains("decision"));
-            org.junit.jupiter.api.Assertions.assertTrue(warned,
-                    "模型解析失败必须以 WARN 级暴露且携带 model-id，不得静默降级");
+                            && String.valueOf(ev.getFormattedMessage()).contains("decision")).count();
+            org.junit.jupiter.api.Assertions.assertEquals(1, warnCount,
+                    "模型解析失败须以 WARN 暴露一次（携带 model-id），后续失败降 DEBUG 不刷屏");
         } finally {
             logger.detachAppender(appender);
         }

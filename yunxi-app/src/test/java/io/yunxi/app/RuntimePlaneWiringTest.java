@@ -74,6 +74,22 @@ class RuntimePlaneWiringTest {
         assertFalse(chain.stream().anyMatch(m -> m.getClass().getName()
                         .equals("io.yunxi.runtime.middleware.OtelTracingMiddleware")),
                 "yunxi 同名平行追踪中间件必须从装配链移除");
+        assertTrue(chain.stream().anyMatch(m -> m instanceof io.yunxi.app.tenant.TenantAccessMiddleware),
+                "租户准入中间件必须在协议无关链上，四协议与 IM 渠道共用同一闸门");
+    }
+
+    @Test
+    void traceIngestBridgeAssemblesAppOwnedSdkByDefault() {
+        // 轨迹采集桥默认开启：装配应用自有 OpenTelemetry SDK（不注册全局单例），
+        // 框架 OtelTracingMiddleware 产生的 span 经 SpanProcessor 落入轨迹存储，/v1/admin/traces 查询有数据。
+        assertTrue(context.getBeanNamesForType(io.opentelemetry.sdk.trace.SdkTracerProvider.class).length > 0,
+                "轨迹采集桥默认应装配 SdkTracerProvider（span → 轨迹存储）");
+        assertTrue(context.getBean(io.opentelemetry.api.OpenTelemetry.class)
+                        instanceof io.opentelemetry.sdk.OpenTelemetrySdk,
+                "注入框架中间件的应为应用自有 SDK 实例，而非全局 no-op");
+        assertTrue(context.getBean(io.yunxi.observability.TraceStore.class)
+                        instanceof io.yunxi.app.observability.TenantEnrichingTraceStore,
+                "轨迹出口应经租户维度装饰器包装，桥接写入点无需手工填租户");
     }
 
     @Test

@@ -24,9 +24,12 @@ import org.springframework.stereotype.Component;
 @RequiredArgsConstructor
 public class SkillRefineTool {
 
+    /** 自进化引擎，驱动评估→修补闭环。 */
     private final SelfEvolutionEngine engine;
+    /** MUSE 配置，用于解析技能 canonical 目录。 */
     private final EvolutionConfig config;
 
+    /** 工具入口：对技能运行自进化闭环并返回迭代轮数与最终结果。 */
     @Tool(name = "muse_skill_evolve",
             description = "对一个技能运行自进化闭环：在沙箱里反复评估并用 LLM 按失败反馈修补技能正文，"
                     + "直到测试全部通过或达到最大迭代次数。skill_dir 为技能目录绝对路径；"

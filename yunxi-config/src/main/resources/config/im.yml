@@ -73,3 +73,12 @@ yunxi:
       base-url: ${YUNXI_IM_WEIXIN_BASE_URL:https://ilinkai.weixin.qq.com}
       ilink-user-id: ${YUNXI_IM_WEIXIN_ILINK_USER_ID:}
       state-store: ${YUNXI_IM_WEIXIN_STATE_STORE:inmemory}
+    # 渠道身份归一治理：把第三方渠道原始用户标识归一到平台统一身份（同一真人在多渠道同会话命名空间）。
+    # channel-tenants：渠道 → 归属租户映射，仅映射内的渠道受治理；映射为空（默认）= 全部渠道透传、零行为变化。
+    # 绑定关系（tenantId+channel+externalUserKey → canonicalUserId）由管理面写入：
+    # PUT /v1/admin/identity-links；真相源为配置平面（生产 MySQL 后端持久化 + 跨实例失效广播）。
+    # mode：strict（默认，未绑定用户 fail-closed 拒绝该条入站消息 + 审计）/ fallback（按原渠道身份透传 + WARN，仅限开发联调）。
+    # chatui 为编程式渠道，不参与治理（误配进映射也被忽略）。
+    identity:
+      mode: strict
+      channel-tenants: {}

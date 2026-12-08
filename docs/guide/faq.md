@@ -61,7 +61,7 @@ docker compose -f deploy/infra/docker-compose.yml ps
 
 ### Q: 日志中出现 "Failed to connect to /127.0.0.1:4318" 错误？
 
-**A:** 这是 OpenTelemetry 链路追踪的 span 导出错误，不影响业务功能。应用尝试将 trace 数据上报到本地的 OTLP Collector（端口 4318），但没有接收端。执行 `docker compose up -d` 即会启动 OTel Collector 接收这些 trace 数据，错误消失。
+**A:** 这是启用 `YUNXI_OTLP_METRICS_ENABLED=true` 后的指标导出错误，不影响业务功能；平台 span 不通过 4318 上报，轨迹写入 `TraceStore` 并经 `/v1/admin/traces` 查询。若确实需要 OTLP 指标导出，执行 `docker compose up -d` 启动 OTel Collector（4318）或把 `YUNXI_OTLP_METRICS_URL` 指向实际接收端；不需要导出时保持默认 `false` 即可。
 
 ### Q: 启动失败，提示端口被占用？
 
@@ -81,7 +81,7 @@ lsof -i :40001
 
 ### Q: 数据库连接失败？
 
-**A:** 先确认你连的是哪个库：**yunxi 应用本身不连接 MySQL**——会话状态走 Redis；轨迹只有 `TraceStore` 的内存实现，且运行时尚未写入。`deploy/infra` 中的 MySQL 容器仅服务于独立的 `mcp-nutrition` MCP 服务（库 `yunxi_nutrition`，表结构由 `deploy/infra/init/nutrition-schema.sql` 初始化）。
+**A:** 先确认你连的是哪个库：**yunxi 平台运行时默认连接 MySQL**（ConfigCenter 默认 `backend=mysql`，库 `yunxi_agent_platform`，数据库不可达即 fail-fast）；会话状态、跨实例锁等运行时数据仍走 Redis；审计与轨迹按部署形态装配（standalone 内存实现、cluster 的 `RedisAuditSink` / `RedisTraceStore`），审计与轨迹均已在生产链路写入，轨迹经 `/v1/admin/traces` 查询。`deploy/infra` 中的 MySQL 容器同时服务于平台 ConfigCenter（库 `yunxi_agent_platform`）与**可选的** `mcp-nutrition` MCP 服务（库 `yunxi_nutrition`，表结构由 `deploy/infra/init/nutrition-schema.sql` 初始化）。
 
 若你在运行 `mcp-nutrition` 时报数据库连接失败：
 

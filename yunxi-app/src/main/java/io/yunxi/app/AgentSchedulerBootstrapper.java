@@ -18,14 +18,21 @@ import org.springframework.context.event.EventListener;
  */
 public class AgentSchedulerBootstrapper {
 
+    /** 调度注册日志入口。 */
     private static final Logger log = LoggerFactory.getLogger(AgentSchedulerBootstrapper.class);
+    /** 周期任务错峰的初始延迟（毫秒）：首个周期任务延迟 1 秒。 */
     private static final long BASE_STAGGER_MILLIS = 1000L;
+    /** 每多一个周期任务累加的错峰步长（毫秒）。 */
     private static final long STAGGER_STEP_MILLIS = 500L;
+    /** 错峰上限（毫秒）：封顶 10 秒，避免首跑被推迟到分钟级。 */
     private static final long MAX_STAGGER_MILLIS = 10000L;
 
+    /** 定义加载器：从共享配置中心读取全部 AgentSpec。 */
     private final AgentDefinitionLoader agentDefinitionLoader;
+    /** 调度后端：把标量请求注册到 Quartz 或 XXL-JOB。 */
     private final YunxiAgentScheduler scheduler;
 
+    /** 注入定义加载器与调度后端构造引导器。 */
     public AgentSchedulerBootstrapper(
             AgentDefinitionLoader agentDefinitionLoader, YunxiAgentScheduler scheduler) {
         this.agentDefinitionLoader = agentDefinitionLoader;
@@ -105,10 +112,12 @@ public class AgentSchedulerBootstrapper {
         return builder.build();
     }
 
+    /** 判断是否周期模式：FIXED_RATE / FIXED_DELAY 才需要错峰。 */
     private static boolean isPeriodic(String mode) {
         return "FIXED_RATE".equals(mode) || "FIXED_DELAY".equals(mode);
     }
 
+    /** 校验字符串非空，空则抛 IllegalArgumentException。 */
     private static String requireNonBlank(String value, String field) {
         if (isBlank(value)) {
             throw new IllegalArgumentException(field + " must not be blank");
@@ -116,6 +125,7 @@ public class AgentSchedulerBootstrapper {
         return value;
     }
 
+    /** 校验调度间隔不小于 AgentSpec 定义的最小间隔，否则抛错。 */
     private static Long requireInterval(Long value, String field) {
         if (value == null || value < AgentSpec.ScheduleConfig.MIN_INTERVAL_MILLIS) {
             throw new IllegalArgumentException(
@@ -124,6 +134,7 @@ public class AgentSchedulerBootstrapper {
         return value;
     }
 
+    /** 校验数值非负，负数抛 IllegalArgumentException。 */
     private static Long requireNonNegative(Long value, String field) {
         if (value < 0) {
             throw new IllegalArgumentException(field + " must not be negative");
@@ -131,10 +142,12 @@ public class AgentSchedulerBootstrapper {
         return value;
     }
 
+    /** 判断字符串为 null 或空白。 */
     private static boolean isBlank(String value) {
         return value == null || value.isBlank();
     }
 
+    /** 空白时取 fallback，否则原值返回。 */
     private static String defaultIfBlank(String value, String fallback) {
         return isBlank(value) ? fallback : value;
     }

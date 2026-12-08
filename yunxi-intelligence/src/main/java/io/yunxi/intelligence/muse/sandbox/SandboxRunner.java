@@ -23,13 +23,19 @@ public interface SandboxRunner {
 
     /** 沙箱单次执行结果。 */
     class SandboxRunResult {
+        /** 进程退出码；0 通常表示成功。 */
         private int exitCode;
+        /** 标准输出。 */
         private String stdout = "";
+        /** 标准错误。 */
         private String stderr = "";
+        /** 是否因超时被终止。 */
         private boolean timedOut;
 
+        /** 无参构造。 */
         public SandboxRunResult() {}
 
+        /** 全参构造；stdout/stderr 为 null 时归为空串。 */
         public SandboxRunResult(int exitCode, String stdout, String stderr, boolean timedOut) {
             this.exitCode = exitCode;
             this.stdout = stdout == null ? "" : stdout;
@@ -37,13 +43,21 @@ public interface SandboxRunner {
             this.timedOut = timedOut;
         }
 
+        /** 返回退出码。 */
         public int getExitCode() { return exitCode; }
+        /** 设置退出码。 */
         public void setExitCode(int exitCode) { this.exitCode = exitCode; }
+        /** 返回标准输出。 */
         public String getStdout() { return stdout; }
+        /** 设置标准输出。 */
         public void setStdout(String stdout) { this.stdout = stdout; }
+        /** 返回标准错误。 */
         public String getStderr() { return stderr; }
+        /** 设置标准错误。 */
         public void setStderr(String stderr) { this.stderr = stderr; }
+        /** 是否超时。 */
         public boolean isTimedOut() { return timedOut; }
+        /** 设置是否超时。 */
         public void setTimedOut(boolean timedOut) { this.timedOut = timedOut; }
     }
 }

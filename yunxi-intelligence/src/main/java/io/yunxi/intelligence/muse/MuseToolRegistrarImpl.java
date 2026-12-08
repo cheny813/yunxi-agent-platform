@@ -25,10 +25,14 @@ import lombok.extern.slf4j.Slf4j;
 @ConditionalOnProperty(name = "yunxi.muse.enabled", havingValue = "true", matchIfMissing = true)
 public class MuseToolRegistrarImpl implements MuseToolRegistrar {
 
+    /** 评估元工具的懒加载提供者。 */
     private final ObjectProvider<SkillEvalTool> evalToolProvider;
+    /** 修补元工具的懒加载提供者。 */
     private final ObjectProvider<SkillRefineTool> refineToolProvider;
+    /** 剪枝元工具的懒加载提供者。 */
     private final ObjectProvider<SkillPruneTool> pruneToolProvider;
 
+    /** 构造注册器，注入三个元工具的懒加载提供者。 */
     public MuseToolRegistrarImpl(ObjectProvider<SkillEvalTool> evalToolProvider,
                                  ObjectProvider<SkillRefineTool> refineToolProvider,
                                  ObjectProvider<SkillPruneTool> pruneToolProvider) {

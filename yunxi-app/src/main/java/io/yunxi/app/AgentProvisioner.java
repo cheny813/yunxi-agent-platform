@@ -2,7 +2,6 @@ package io.yunxi.app;
 
 import io.a2a.spec.TransportProtocol;
 import io.agentscope.core.agui.registry.AguiAgentRegistry;
-import io.agentscope.core.a2a.server.AgentScopeA2aServer;
 import io.agentscope.core.a2a.server.card.ConfigurableAgentCard;
 import io.agentscope.core.a2a.server.transport.TransportProperties;
 import io.agentscope.core.middleware.MiddlewareBase;
@@ -56,22 +55,43 @@ import org.springframework.stereotype.Component;
 @DependsOn("agentDefinitionLoader")
 public class AgentProvisioner {
 
+    /** 定义加载器：从共享配置中心读取全部 AgentSpec。 */
     private final AgentDefinitionLoader agentDefinitionLoader;
+    /** Agent 构建器：把 AgentSpec 装配为 HarnessAgent。 */
     private final AgentConfigurer agentConfigurer;
+    /** 框架 AG-UI / 单 Agent 真相源注册表。 */
     private final AguiAgentRegistry aguiAgentRegistry;
+    /** yunxi 自管 A2A server 索引。 */
     private final A2aServerRegistry a2aServerRegistry;
+    /** 框架 Harness 网关：runStream 执行入口。 */
     private final HarnessGateway harnessGateway;
+    /** 统一执行内核：A2A Runner 委托它驱动 Agent，不再取裸 delegate。 */
+    private final io.yunxi.runtime.AgentExecutor agentExecutor;
+    /** A2A 执行期身份解析器：在框架 executor 线程从入站 headers 重建完整身份。 */
+    private final A2aIdentityResolver a2aIdentityResolver;
+    /** A2A 共享执行池：应用级生命周期，避免每个 Agent server 自建无界池泄漏。 */
+    private final A2aExecutorProvider a2aExecutorProvider;
+    /** 协议无关中间件列表：由 AgentConfigurer 装配进 Agent。 */
     private final List<MiddlewareBase> middlewares;
+    /** 框架 admin AgentRegistry 提供者：可选，缺失时跳过。 */
     private final ObjectProvider<AgentRegistry> agentRegistryProvider;
 
+    /** A2A AgentCard 对外主机。 */
     private final String a2aHost;
+    /** A2A AgentCard 对外端口。 */
     private final int a2aPort;
+    /** A2A 路径前缀。 */
     private final String a2aPathPrefix;
+    /** 跨实例启动闸门：leader 标记。 */
     private final StartupGate startupGate;
+    /** 分片归属解析器：每实例仅构建自身归属 Agent。 */
     private final AgentShardResolver shardResolver;
+    /** MCP 目录：探活待恢复的 MCP 服务器。 */
     private final McpDirectory mcpDirectory;
     /** 跨实例事件总线（可选）：用于 MCP 恢复/定义变更时广播，让所有实例同时重新布建。 */
     private final ObjectProvider<io.yunxi.fabric.CrossInstanceEventBus> eventBusProvider;
+    /** MCP 恢复事件订阅句柄，应用关闭时释放，避免总线持有已销毁 bean。 */
+    private volatile reactor.core.Disposable rebuildEventSubscription;
 
     /** 构建期 MCP 注册失败的待换装登记（agentId → 定义快照与失败服务器集合）。 */
     private final Map<String, PendingRebuild> pendingRebuilds = new ConcurrentHashMap<>();
@@ -79,29 +99,10 @@ public class AgentProvisioner {
     /** 本实例绑定的主 Agent（首个注册的分片 Agent），换装后需重新绑定网关 main agent。 */
     private volatile String mainAgentId;
 
+    /** 布建与重建日志入口。 */
     private static final Logger log = LoggerFactory.getLogger(AgentProvisioner.class);
 
-    /** 兼容构造器：无事件总线时仅本地重建（fail-open），供既有测试/独立上下文使用。 */
-    public AgentProvisioner(
-            AgentDefinitionLoader agentDefinitionLoader,
-            AgentConfigurer agentConfigurer,
-            AguiAgentRegistry aguiAgentRegistry,
-            A2aServerRegistry a2aServerRegistry,
-            HarnessGateway harnessGateway,
-            List<MiddlewareBase> middlewares,
-            ObjectProvider<AgentRegistry> agentRegistryProvider,
-            StartupGate startupGate,
-            AgentShardResolver shardResolver,
-            McpDirectory mcpDirectory,
-            @Value("${yunxi.a2a.host:localhost}") String a2aHost,
-            @Value("${yunxi.a2a.port:8080}") int a2aPort,
-            @Value("${yunxi.a2a.path-prefix:/a2a}") String a2aPathPrefix) {
-        this(agentDefinitionLoader, agentConfigurer, aguiAgentRegistry, a2aServerRegistry,
-                harnessGateway, middlewares, agentRegistryProvider, startupGate, shardResolver,
-                mcpDirectory, a2aHost, a2aPort, a2aPathPrefix, null);
-    }
-
-    /** 完整构造器：含跨实例事件总线，生产 Spring 装配使用。 */
+    /** 完整构造器：含跨实例事件总线与全部依赖，生产与测试装配使用同一入口。 */
     @org.springframework.beans.factory.annotation.Autowired
     public AgentProvisioner(
             AgentDefinitionLoader agentDefinitionLoader,
@@ -109,6 +110,9 @@ public class AgentProvisioner {
             AguiAgentRegistry aguiAgentRegistry,
             A2aServerRegistry a2aServerRegistry,
             HarnessGateway harnessGateway,
+            io.yunxi.runtime.AgentExecutor agentExecutor,
+            A2aIdentityResolver a2aIdentityResolver,
+            A2aExecutorProvider a2aExecutorProvider,
             List<MiddlewareBase> middlewares,
             ObjectProvider<AgentRegistry> agentRegistryProvider,
             StartupGate startupGate,
@@ -118,6 +122,9 @@ public class AgentProvisioner {
             @Value("${yunxi.a2a.port:8080}") int a2aPort,
             @Value("${yunxi.a2a.path-prefix:/a2a}") String a2aPathPrefix,
             ObjectProvider<io.yunxi.fabric.CrossInstanceEventBus> eventBusProvider) {
+        this.agentExecutor = agentExecutor;
+        this.a2aIdentityResolver = a2aIdentityResolver;
+        this.a2aExecutorProvider = a2aExecutorProvider;
         this.eventBusProvider = eventBusProvider;
         this.agentDefinitionLoader = agentDefinitionLoader;
         this.agentConfigurer = agentConfigurer;
@@ -160,6 +167,7 @@ public class AgentProvisioner {
         }
     }
 
+    /** 并行构建全部 AgentSpec，再串行注册本实例归属的 Agent 并绑定主 Agent；构建失败即 fail-fast。 */
     private void doProvision() {
         List<AgentSpec> specs = List.copyOf(agentDefinitionLoader.loadAllSpecs());
         if (specs.isEmpty()) {
@@ -278,8 +286,18 @@ public class AgentProvisioner {
         if (bus == null) {
             return;
         }
-        bus.subscribe(io.yunxi.fabric.CrossInstanceEventType.MCP_RECOVERED, this::onMcpRecovered);
+        rebuildEventSubscription = bus.subscribe(
+                io.yunxi.fabric.CrossInstanceEventType.MCP_RECOVERED, this::onMcpRecovered);
         log.info("已订阅 MCP 恢复跨实例广播");
+    }
+
+    /** 应用关闭时释放事件订阅，避免总线继续持有本实例回调。 */
+    @jakarta.annotation.PreDestroy
+    public void unsubscribeRebuildEvents() {
+        reactor.core.Disposable subscription = rebuildEventSubscription;
+        if (subscription != null) {
+            subscription.dispose();
+        }
     }
 
     /**
@@ -357,7 +375,7 @@ public class AgentProvisioner {
     }
 
     /** 为指定 Agent 构建框架 A2A server（含 AgentCard 与 JSON-RPC 传输），并标记为就绪。 */
-    private AgentScopeA2aServer buildA2aServer(String agentId, HarnessAgent agent) {
+    private YunxiA2aServer buildA2aServer(String agentId, HarnessAgent agent) {
         ConfigurableAgentCard card = new ConfigurableAgentCard.Builder()
                 .name(agentId)
                 .description(agent.getName())
@@ -369,10 +387,9 @@ public class AgentProvisioner {
                 .port(a2aPort)
                 .path(a2aPathPrefix + "/" + agentId)
                 .build();
-        AgentScopeA2aServer server = AgentScopeA2aServer.builder(new HarnessAgentRunner(agent))
-                .agentCard(card)
-                .withTransport(transport)
-                .build();
+        YunxiA2aServer server = new YunxiA2aServer(
+                new KernelBackedA2aAgentRunner(agentId, agent.getName(), agent.getName(), agentExecutor),
+                card, transport, a2aIdentityResolver, a2aExecutorProvider.executor(), List.of());
         server.postEndpointReady();
         return server;
     }

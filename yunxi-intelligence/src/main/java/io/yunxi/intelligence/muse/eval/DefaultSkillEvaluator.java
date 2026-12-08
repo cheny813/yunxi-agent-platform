@@ -12,11 +12,11 @@ import org.springframework.stereotype.Component;
 /**
  * 默认评估器：在沙箱里执行 {@code yunxi.muse.evaluator.test-command}。
  *
- * <p>测试脚本约定放在技能目录下的 {@code yunxi.muse.test-dir}（默认 tests/）。
+ * <p>测试脚本约定放在技能目录下的 {@code tests/}，由 {@code yunxi.muse.evaluator.test-command} 执行。
  * 退出码 0 视为通过；同时解析 stdout 输出中的 pytest 风格计数或纯 Java 测试输出
  * 得到通过率。</p>
  *
- * <p>评估模式兼容两种测试框架：
+ * <p>评估模式支持两种测试框架：
  * <ul>
  *   <li>纯 Java 自测（如 {@code SkillStructureTest.java}）：退出码 0→通过</li>
  *   <li>pytest：退出码 + stdout 逐用例解析 + 末行汇总</li>
@@ -28,14 +28,18 @@ import org.springframework.stereotype.Component;
 @ConditionalOnProperty(name = "yunxi.muse.enabled", havingValue = "true", matchIfMissing = true)
 public class DefaultSkillEvaluator implements SkillEvaluator {
 
+    /** 沙箱执行器，用于在隔离环境跑测试脚本。 */
     private final SandboxRunner sandbox;
+    /** MUSE 自进化配置。 */
     private final EvolutionConfig config;
 
+    /** 构造评估器。 */
     public DefaultSkillEvaluator(SandboxRunner sandbox, EvolutionConfig config) {
         this.sandbox = sandbox;
         this.config = config;
     }
 
+    /** 在沙箱执行测试命令（超时按配置重试），解析输出为评估报告。 */
     @Override
     public EvalReport evaluate(String skillName, String skillDir) {
         List<String> command = Arrays.asList(config.getEvaluator().getTestCommand().split("\\s+"));

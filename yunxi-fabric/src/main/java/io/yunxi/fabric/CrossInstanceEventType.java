@@ -15,7 +15,7 @@ package io.yunxi.fabric;
  *   <li>{@link #MCP_RECOVERED} — 构建期不可达的 MCP 服务器恢复，所有实例须重新布建受影响 Agent。</li>
  * </ul>
  *
- * <p>新增事件类型必须在此登记；订阅方对未识别的 {@code type} 一律安全忽略，保证契约向前兼容。
+ * <p>新增事件类型必须在此登记；订阅方对未识别的 {@code type} 一律安全忽略，避免未知类型导致处理失败。
  */
 public enum CrossInstanceEventType {
 

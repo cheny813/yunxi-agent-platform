@@ -25,7 +25,9 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public class SimpleSkillMerger {
 
+    /** 匹配单个 CJK 汉字，用于二元字切分。 */
     private static final Pattern CJK = Pattern.compile("[\\u4e00-\\u9fff]");
+    /** 匹配 ASCII 小写字母与数字组成的词，用于英文/数字词切分。 */
     private static final Pattern ASCII_WORD = Pattern.compile("[a-z0-9]+");
 
     /** 两个技能正文的余弦相似度（0~1）。 */
@@ -60,11 +62,13 @@ public class SimpleSkillMerger {
         return Math.max(0.0, Math.min(1.0, dot / (na * nb)));
     }
 
+    /** 统计每个词项的文档频次（同一文档内重复词只计一次），写入 df（词 → 文档数）。 */
     private void countDf(List<String> tokens, Map<String, Integer> df) {
         Set<String> seen = new HashSet<>(tokens);
         for (String t : seen) df.merge(t, 1, Integer::sum);
     }
 
+    /** 计算 TF-IDF 向量（词 → 权重 = 词频/total × idf）。 */
     private Map<String, Double> tfidf(List<String> tokens, Map<String, Double> idf) {
         Map<String, Double> tf = new LinkedHashMap<>();
         int total = tokens.size();
@@ -77,18 +81,21 @@ public class SimpleSkillMerger {
         return vec;
     }
 
+    /** 按给定维度顺序把稀疏向量展开为稠密数组；缺失维度补 0。 */
     private double[] toArray(List<String> dim, Map<String, Double> vec) {
         double[] arr = new double[dim.size()];
         for (int i = 0; i < dim.size(); i++) arr[i] = vec.getOrDefault(dim.get(i), 0.0);
         return arr;
     }
 
+    /** 计算两个向量的点积。 */
     private double dot(double[] a, double[] b) {
         double s = 0;
         for (int i = 0; i < a.length; i++) s += a[i] * b[i];
         return s;
     }
 
+    /** 计算向量的 L2 范数（模长）。 */
     private double norm2(double[] a) {
         double s = 0;
         for (double v : a) s += v * v;
@@ -118,6 +125,7 @@ public class SimpleSkillMerger {
         return out;
     }
 
+    /** 把连续 CJK 缓冲切为二元词（c_字对）写入 out；单字加 c_ 前缀保留。 */
     private void flushBigrams(List<String> out, StringBuilder buf) {
         if (buf.length() < 2) {
             if (buf.length() == 1) out.add("c_" + buf.charAt(0));

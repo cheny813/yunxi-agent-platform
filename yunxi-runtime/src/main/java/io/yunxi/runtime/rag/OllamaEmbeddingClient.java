@@ -25,13 +25,19 @@ import java.time.Duration;
 @ConditionalOnProperty(name = "yunxi.rag.enabled", havingValue = "true", matchIfMissing = true)
 public class OllamaEmbeddingClient implements EmbeddingClient {
 
+    /** 日志器，记录客户端初始化信息。 */
     private static final Logger log = LoggerFactory.getLogger(OllamaEmbeddingClient.class);
 
+    /** HTTP 客户端，连接超时 5 秒。 */
     private final HttpClient http;
+    /** Ollama /api/embeddings 完整端点 URL。 */
     private final String endpoint;
+    /** 嵌入模型名。 */
     private final String model;
+    /** JSON 序列化器，用于构造请求与解析响应。 */
     private final ObjectMapper mapper = new ObjectMapper();
 
+    /** 从配置构造客户端：读取 embedding.host/port/model 并拼出端点。 */
     @Autowired
     public OllamaEmbeddingClient(RagProperties properties) {
         RagProperties.Embedding e = properties.getEmbedding();
@@ -50,6 +56,7 @@ public class OllamaEmbeddingClient implements EmbeddingClient {
         this.model = model;
     }
 
+    /** 调用 Ollama /api/embeddings 把文本转为向量；非 200 或异常转 IllegalStateException。 */
     @Override
     public float[] embed(String text) {
         try {
@@ -74,6 +81,7 @@ public class OllamaEmbeddingClient implements EmbeddingClient {
         }
     }
 
+    /** 解析响应 JSON 的 embedding 数组为 float 数组；缺失或格式错误转 IllegalStateException。 */
     private float[] parse(String json) {
         try {
             JsonNode root = mapper.readTree(json);

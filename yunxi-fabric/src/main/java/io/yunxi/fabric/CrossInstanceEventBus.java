@@ -30,20 +30,26 @@ import reactor.core.publisher.Flux;
  */
 public class CrossInstanceEventBus {
 
+    /** 发布/订阅失败降级告警的日志入口。 */
     private static final Logger log = LoggerFactory.getLogger(CrossInstanceEventBus.class);
 
     /** 事件契约版本，当前为 {@code "1"}。 */
     public static final String CONTRACT_VERSION = "1";
 
+    /** Redis 通道名前缀：与事件类型名拼接为 {@code cross-instance:<TYPE_NAME>}。 */
     private static final String CHANNEL_PREFIX = "cross-instance:";
 
+    /** 底层框架消息总线（Mode D 瞬时广播）。 */
     private final MessageBus bus;
+    /** JSON 转换器：收发两端 convertValue 还原事件信封。 */
     private final ObjectMapper mapper;
 
+    /** 使用默认 ObjectMapper 构造。 */
     public CrossInstanceEventBus(MessageBus bus) {
         this(bus, new ObjectMapper());
     }
 
+    /** 注入底层总线与 JSON 转换器（mapper 为 null 时使用默认 ObjectMapper）。 */
     public CrossInstanceEventBus(MessageBus bus, ObjectMapper mapper) {
         this.bus = Objects.requireNonNull(bus, "bus must not be null");
         this.mapper = mapper != null ? mapper : new ObjectMapper();
@@ -122,6 +128,7 @@ public class CrossInstanceEventBus {
         }
     }
 
+    /** 按事件类型生成 Redis 通道名：cross-instance:&lt;TYPE_NAME&gt;。 */
     private String channel(CrossInstanceEventType type) {
         return CHANNEL_PREFIX + type.name();
     }

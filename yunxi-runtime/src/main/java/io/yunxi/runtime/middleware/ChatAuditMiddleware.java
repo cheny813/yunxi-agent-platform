@@ -31,6 +31,7 @@ public class ChatAuditMiddleware implements MiddlewareBase {
     /** 统一审计汇点：所有协议共用，避免各入口各写一份审计逻辑。 */
     private final AuditSink auditSink;
 
+    /** 基于统一审计汇点构造中间件。 */
     public ChatAuditMiddleware(AuditSink auditSink) {
         this.auditSink = auditSink;
     }

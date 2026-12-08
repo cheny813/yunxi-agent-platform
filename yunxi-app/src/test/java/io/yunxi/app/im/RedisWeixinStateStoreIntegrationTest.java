@@ -9,10 +9,9 @@ import io.agentscope.extensions.channel.weixin.WeixinInboxClaim;
 import io.agentscope.extensions.channel.weixin.WeixinInboxMessage;
 import io.agentscope.extensions.channel.weixin.WeixinLease;
 import java.util.List;
-import org.junit.jupiter.api.Disabled;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
-import org.springframework.data.redis.core.StringRedisTemplate;
 
 /**
  * 微信（iLink）Redis 持久化状态存储集成测试骨架（默认禁用，需外部 Redis）。
@@ -25,10 +24,11 @@ import org.springframework.data.redis.core.StringRedisTemplate;
  * <p>运行时前置（本机或可达的 Redis，连接参数 {@code REDIS_HOST / REDIS_PORT}）：
  * <pre>
  *   mvn -o -pl yunxi-app test -Dtest=RedisWeixinStateStoreIntegrationTest \
- *       -DREDIS_HOST=127.0.0.1 -DREDIS_PORT=6379
- * </pre></p>
+ *       -Dyunxi.redis.it=true -DREDIS_HOST=127.0.0.1 -DREDIS_PORT=6379
+ * </pre>
+ * 默认不启用（不进 CI），显式注入 {@code -Dyunxi.redis.it=true} 才运行，避免把外部中间件依赖引入自测环。</p>
  */
-@Disabled("需要本机/可达的 Redis 服务（REDIS_HOST/REDIS_PORT），默认禁用以避免环境依赖进入 CI")
+@EnabledIfSystemProperty(named = "yunxi.redis.it", matches = "true")
 public class RedisWeixinStateStoreIntegrationTest {
 
     private RedisWeixinStateStore newStore() {
@@ -40,7 +40,7 @@ public class RedisWeixinStateStoreIntegrationTest {
             cf.setPassword(pwd);
         }
         cf.afterPropertiesSet();
-        return new RedisWeixinStateStore(new StringRedisTemplate(cf));
+        return new RedisWeixinStateStore(cf);
     }
 
     @Test

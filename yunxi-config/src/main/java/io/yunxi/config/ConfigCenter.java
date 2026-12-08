@@ -1,6 +1,12 @@
 package io.yunxi.config;
 
 import io.yunxi.definition.AgentSpec;
+import io.yunxi.definition.ApplicationCredential;
+import io.yunxi.definition.CallerPolicy;
+import io.yunxi.definition.IdentityLink;
+import io.yunxi.definition.RegisteredApplication;
+import io.yunxi.definition.RuntimeAgentDefinition;
+import io.yunxi.definition.RuntimeAgentVersion;
 import io.yunxi.definition.Tenant;
 import java.util.Collection;
 import java.util.List;
@@ -85,6 +91,125 @@ public interface ConfigCenter {
      */
     Optional<Tenant> getTenant(String tenantId);
 
+    /**
+     * 安全直读：绕过本实例内存镜像，从后端真相源读取租户定义。
+     *
+     * <p>供准入闸门在镜像可能落后于其它实例提交时使用。默认委托 {@link #getTenant(String)}——
+     * 进程内实现自身即真相源，无需区分；共享后端实现须覆盖为后端直读。</p>
+     */
+    default Optional<Tenant> getTenantDirect(String tenantId) {
+        return getTenant(tenantId);
+    }
+
     /** 列出当前注册的全部租户定义（不可变快照）。 */
     List<Tenant> listTenants();
+
+    /**
+     * 注册（或覆盖）一个第三方应用定义，是应用生命周期的单一写入入口（共享真相源）。
+     * 共享后端实现持久化到独立 kind（与租户 / AgentSpec 快照隔离），保证多实例一致；
+     * 非共享实现只在本实例生效。
+     */
+    void registerApplication(RegisteredApplication application);
+
+    /** 按 appId 读取应用定义；不存在时返回 {@link Optional#empty()}（fail-open 依据）。 */
+    Optional<RegisteredApplication> getApplication(String appId);
+
+    /** 安全直读：绕过镜像从后端真相源读取应用定义；默认委托 {@link #getApplication(String)}。 */
+    default Optional<RegisteredApplication> getApplicationDirect(String appId) {
+        return getApplication(appId);
+    }
+
+    /** 列出当前注册的全部应用定义（不可变快照）。 */
+    List<RegisteredApplication> listApplications();
+
+    /**
+     * 注册（或覆盖）一条应用调用凭证（同 appId:keyId 重复写入最新胜出），
+     * 是凭证的单一写入入口。共享后端持久化到独立 kind，保证多实例一致。
+     */
+    void registerCredential(ApplicationCredential credential);
+
+    /**
+     * 原子插入凭证：同 appId:keyId 已存在时返回 false 且不覆盖（并发 create 的 409 判定依据）。
+     */
+    boolean registerCredentialIfAbsent(ApplicationCredential credential);
+
+    /**
+     * 从后端权威存储重新加载凭证快照到本实例内存（供版本栅栏在检测到全局版本落后时调用）。
+     *
+     * <p>默认 no-op：进程内实现自身即真相源、无需重载。共享后端实现（MySQL）须整体替换内存
+     * 快照，保证"落后必追平、删除不残留"。与 Redis 全局版本号无关——版本比对由
+     * {@link ConfigRevisionGate} 负责，本方法只管"把 [MySQL] 最新数据灌进 [JVM] 快照"。</p>
+     */
+    default void reloadCredentials() {
+    }
+
+    /** 按 appId + keyId 读取凭证；不存在返回 empty。 */
+    Optional<ApplicationCredential> getCredential(String appId, String keyId);
+
+    /** 安全直读：绕过镜像从后端真相源读取凭证；默认委托 {@link #getCredential(String, String)}。 */
+    default Optional<ApplicationCredential> getCredentialDirect(String appId, String keyId) {
+        return getCredential(appId, keyId);
+    }
+
+    /** 列出某应用名下全部凭证（不可变快照）。 */
+    List<ApplicationCredential> listCredentials(String appId);
+
+    /** 移除一条凭证（若存在）。 */
+    void removeCredential(String appId, String keyId);
+
+    /**
+     * 注册（或覆盖）一条渠道身份绑定（同键重复写入最新胜出），是身份绑定的单一写入入口（共享真相源）。
+     * 共享后端实现持久化到独立 kind（与租户 / 应用 / AgentSpec 快照隔离），保证多实例一致；
+     * 非共享实现只在本实例生效。
+     */
+    void registerIdentityLink(IdentityLink link);
+
+    /**
+     * 按租户 + 渠道 + 渠道原始用户键读取身份绑定；不存在时返回 {@link Optional#empty()}（fail-closed 依据）。
+     */
+    Optional<IdentityLink> getIdentityLink(String tenantId, String channel, String externalUserKey);
+
+    /** 列出当前注册的全部身份绑定（不可变快照）。 */
+    List<IdentityLink> listIdentityLinks();
+
+    /** 按租户 + 渠道 + 渠道原始用户键移除一条身份绑定（若存在）。 */
+    void removeIdentityLink(String tenantId, String channel, String externalUserKey);
+
+    /**
+     * 注册（或覆盖）一条调用者策略（同键 tenantId:scope 重复写入最新胜出），是调用者策略的
+     * 单一写入入口（共享真相源）。共享后端实现持久化到独立 kind（与租户 / 应用 / 身份绑定
+     * 快照隔离），保证多实例一致；非共享实现只在本实例生效。
+     */
+    void registerCallerPolicy(CallerPolicy policy);
+
+    /** 按租户 + 调用者范围读取调用者策略；不存在时返回 {@link Optional#empty()}（无调用者门，透传）。 */
+    Optional<CallerPolicy> getCallerPolicy(String tenantId, String scope);
+
+    /** 列出当前注册的全部调用者策略（不可变快照）。 */
+    List<CallerPolicy> listCallerPolicies();
+
+    /** 按租户 + 调用者范围移除一条调用者策略（若存在）。 */
+    void removeCallerPolicy(String tenantId, String scope);
+
+    /**
+     * 注册（或覆盖）一条在线创建的 Agent 定义 head 行（同 agentId 重复写入最新胜出），
+     * 是在线定义的单一写入入口（共享真相源）。共享后端实现持久化到独立 kind（与发布包
+     * {@code agent_spec} 快照物理隔离，保证多实例一致）；非共享实现只在本实例生效。
+     */
+    void registerRuntimeAgent(RuntimeAgentDefinition definition);
+
+    /** 按在线 agentId 读取定义 head 行；不存在时返回 {@link Optional#empty()}。 */
+    Optional<RuntimeAgentDefinition> findRuntimeAgent(String agentId);
+
+    /** 列出当前注册的全部在线定义 head 行（不可变快照）。 */
+    List<RuntimeAgentDefinition> listRuntimeAgents();
+
+    /** 按在线 agentId 移除定义 head 行与全部版本历史（若存在）。 */
+    void removeRuntimeAgent(String agentId);
+
+    /** 追加一条在线定义版本历史行（只追加，不覆盖：同版本号重复写入抛 {@link IllegalArgumentException}）。 */
+    void registerRuntimeAgentVersion(RuntimeAgentVersion version);
+
+    /** 列出指定在线 agentId 的全部版本历史行（按版本号升序，不可变快照）。 */
+    List<RuntimeAgentVersion> listRuntimeAgentVersions(String agentId);
 }

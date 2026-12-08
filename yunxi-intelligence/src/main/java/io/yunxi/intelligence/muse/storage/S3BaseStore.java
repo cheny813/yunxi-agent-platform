@@ -52,6 +52,7 @@ public class S3BaseStore implements BaseStore {
     /** JSON 编解码器（与项目其余 JSON 行为一致）。 */
     private final ObjectMapper mapper;
 
+    /** 构造存储：keyPrefix 为空时用默认值并归一化，mapper 为空时新建 ObjectMapper。 */
     public S3BaseStore(S3Client s3Client, String bucketName, String keyPrefix, ObjectMapper mapper) {
         this.s3Client = Objects.requireNonNull(s3Client, "s3Client must not be null");
         if (bucketName == null || bucketName.isBlank()) {
@@ -237,10 +238,12 @@ public class S3BaseStore implements BaseStore {
         return false;
     }
 
+    /** 数据对象 key：namespace 前缀 + 去前导斜杠的 key + .json。 */
     private String dataObjectKey(List<String> namespace, String key) {
         return namespacePrefix(namespace) + stripLeadingSlashes(key) + JSON_SUFFIX;
     }
 
+    /** 版本对象 key：namespace 前缀 + 去前导斜杠的 key + .version。 */
     private String versionObjectKey(List<String> namespace, String key) {
         return namespacePrefix(namespace) + stripLeadingSlashes(key) + VERSION_SUFFIX;
     }
@@ -250,6 +253,7 @@ public class S3BaseStore implements BaseStore {
         return dataKey.substring(0, dataKey.length() - JSON_SUFFIX.length()) + VERSION_SUFFIX;
     }
 
+    /** 拼接 namespace 前缀：keyPrefix + 各 namespace 段 + "/"；namespace 可为 null。 */
     private String namespacePrefix(List<String> namespace) {
         StringBuilder sb = new StringBuilder(keyPrefix);
         if (namespace != null) {
@@ -260,6 +264,7 @@ public class S3BaseStore implements BaseStore {
         return sb.toString();
     }
 
+    /** 去掉字符串开头的所有斜杠；null 或空串原样返回。 */
     private static String stripLeadingSlashes(String s) {
         if (s == null || s.isEmpty()) {
             return s;
@@ -271,6 +276,7 @@ public class S3BaseStore implements BaseStore {
         return i == 0 ? s : s.substring(i);
     }
 
+    /** 归一化 key 前缀：空时用默认值，非空时确保以 "/" 结尾。 */
     private static String normalizePrefix(String prefix) {
         if (prefix == null || prefix.isBlank()) {
             return DEFAULT_KEY_PREFIX;
@@ -278,6 +284,7 @@ public class S3BaseStore implements BaseStore {
         return prefix.endsWith("/") ? prefix : prefix + "/";
     }
 
+    /** 读取版本号：对象不存在或内容非数字时返回 0。 */
     private long readVersion(String versionKey) {
         String content = getString(versionKey);
         if (content == null) {
@@ -290,6 +297,7 @@ public class S3BaseStore implements BaseStore {
         }
     }
 
+    /** 以 UTF-8 字节写对象（覆盖式）。 */
     private void putString(String objectKey, String content) {
         byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
         s3Client.putObject(
@@ -297,6 +305,7 @@ public class S3BaseStore implements BaseStore {
                 RequestBody.fromBytes(bytes));
     }
 
+    /** 读取对象为 UTF-8 字符串；对象不存在（NoSuchKey）时返回 null。 */
     private String getString(String objectKey) {
         try {
             return s3Client.getObjectAsBytes(

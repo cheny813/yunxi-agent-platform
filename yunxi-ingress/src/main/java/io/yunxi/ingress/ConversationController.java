@@ -44,18 +44,33 @@ public class ConversationController {
     /** 流式端点最长保持时间：10 分钟，超时由 SSE 连接关闭兜底。 */
     private static final long STREAM_TIMEOUT_MS = TimeUnit.MINUTES.toMillis(10);
 
+    /** 默认心跳间隔：静默期每 15 秒下发一条 SSE 注释帧（低于常见网关 60s 空闲超时）。 */
+    private static final java.time.Duration DEFAULT_KEEPALIVE_INTERVAL = java.time.Duration.ofSeconds(15);
+
+    /** 当前实例的心跳间隔（测试可注入更短间隔）。 */
+    private final java.time.Duration keepaliveInterval;
+
+    /** 日志器：记录流式执行故障与 A2UI/macro-dsl 分流失败。 */
     private static final Logger log = LoggerFactory.getLogger(ConversationController.class);
 
+    /** 统一入口网关，负责路由与执行。 */
     private final IngressGateway ingressGateway;
+    /** 四协议统一的用户 id 归一解析器。 */
     private final ProtocolUserIdResolver protocolUserIdResolver;
+    /** 多租户解析器，从入站请求头提取租户 id。 */
     private final TenantResolver tenantResolver;
+    /** 多租户配置（是否启用、默认租户）。 */
     private final TenantConfig tenantConfig;
+    /** 分片转发器提供者，可选；无实现时本地兜底。 */
     private final ObjectProvider<ShardForwarder> shardForwarder;
+    /** A2UI 流末分流器。 */
     private final A2uiStreamProcessor a2uiStreamProcessor;
+    /** macro DSL 流末分流器。 */
     private final MacroDslStreamProcessor macroDslStreamProcessor;
+    /** JSON 编解码器，用于分片转发的请求序列化与响应反序列化。 */
     private final ObjectMapper objectMapper = new ObjectMapper();
 
-    /** 注入统一入口网关、身份归一解析器、多租户解析器与 A2UI 流末分流器。 */
+    /** 注入统一入口网关、身份归一解析器、多租户解析器与 A2UI 流末分流器，心跳间隔取默认值。 */
     public ConversationController(IngressGateway ingressGateway,
             ProtocolUserIdResolver protocolUserIdResolver,
             TenantResolver tenantResolver,
@@ -63,6 +78,19 @@ public class ConversationController {
             ObjectProvider<ShardForwarder> shardForwarder,
             A2uiStreamProcessor a2uiStreamProcessor,
             MacroDslStreamProcessor macroDslStreamProcessor) {
+        this(ingressGateway, protocolUserIdResolver, tenantResolver, tenantConfig, shardForwarder,
+                a2uiStreamProcessor, macroDslStreamProcessor, DEFAULT_KEEPALIVE_INTERVAL);
+    }
+
+    /** 测试可见构造：心跳间隔可注入（短间隔用于验证静默期保活行为）。 */
+    ConversationController(IngressGateway ingressGateway,
+            ProtocolUserIdResolver protocolUserIdResolver,
+            TenantResolver tenantResolver,
+            TenantConfig tenantConfig,
+            ObjectProvider<ShardForwarder> shardForwarder,
+            A2uiStreamProcessor a2uiStreamProcessor,
+            MacroDslStreamProcessor macroDslStreamProcessor,
+            java.time.Duration keepaliveInterval) {
         this.ingressGateway = ingressGateway;
         this.protocolUserIdResolver = protocolUserIdResolver;
         this.tenantResolver = tenantResolver;
@@ -70,6 +98,7 @@ public class ConversationController {
         this.shardForwarder = shardForwarder;
         this.a2uiStreamProcessor = a2uiStreamProcessor;
         this.macroDslStreamProcessor = macroDslStreamProcessor;
+        this.keepaliveInterval = keepaliveInterval;
     }
 
     /**
@@ -101,8 +130,21 @@ public class ConversationController {
     public SseEmitter stream(@RequestBody ConversationRequest request) {
         normalize(request);
         SseEmitter emitter = new SseEmitter(STREAM_TIMEOUT_MS);
+        runStream(request, emitter);
+        return emitter;
+    }
+
+    /** 流式执行主体（自 {@link #stream} 拆出，便于测试注入 emitter 与心跳间隔观察下发行为）。 */
+    void runStream(ConversationRequest request, SseEmitter emitter) {
         Flux<AgentEvent> events = ingressGateway.stream(request);
         StringBuilder finalText = new StringBuilder();
+        // 静默期心跳保活：LLM 推理 / 工具执行期间可能长时间无事件下发，中间层或客户端会把
+        // 「无字节的 SSE 连接」当成死连接掐断（表现为服务端 flush 抛 SocketTimeoutException）。
+        // 按固定间隔下发 SSE 注释帧（标准解析器忽略注释行，不进业务事件流）；主流终止时停止心跳。
+        reactor.core.Disposable keepalive = Flux.interval(keepaliveInterval)
+                .subscribe(tick -> sendKeepalive(emitter));
+        emitter.onCompletion(keepalive::dispose);
+        emitter.onTimeout(keepalive::dispose);
         events.subscribe(
                 event -> {
                     if (event instanceof io.agentscope.core.event.TextBlockDeltaEvent delta) {
@@ -111,6 +153,7 @@ public class ConversationController {
                     safeSend(emitter, event);
                 },
                 error -> {
+                    keepalive.dispose();
                     Settle settle = Settle.fromError(request.getAgentId(), request.getUserId(),
                             request.getSessionId(), error);
                     // 仅真实执行故障记录完整堆栈（NO_AGENT 等客户端错误不刷屏）；根因同时随 error 事件透传，
@@ -123,17 +166,27 @@ public class ConversationController {
                     try {
                         emitter.send(SseEmitter.event().name("error")
                                 .data(ConversationResponse.from(settle, null)));
-                    } catch (IOException ignored) {
-                        // 客户端已断开，结构化错误事件无法下发，由上方日志兜底根因
+                    } catch (IOException | IllegalStateException ignored) {
+                        // 客户端已断开，结构化错误事件无法下发，由上方日志兜底根因；
+                        // emitter 已完成时 send 抛 IllegalStateException（客户端断开不是执行故障），同样吞掉。
                     }
                     emitter.complete();
                 },
                 () -> {
+                    keepalive.dispose();
                     sendA2uiMessage(emitter, finalText.toString(), request);
                     sendMacroDslMessage(emitter, finalText.toString(), request);
                     emitter.complete();
                 });
-        return emitter;
+    }
+
+    /** 静默期保活帧：SSE 注释行，标准解析器忽略；连接不可用 / emitter 已完成时静默丢弃。 */
+    private void sendKeepalive(SseEmitter emitter) {
+        try {
+            emitter.send(SseEmitter.event().comment("keepalive"));
+        } catch (IOException | IllegalStateException ignored) {
+            // 与 safeSend 同语义：连接已死不再重试，也不得把保活失败上升为执行故障。
+        }
     }
 
     /**
@@ -173,12 +226,19 @@ public class ConversationController {
         }
     }
 
-    /** 安全下发单条事件（命名事件 agent-event）；IO 异常转错误完成。 */
+    /**
+     * 安全下发单条事件（命名事件 agent-event）。
+     * IO 异常转错误完成；emitter 已完成（典型为客户端断开后的异步错误完成）时再 send 会抛
+     * {@link IllegalStateException}，这属于连接已死而非执行故障，静默丢弃该事件，
+     * 避免被误判为 EXECUTION_ERROR 刷出误导性堆栈。
+     */
     private void safeSend(SseEmitter emitter, AgentEvent event) {
         try {
             emitter.send(SseEmitter.event().name("agent-event").data(event));
         } catch (IOException e) {
             emitter.completeWithError(e);
+        } catch (IllegalStateException ignored) {
+            // emitter 已完成，事件无法下发；连接已断，后续事件同样无法送达。
         }
     }
 

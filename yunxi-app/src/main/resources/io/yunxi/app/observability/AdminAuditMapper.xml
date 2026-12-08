@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="io.yunxi.app.observability.AdminAuditMapper">
+
+    <!-- ${table} 来自部署配置 yunxi.audit.admin-table，调用方已白名单校验；其余参数一律 #{} 预编译绑定。 -->
+    <insert id="insert">
+        INSERT INTO ${table} (event_at, operator, tenant_id, action, target, outcome, payload_json)
+        VALUES (#{event.eventAt}, #{event.operator}, #{event.tenantId}, #{event.action},
+                #{event.target}, #{event.outcome}, #{event.payloadJson})
+    </insert>
+
+    <!-- tenant_id 强制过滤（红线：不提供跨租户全量查询）；其余条件可选；时间倒序 + 分页。 -->
+    <select id="query" resultType="io.yunxi.app.observability.AdminAuditRow">
+        SELECT event_at, operator, tenant_id, action, target, outcome, payload_json
+        FROM ${table}
+        WHERE tenant_id = #{q.tenantId}
+        <if test="q.action != null">AND action = #{q.action}</if>
+        <if test="q.operator != null">AND operator = #{q.operator}</if>
+        <if test="q.from != null">AND event_at &gt;= #{q.fromText}</if>
+        <if test="q.to != null">AND event_at &lt;= #{q.toText}</if>
+        ORDER BY event_at DESC
+        LIMIT #{q.offset}, #{q.limit}
+    </select>
+
+</mapper>

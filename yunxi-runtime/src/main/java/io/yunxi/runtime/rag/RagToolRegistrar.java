@@ -9,5 +9,6 @@ import io.agentscope.core.tool.Toolkit;
  * toolkit 的 {@code rag} 工具组。未启用 RAG 时无实现，对 Agent 零侵入。</p>
  */
 public interface RagToolRegistrar {
+    /** 把 RAG 检索工具挂入 toolkit 的 rag 工具组。 */
     void registerTools(Toolkit toolkit);
 }

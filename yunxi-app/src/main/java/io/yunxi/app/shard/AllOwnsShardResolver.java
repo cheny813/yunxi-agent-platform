@@ -9,11 +9,13 @@ package io.yunxi.app.shard;
  */
 public class AllOwnsShardResolver implements AgentShardResolver {
 
+    /** 恒返回 true：单机模式下本实例拥有全部 Agent。 */
     @Override
     public boolean owns(String agentId) {
         return true;
     }
 
+    /** 恒返回 null：单机模式下无 owner 信息，调用方按 fail-open 本地兜底。 */
     @Override
     public String resolveOwnerInstanceKey(String agentId) {
         // 无 owner 信息：调用方 fail-open 本地兜底处理（不静默丢失请求、不 5xx）。

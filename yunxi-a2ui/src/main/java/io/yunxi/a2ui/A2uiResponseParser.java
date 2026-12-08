@@ -30,12 +30,17 @@ import java.util.List;
  */
 public class A2uiResponseParser {
 
+    /** JSON 树解析用的 ObjectMapper（无状态、线程安全，用于把 codec 输出重新解析为 JsonNode 供校验）。 */
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    /** a2ui4j 消息校验器：按消息方向（Agent→Renderer / Renderer→Agent）校验 envelope。 */
     private final SpecSchemaValidator validator;
+    /** A2UI 消息编解码器：把消息编码为 JSON 文本供校验器校验。 */
     private final A2uiCodec codec;
+    /** 响应文本解析器：从模型文本中提取 {@code <a2ui-json>} 哨兵块与普通文本片段。 */
     private final DirectJsonParser parser = new DirectJsonParser();
 
+    /** 注入 a2ui4j 提供的消息校验器与编解码器（本类不自行实现协议规则）。 */
     public A2uiResponseParser(SpecSchemaValidator validator, A2uiCodec codec) {
         this.validator = validator;
         this.codec = codec;

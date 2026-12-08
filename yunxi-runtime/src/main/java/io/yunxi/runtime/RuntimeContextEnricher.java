@@ -10,5 +10,6 @@ import io.agentscope.core.agent.RuntimeContext;
 @FunctionalInterface
 public interface RuntimeContextEnricher {
 
+    /** 读取当次命令并往构建器写入富化属性，供本次执行的 RuntimeContext 使用。 */
     void enrich(RuntimeContext.Builder builder, AgentCommand command);
 }

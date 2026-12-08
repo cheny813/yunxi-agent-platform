@@ -56,9 +56,11 @@ class AgentProvisionerRecoveryTest {
         when(configurer.configureDetailed(any()))
                 .thenReturn(new AgentConfigurer.ProvisionedAgent(agentA, List.of("mcp1")))
                 .thenReturn(new AgentConfigurer.ProvisionedAgent(agentA2, List.of()));
-        return new AgentProvisioner(loader, configurer, agui, a2a, gateway, List.of(),
+        return new AgentProvisioner(loader, configurer, agui, a2a, gateway,
+                mock(io.yunxi.runtime.AgentExecutor.class), new A2aIdentityResolver(),
+                new A2aExecutorProvider(), List.of(),
                 adminRegistry, startupGate, shardResolver, mcpDirectory,
-                "localhost", 8080, "/a2a");
+                "localhost", 8080, "/a2a", mock(org.springframework.beans.factory.ObjectProvider.class));
     }
 
     private static AgentSpec spec() {
@@ -103,9 +105,11 @@ class AgentProvisionerRecoveryTest {
         when(shardResolver.owns("a")).thenReturn(true);
         when(configurer.configureDetailed(any()))
                 .thenReturn(new AgentConfigurer.ProvisionedAgent(agentA, List.of()));
-        AgentProvisioner p = new AgentProvisioner(loader, configurer, agui, a2a, gateway, List.of(),
+        AgentProvisioner p = new AgentProvisioner(loader, configurer, agui, a2a, gateway,
+                mock(io.yunxi.runtime.AgentExecutor.class), new A2aIdentityResolver(),
+                new A2aExecutorProvider(), List.of(),
                 adminRegistry, startupGate, shardResolver, mcpDirectory,
-                "localhost", 8080, "/a2a");
+                "localhost", 8080, "/a2a", mock(org.springframework.beans.factory.ObjectProvider.class));
 
         p.reprovisionSingleAgent("a");
 

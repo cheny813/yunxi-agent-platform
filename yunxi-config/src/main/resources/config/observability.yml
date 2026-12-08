@@ -17,3 +17,10 @@ management:
         enabled: ${YUNXI_OTLP_METRICS_ENABLED:false}
         # 与 tracing 共用同一个 Collector 的 OTLP/HTTP 端点。
         url: ${YUNXI_OTLP_METRICS_URL:http://127.0.0.1:4318/v1/metrics}
+yunxi:
+  trace:
+    ingest:
+      # 轨迹采集桥：构建应用自有 OpenTelemetry SDK，把框架 OtelTracingMiddleware 产生的 span
+      # 经 SpanProcessor 落入轨迹存储（standalone=内存版（容量淘汰最旧）/ cluster=Redis），
+      # 供管理端 /v1/admin/traces 查询。false 时不装配 SDK，框架中间件回退全局 no-op（零采集）。
+      enabled: ${YUNXI_TRACE_INGEST_ENABLED:true}

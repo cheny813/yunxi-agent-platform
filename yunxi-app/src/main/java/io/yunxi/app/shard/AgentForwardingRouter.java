@@ -32,11 +32,16 @@ import io.yunxi.ingress.ShardForwarder;
 @ConditionalOnProperty(name = "yunxi.cluster.mode", havingValue = "cluster")
 public class AgentForwardingRouter implements ShardForwarder {
 
+    /** 分片归属解析器：判定 owner 与本实例归属。 */
     private final AgentShardResolver resolver;
+    /** Nacos 命名服务：按 serviceName 查 owner 实例元数据。 */
     private final NamingService namingService;
+    /** 本平台在 Nacos 注册的服务名。 */
     private final String serviceName;
+    /** 转发 HTTP 客户端：执行一次性与流式转发。 */
     private final RestTemplate forwardingClient;
 
+    /** 注入分片解析器、Nacos 服务、服务名与转发客户端构造路由器。 */
     public AgentForwardingRouter(AgentShardResolver resolver,
             NamingService namingService,
             @Value("${yunxi.shard.service-name:yunxi-runtime}") String serviceName,
@@ -118,6 +123,7 @@ public class AgentForwardingRouter implements ShardForwarder {
         return true;
     }
 
+    /** 以 8KB 缓冲把 owner 响应流原样泵送到目标输出流并 flush。 */
     private void pumpResponseToStream(InputStream in, OutputStream out) throws IOException {
         byte[] buf = new byte[8192];
         int n;
@@ -127,6 +133,7 @@ public class AgentForwardingRouter implements ShardForwarder {
         out.flush();
     }
 
+    /** 透传入站头到转发请求，跳过由客户端重算的 content-length / transfer-encoding。 */
     private void copyRequestHeaders(HttpHeaders source, org.springframework.http.client.ClientHttpRequest request) {
         HttpHeaders target = request.getHeaders();
         if (source == null) {
@@ -143,6 +150,7 @@ public class AgentForwardingRouter implements ShardForwarder {
         }
     }
 
+    /** 按 owner 实例 ID 从 Nacos 查 baseUrl metadata，缺失推导 http://{ip}:{port}；不可达返回 null。 */
     private String resolveOwnerBaseUrl(String ownerKey) {
         try {
             List<Instance> instances = namingService.getAllInstances(serviceName);

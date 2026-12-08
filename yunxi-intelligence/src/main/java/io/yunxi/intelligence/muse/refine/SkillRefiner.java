@@ -41,9 +41,13 @@ import reactor.core.publisher.Flux;
 @RequiredArgsConstructor
 public class SkillRefiner {
 
+    /** 模型工厂，按配置名创建修补用 LLM 模型。 */
     private final ModelFactory modelFactory;
+    /** 技能仓库提供者，可选；存在时把进化结果同时入库供运行时加载。 */
     private final ObjectProvider<AgentSkillRepository> repoProvider;
+    /** MUSE 自进化配置。 */
     private final EvolutionConfig config;
+    /** 分布式运行时配置，提供演进写锁所需的轮次闸门；可为 null。 */
     private final DistributedRuntimeConfig runtimeConfig;
     /** 技能正文存储（local=本地文件 / s3=对象存储），统一写路径，避免直写本机磁盘造成集群分叉。 */
     private final SkillContentStore skillContentStore;
@@ -106,6 +110,7 @@ public class SkillRefiner {
         }
     }
 
+    /** 统一写路径：先发布到技能正文存储（共用/本地），再按需入库到技能仓库。 */
     private void writeAll(String skillName, String content, String skillDir) {
         // 统一走 SkillContentStore：local 实现写本地目录（评估器本地读测试不受影响），
         // s3/cos 实现写共享对象存储；杜绝直写本机磁盘造成的集群分叉。
@@ -173,6 +178,7 @@ public class SkillRefiner {
         return s.toString();
     }
 
+    /** 截断文本到 max 字符并追加省略标记；null 视为空串。 */
     private String truncate(String s, int max) {
         if (s == null) return "";
         return s.length() <= max ? s : s.substring(0, max) + "...(truncated)";

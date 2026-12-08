@@ -56,6 +56,23 @@ class YunxiAguiRuntimeContextResolverTest {
     }
 
     @Test
+    void resolveReadsFullIdentitySnapshotFromRequestAttributeOnAsyncThread() {
+        SecurityContextHolder.clearContext();
+        io.yunxi.runtime.tenant.InvocationContext identity =
+                new io.yunxi.runtime.tenant.InvocationContext(
+                        "t-snapshot", null, "user-snapshot", "app-snapshot", "trace-snapshot", Map.of());
+        MockHttpServletRequest req = new MockHttpServletRequest();
+        req.setAttribute(UserIdCaptureFilter.INVOCATION_ATTR,
+                AguiIdentitySnapshot.serialize(identity));
+
+        RuntimeContext ctx = resolver.resolve(requestWith(req));
+
+        assertEquals("user-snapshot", ctx.getUserId());
+        assertEquals(identity, AguiIdentitySnapshot.from(ctx),
+                "异步线程无 ThreadLocal 身份时，仍须从请求属性还原完整身份快照");
+    }
+
+    @Test
     void resolveFallsBackToSecurityContextWhenAttributeAbsent() {
         SecurityContextHolder.getContext()
                 .setAuthentication(new TestingAuthenticationToken("user-auth", null, "ROLE_USER"));

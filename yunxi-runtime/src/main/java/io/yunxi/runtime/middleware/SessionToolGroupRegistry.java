@@ -14,8 +14,7 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * <p>本登记处只记录「该 Agent build 期装配的全部工具组名」，供 {@link SessionToolGroupActivationMiddleware}
  * 在每次调用把这些组并入会话级 toolContext，从而在不改动共享 toolkit、不做跨会话共享可变标志的前提下，保证配置
- * 的工具对会话可用。这样既能避免 MCP 工具因激活组被覆盖而返回 Unauthorized，也能让新上线的工具组对既有持久化
- * 会话即时生效。
+ * 的工具对会话可用。这样既能避免 MCP 工具因激活组被覆盖而返回 Unauthorized，也能让新配置的工具组对会话生效。
  *
  * <p>本登记处是 Spring Bean，build 期写入、调用期只读，不持有第二条横切真相。HITL 权限上下文已在 build 期由
  * {@code io.yunxi.runtime.permission.PermissionTemplateResolver} 翻译并经 {@code builder.permissionContext(...)} 接线，

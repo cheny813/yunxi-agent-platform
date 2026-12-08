@@ -4,9 +4,9 @@ import io.a2a.spec.AgentCard;
 import io.a2a.spec.JSONRPCResponse;
 import io.a2a.spec.TransportProtocol;
 import io.a2a.util.Utils;
-import io.agentscope.core.a2a.server.AgentScopeA2aServer;
 import io.agentscope.core.a2a.server.transport.jsonrpc.JsonRpcTransportWrapper;
-import io.yunxi.runtime.TenantAgentAllocationService;
+import io.yunxi.runtime.IngressGate;
+import io.yunxi.runtime.tenant.InvocationContext;
 import io.yunxi.runtime.tenant.TenantConfig;
 import io.yunxi.runtime.tenant.TenantContext;
 import io.yunxi.runtime.tenant.TenantLifecycleService;
@@ -33,32 +33,39 @@ import reactor.core.publisher.Flux;
  * A2A 协议层 HTTP 入口。复用框架 AgentScopeA2aServer 的 JSON-RPC TransportWrapper 处理请求，
  * 在 yunxi 自身 Web 容器同端口以 /a2a/{agentId} 暴露，避免再起独立 HTTP 服务。
  *
- * <p>租户授权：本入口不走 IngressGateway，需自行经 TenantResolver 解析租户并绑定 TenantContext，
- * 在 registry.get 之前 assertAllowed 越权拦截；servlet 同步线程以 try/finally 绑/解租户。</p>
+ * <p>租户授权：本入口不走 IngressGateway，需自行经 TenantResolver 解析租户并绑定 TenantContext；
+ * 执行路径的越权拦截已收敛到协议无关 TenantAccessMiddleware。AgentCard 发现端点不执行 Agent、
+ * 中间件不触发，故该类仍保留一处 assertAllowed；servlet 同步线程以 try/finally 绑/解租户。</p>
  */
 @RestController
 @RequestMapping("${yunxi.a2a.path-prefix:/a2a}")
 public class A2aController {
 
+    /** A2A server 索引：按 agentId 路由 JSON-RPC 请求。 */
     private final A2aServerRegistry registry;
-    private final TenantAgentAllocationService allocation;
+    /** 租户解析器：从入站头解析 tenantId。 */
     private final TenantResolver tenantResolver;
+    /** 租户配置：提供未解析到租户时的回落租户。 */
     private final TenantConfig tenantConfig;
+    /** 租户生命周期服务：对租户与应用做准入检查。 */
     private final TenantLifecycleService tenantLifecycleService;
+    /** 统一准入闸门：管理端 Agent 分配白名单校验。 */
+    private final IngressGate ingressGate;
+    /** 分片转发器提供者：分片关闭时不可用，本地兜底。 */
     private final ObjectProvider<ShardForwarder> shardForwarder;
 
     /** 注入 A2A server 索引与租户分配/解析。 */
     public A2aController(A2aServerRegistry registry,
-            TenantAgentAllocationService allocation,
             TenantResolver tenantResolver,
             TenantConfig tenantConfig,
             TenantLifecycleService tenantLifecycleService,
+            IngressGate ingressGate,
             ObjectProvider<ShardForwarder> shardForwarder) {
         this.registry = registry;
-        this.allocation = allocation;
         this.tenantResolver = tenantResolver;
         this.tenantConfig = tenantConfig;
         this.tenantLifecycleService = tenantLifecycleService;
+        this.ingressGate = ingressGate;
         this.shardForwarder = shardForwarder;
     }
 
@@ -81,8 +88,8 @@ public class A2aController {
     /** 取注册表中的 AgentCard；越权或未知 agentId 返回 404。准入闸门在 resolveTenant 内已拒绝非 ACTIVE 租户。 */
     private ResponseEntity<AgentCard> respondCard(String agentId, String tenant) {
         try {
-            allocation.assertAllowed(tenant, agentId);
-            AgentScopeA2aServer server = registry.get(agentId);
+            ingressGate.require(tenant, appOfCurrent(), agentId);
+            YunxiA2aServer server = registry.get(agentId);
             if (server == null) {
                 return ResponseEntity.notFound().build();
             }
@@ -112,16 +119,27 @@ public class A2aController {
         }
         String tenant = resolveTenant(headers);
         // resolveTenant 内 admit 已把租户与状态写入 ThreadLocal；先快照 status 供流式分支随订阅链传播。
+        // 前置准入在框架 transport 之前同步拒绝：避免框架 JSON-RPC catch(Throwable) 把越权吞成 200 InternalError。
+        ingressGate.require(tenant, appOfCurrent(), agentId);
         io.yunxi.definition.TenantStatus admittedStatus = TenantContext.status();
-        allocation.assertAllowed(tenant, agentId);
-        AgentScopeA2aServer server = registry.get(agentId);
+        YunxiA2aServer server = registry.get(agentId);
         if (server == null) {
             TenantContext.clear();
             return ResponseEntity.notFound().build();
         }
         JsonRpcTransportWrapper transport =
                 server.getTransportWrapper(TransportProtocol.JSONRPC.asString(), JsonRpcTransportWrapper.class);
-        Object result = transport.handleRequest(body, headers, Map.of());
+        // 服务端身份快照强制覆盖客户端同名头：框架 DefaultRequestHandler 在不可注入的 executor 线程
+        // 执行 AgentRunner，HTTP 线程 ThreadLocal 不跨线程；快照是唯一可信身份事实，随协议 headers 传递。
+        Map<String, String> transportHeaders = new java.util.HashMap<>(headers);
+        InvocationContext identity = InvocationContext.current();
+        if (identity != null) {
+            transportHeaders.put(A2aIdentityResolver.IDENTITY_HEADER,
+                    A2aIdentityResolver.serialize(identity));
+        } else {
+            transportHeaders.remove(A2aIdentityResolver.IDENTITY_HEADER);
+        }
+        Object result = transport.handleRequest(body, transportHeaders, Map.of());
         if (result instanceof Flux) {
             @SuppressWarnings("unchecked")
             Flux<JSONRPCResponse> flux = (Flux<JSONRPCResponse>) result;
@@ -140,13 +158,21 @@ public class A2aController {
         }
     }
 
+    /** 解析入站租户并做 ACTIVE 准入；无租户头时回落 defaultTenant，并写 TenantContext。 */
     private String resolveTenant(Map<String, String> headers) {
         String tenant = tenantResolver.resolve(headers);
         if (tenant == null) {
             tenant = tenantConfig.defaultTenant();
         }
-        tenantLifecycleService.admit(tenant); // fail-closed：SUSPENDED/ARCHIVED 抛异常
+        InvocationContext invocation = InvocationContext.current();
+        tenantLifecycleService.admit(tenant, invocation == null ? null : invocation.appId()); // fail-closed：SUSPENDED/ARCHIVED 租户与应用抛异常
         return tenant;
+    }
+
+    /** 从统一身份上下文取 appId，供前置准入的应用状态检查；无身份时返回 null（fail-open）。 */
+    private String appOfCurrent() {
+        var identity = io.yunxi.runtime.tenant.InvocationContext.current();
+        return identity != null ? identity.appId() : null;
     }
 
     /** 把 A2A 响应对象序列化为 JSON；失败抛 {@link IllegalStateException}。 */

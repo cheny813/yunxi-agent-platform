@@ -1,12 +1,20 @@
-# AgentScope-Java 框架开关：关闭框架默认单例 Agent（agentscopeReActAgent），
-# 启用 Chat Completions 协议层（转换器 / 流式服务 Bean；yunxi 以覆盖 Controller 实现多 Agent 按 id 选取）。
+# AgentScope-Java 框架 starter 开关 —— 这是 yunxi 平台的固定装配形态，不要修改！
+# 权威说明见 docs/guide/06-configuration.md「框架 Starter 开关」小节。改动后果逐项列在下方。
+#
+# agent.enabled=false（勿改）：关闭框架默认单例 agentscopeReActAgent；yunxi 按定义文件构建多个
+#   HarnessAgent（AgentProvisioner）。改成 true 会多出一个无业务语义的全局 Agent，污染 Agent 列表与盘点端点。
+# chat-completions.enabled=true（勿改）：启用 Chat Completions 协议层的转换器/流式服务 Bean；
+#   Controller 由 yunxi 的 YunxiChatCompletionsController 覆盖（按 model 参数选 Agent）。
+#   改成 false 会让该 Controller 缺少转换器 Bean，导致启动失败。
 agentscope:
   agent:
     enabled: false
   chat-completions:
     enabled: true
-  # admin 运维平面开关：默认 false。开启后框架提供 /actuator/agentscope-* 只读盘点端点与 /v1/admin/* session 运维端点，
-  # AgentProvisioner 把 HarnessAgent 注册进框架 AgentRegistry；写操作默认经框架 WriteGuard 门禁（writeEnabled=false）。
-  # 所有端点经 yunxi SecurityConfig 要求 HTTP Basic 认证（仅 /actuator/health 放行）。
+  # admin.enabled=true（勿改）：admin 运维平面开关（框架默认 false，yunxi 显式开启）。
+  #   开启后框架提供 /actuator/agentscope-* 只读盘点端点与 /v1/admin/* session 运维端点，
+  #   AgentProvisioner 把 HarnessAgent 注册进框架 AgentRegistry；写操作默认经框架 WriteGuard 门禁（writeEnabled=false）。
+  #   所有端点经 yunxi SecurityConfig 要求 HTTP Basic 认证（仅 /actuator/health 放行）。
+  #   改成 false 应用仍能启动，但丢失全部运维盘点 / session 管理端点，不可观测。
   admin:
     enabled: true

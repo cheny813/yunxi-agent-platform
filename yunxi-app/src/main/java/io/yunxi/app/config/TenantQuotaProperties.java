@@ -17,39 +17,51 @@ import java.util.Optional;
 @ConfigurationProperties(prefix = "yunxi.tenant.quota")
 public class TenantQuotaProperties {
 
+    /** 全局默认每日请求数上限；null 表示不限额。 */
     private Long defaultDailyRequestLimit;
+    /** 全局默认并发会话数上限；null 表示不限额。 */
     private Long defaultConcurrentSessionLimit;
+    /** 全局默认存储字节数上限；null 表示不限额。 */
     private Long defaultStorageBytesLimit;
+    /** 每租户覆盖配额：key 为 tenantId，value 为该租户的配额覆盖（字段可为空回落全局）。 */
     private Map<String, TenantQuota> tenants = new HashMap<>();
 
+    /** 返回全局默认每日请求数上限。 */
     public Long getDefaultDailyRequestLimit() {
         return defaultDailyRequestLimit;
     }
 
+    /** 设置全局默认每日请求数上限。 */
     public void setDefaultDailyRequestLimit(Long defaultDailyRequestLimit) {
         this.defaultDailyRequestLimit = defaultDailyRequestLimit;
     }
 
+    /** 返回全局默认并发会话数上限。 */
     public Long getDefaultConcurrentSessionLimit() {
         return defaultConcurrentSessionLimit;
     }
 
+    /** 设置全局默认并发会话数上限。 */
     public void setDefaultConcurrentSessionLimit(Long defaultConcurrentSessionLimit) {
         this.defaultConcurrentSessionLimit = defaultConcurrentSessionLimit;
     }
 
+    /** 返回全局默认存储字节数上限。 */
     public Long getDefaultStorageBytesLimit() {
         return defaultStorageBytesLimit;
     }
 
+    /** 设置全局默认存储字节数上限。 */
     public void setDefaultStorageBytesLimit(Long defaultStorageBytesLimit) {
         this.defaultStorageBytesLimit = defaultStorageBytesLimit;
     }
 
+    /** 返回每租户覆盖配额表（key=tenantId）。 */
     public Map<String, TenantQuota> getTenants() {
         return tenants;
     }
 
+    /** 设置每租户覆盖配额表。 */
     public void setTenants(Map<String, TenantQuota> tenants) {
         this.tenants = tenants;
     }

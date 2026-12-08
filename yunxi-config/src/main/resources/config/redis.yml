@@ -9,6 +9,14 @@
 # 默认密码 redispass 对齐 deploy/infra/docker-compose.yml 的 Redis
 # （redis-server --requirepass redispass）；非 Docker 部署通过环境变量覆盖：
 #   REDIS_HOST / REDIS_PORT / REDIS_PASSWORD / REDIS_DATABASE
+#
+# 【Redis 服务端拓扑】
+# 单节点（默认）：不设集群环境变量，走 host/port；开发/测试用。
+# Redis Cluster：由部署进程注入环境变量 SPRING_DATA_REDIS_CLUSTER_NODES
+#   =host1:port1,host2:port2,...（≥3 主节点）。Spring Boot relaxed binding 直接绑定该键，
+#   无需本片段声明——本片段若写空串占位会被绑成单个空 URI 致启动失败（RedisURIs must not be empty）。
+#   Cluster 下 host/port 被 Boot 忽略；Redis Cluster 只支持 db0，须保持 REDIS_DATABASE=0
+#   （否则启动期 fail-fast，见 RedisClusterTopologyGuardian）。
 # ============================================================
 spring:
   data:

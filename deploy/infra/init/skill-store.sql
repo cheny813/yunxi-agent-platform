@@ -1,11 +1,16 @@
 -- yunxi 技能仓库表结构（复用调度 MySQL）
 --
 -- 对应框架 io.agentscope.extensions.jdbc 的 JdbcAgentSkillRepository。
--- 框架构造器不建表；平台装配（SkillRepositoryConfiguration）在 dialect build() 阶段
--- enableSkillTables=true 会自动执行 DDL 建表，本文件为幂等预建兜底，用于部署期显式管控表结构。
+-- 技能表（agentscope_skills / agentscope_skill_resources）的 DDL 真相在框架 MysqlDialect 内，
+-- 功能启用时框架 dialect build() 自动建表并校验 schema——本文件这些表的定义仅作部署期参考，
+-- 字段须与框架版本保持一致（框架升级时同步复核）。
 -- 表前缀默认 agentscope_（与框架 AbstractJdbcDialect 默认前缀一致）；请勿改前缀，否则 schema 校验失败。
 -- 在调度 MySQL 中执行本文件即可（与 deploy/infra/init/quartz-tables.sql 同库，互不冲突）。
 -- 启用：yunxi.skill.jdbc.enabled=true + yunxi.skill.jdbc.url 指向本 MySQL（与调度库同连接参数）。
+
+-- 注意：框架基础表（agentscope_store / agentscope_sessions / agentscope_snapshots）
+-- 也由框架自动建表，本文件不重复定义。
+-- skill_usage_event 是 yunxi 自有表：已删除 Java 侧建表，由本文件统一创建。
 
 CREATE TABLE IF NOT EXISTS agentscope_skills (
   id            BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY COMMENT '自增主键',
@@ -33,7 +38,7 @@ CREATE TABLE IF NOT EXISTS agentscope_skill_resources (
 ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci COMMENT='技能附属资源表：存储技能目录内的子文件（代码/示例/附件等）';
 
 -- 技能使用事件表（yunxi 产品平面）：技能使用遥测的单一真相源。
--- 由 JdbcSkillUseEventStore 启动期自动建表（幂等），本文件为部署期显式管控兜底。
+-- 本文件是该表的唯一建表来源；JdbcSkillUseEventStore 只读写、不建表。
 -- append-only：记录语义为「调用意向」（onActing 进入即记，不区分调用成败）。
 -- 启用：yunxi.muse.usage.enabled=true（复用本库 skillStoreDataSource）。
 CREATE TABLE IF NOT EXISTS skill_usage_event (

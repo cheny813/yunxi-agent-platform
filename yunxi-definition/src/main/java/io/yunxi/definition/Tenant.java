@@ -20,7 +20,7 @@ public record Tenant(
         String displayName,
         /** 创建时间，ISO-8601 字符串。 */
         String createdAt,
-        /** 最近更新时间，ISO-8601 字符串；状态迁移时自动刷新。 */
+        /** 最近更新时间，ISO-8601 字符串；状态变更时自动刷新。 */
         String updatedAt) {
 
     /** 便捷工厂：创建处于 {@code ACTIVE} 的新租户，时间戳取当前时刻（ISO-8601）。 */
@@ -29,7 +29,7 @@ public record Tenant(
         return new Tenant(tenantId, TenantStatus.ACTIVE, displayName, now, now);
     }
 
-    /** 状态迁移：返回新实例（不可变记录语义），并刷新 {@code updatedAt}。 */
+    /** 状态变更：返回新实例（不可变记录语义），并刷新 {@code updatedAt}。 */
     public Tenant withStatus(TenantStatus next) {
         return new Tenant(tenantId, next, displayName, createdAt, Instant.now().toString());
     }

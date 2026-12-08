@@ -14,12 +14,15 @@ import java.util.Map;
  */
 public final class HeaderTenantResolver implements TenantResolver {
 
+    /** 读取 tenantId 的请求头名。 */
     private final String headerName;
 
+    /** 基于指定头名构造租户解析器。 */
     public HeaderTenantResolver(String headerName) {
         this.headerName = headerName;
     }
 
+    /** 大小写不敏感地从入站头读取 tenantId；缺失时返回 null。 */
     @Override
     public String resolve(Map<String, String> inboundHeaders) {
         if (inboundHeaders == null || inboundHeaders.isEmpty()) {

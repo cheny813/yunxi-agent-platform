@@ -69,7 +69,7 @@ Set-Location $scriptDir
 # 如需临时切换模型 key，通过脚本参数 -DashscopeKey 显式传入（变量传递，不落地、不持久化），
 # 而非设置系统环境变量。生产部署不通过此脚本启动，应通过网关/环境变量显式设置真实 key。
 # 安全提示：真实密钥写入脚本后请勿提交含密钥的版本；泄露请立即在 DashScope 控制台吊销并更换。
-$DevDashscopeKey = 'sk-dccb5d5'
+$DevDashscopeKey = 'sk-dccb09e15d5'
 # 仅在本进程内写入，作为子进程（后端 JVM）的环境变量传递给模型服务；仅在本次启动进程内生效，不持久化。
 $env:DASHSCOPE_API_KEY = if ($DashscopeKey) { $DashscopeKey } else { $DevDashscopeKey }
 # OpenAI 兼容 provider：DashScope 新版模型（qwen4-max 等）只暴露兼容端点，
@@ -84,6 +84,28 @@ $env:OPENAI_API_KEY = $env:DASHSCOPE_API_KEY
 # 口令仅在本次启动进程内生效、传递给后端，不持久化到系统或用户作用域；生产部署不通过此脚本启动，经网关鉴权。
 $env:YUNXI_SECURITY_USER_PASSWORD = 'yunxi-dev-pass'
 
+# MySQL 前置检查：ConfigCenter 默认后端为 yunxi.config.backend=mysql，数据库不可达时应用会 fail-fast
+# （构造器抛异常 → Spring Bean 创建失败），报错只写在后端日志里难以排查。此处提前探测并给出明确指引。
+# 只探测、不自动拉起 Docker——保持现有启动习惯（用户自行决定何时启停容器）。
+$mysqlUrl = if ($env:MYSQL_JDBC_URL) { $env:MYSQL_JDBC_URL } else { 'jdbc:mysql://localhost:3306/yunxi_agent_platform' }
+$mysqlHostPort = if ($mysqlUrl -match 'jdbc:mysql://([^:/]+)(?::(\d+))?') {
+    @{ Host = $Matches[1]; Port = if ($Matches[2]) { [int]$Matches[2] } else { 3306 } }
+} else {
+    @{ Host = 'localhost'; Port = 3306 }
+}
+$mysqlReachable = $false
+try {
+    $client = New-Object System.Net.Sockets.TcpClient
+    $iar = $client.BeginConnect($mysqlHostPort.Host, $mysqlHostPort.Port, $null, $null)
+    $mysqlReachable = $iar.AsyncWaitHandle.WaitOne(2000, $false) -and $client.Connected
+    $client.Close()
+} catch { $mysqlReachable = $false }
+if (-not $mysqlReachable) {
+    Write-Error "MySQL 不可达 ($($mysqlHostPort.Host):$($mysqlHostPort.Port))，ConfigCenter 唯一真相源将无法启动。`n请先启动 Docker MySQL：`n  docker compose -f deploy/infra/docker-compose.yml up -d mysql`n（生产 ConfigCenter 只支持 MySQL，无内存/Nacos 后端可切换。）"
+    exit 1
+}
+Write-Host "==> MySQL 可达: $($mysqlHostPort.Host):$($mysqlHostPort.Port)"
+
 # 释放目标端口，避免旧实例端口冲突导致静默失败。
 Stop-ProcessByPort -TargetPort $Port
 
@@ -94,20 +116,31 @@ if (-not $Fast) {
     if ($LASTEXITCODE -ne 0) { Write-Error "mvn install 失败"; exit 1 }
 }
 
-# 前台控制台模式：直接在控制台跑 spring-boot:run，日志实时可见（Ctrl+C 停止）。
-# 不写文件、不做后台轮询；用户可在控制台直接观察启动与请求日志。
+# 启动命令：优先用已构建的 fat jar（含全部依赖，不依赖本地仓库的旧模块 jar）；
+# 找不到 jar 时才回退 spring-boot:run（此时要求此前已 mvn install）。
+$execJar = Get-ChildItem -Path (Join-Path $PSScriptRoot 'yunxi-app\target') -Filter 'yunxi-app-*-exec.jar' -ErrorAction SilentlyContinue |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+if ($execJar) {
+    $launchCmd = "java -jar `"$($execJar.FullName)`" --server.port=$Port"
+    Write-Host "==> 使用 fat jar 启动: $($execJar.Name)"
+} else {
+    $launchCmd = "mvn -o -pl yunxi-app spring-boot:run -Dspring-boot.run.arguments=--server.port=$Port"
+    Write-Host "==> 未找到 fat jar，回退 spring-boot:run（需已 mvn install）"
+}
+
+# 前台控制台模式：直接在控制台跑，日志实时可见（Ctrl+C 停止）。
 if ($Console) {
     Write-Host "==> 前台启动后端（端口 $Port，日志输出到控制台，Ctrl+C 停止）..."
     Write-Host "    管理员口令: $env:YUNXI_SECURITY_USER_PASSWORD"
-    cmd /c "mvn -o -pl yunxi-app spring-boot:run -Dspring-boot.run.arguments=--server.port=$Port"
+    cmd /c $launchCmd
     exit $LASTEXITCODE
 }
 
-# 后台启动后端（spring-boot:run），日志写入 tmp\app<Port>.log。
+# 后台启动后端，日志写入 tmp\app<Port>.log。
 Write-Host "==> 正在启动后端（端口 $Port）..."
 $backendLog = Join-Path $PSScriptRoot "tmp\app$Port.log"
 New-Item -ItemType Directory -Force -Path (Split-Path $backendLog) | Out-Null
-$arg = "mvn -o -pl yunxi-app spring-boot:run -Dspring-boot.run.arguments=--server.port=$Port > `"$backendLog`" 2>&1"
+$arg = "$launchCmd > `"$backendLog`" 2>&1"
 $backendProc = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', $arg -PassThru
 Write-Host "后端 PID = $($backendProc.Id)；日志: $backendLog"
 

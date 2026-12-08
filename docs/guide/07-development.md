@@ -97,7 +97,7 @@ identity:
   name: 示例助手                     # 必填，展示名
   description: 你是一个通用智能助手，用简洁、准确的中文回答用户问题。   # 作为系统提示词（AgentConfigurer.sysPromptOf 取 identity.description）
 mcp:
-  servers: []                       # 订阅 mcp.yml 中 yunxi.mcp.static-servers 的命名服务器（按名解析，不含连接信息）；留空表示不接 MCP
+  servers: []                       # 订阅 MCP 目录中的命名服务器（按名解析，不含连接信息）；留空表示不接 MCP
 state:
   store: inmemory
   persist: false
@@ -175,7 +175,7 @@ public class MyBusinessTool {
 ### 本地 @Tool vs 远程 MCP 工具
 
 - **本地 `@Tool`**：在应用内直接执行，适合业务逻辑、内部数据访问；
-- **远程 MCP 工具**：通过 Agent 定义 YAML 的 `mcp.servers` 订阅命名服务器（如 `[database]`），由 `AgentConfigurer` 经 `McpDirectory` 按名解析连接（连接信息来自 `mcp.yml` 的 `yunxi.mcp.static-servers`，支持 sse / stdio / http 三种传输），适合跨服务复用的能力（如 yunxi-mcp-servers 提供的 40+ 即插即用工具）。
+- **远程 MCP 工具**：通过 Agent 定义 YAML 的 `mcp.servers` 订阅命名服务器（如 `[database]`），由 `AgentConfigurer` 经 `McpDirectory` 按名解析连接（连接信息来自 Nacos 全量快照，首次引导种子见 `mcp.yml` 的 `yunxi.mcp.nacos.static-servers`，支持 sse / stdio / http 三种传输），适合跨服务复用的能力（如 yunxi-mcp-servers 提供的 40+ 即插即用工具）。
 
 ```yaml
 # 远程 MCP 工具示例（完整 AgentSpec 字段结构见 yunxi-config/src/main/resources/agent-definitions/example-agent.yml；mcp.servers 只写订阅名）

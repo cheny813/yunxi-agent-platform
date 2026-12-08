@@ -10,7 +10,10 @@ package io.yunxi.definition;
  * </ul>
  */
 public enum TenantStatus {
+    /** 正常服务（含未定义租户 fail-open 的默认态）。 */
     ACTIVE,
+    /** 已停用：拒绝新建会话（已有会话可继续/优雅收敛）。 */
     SUSPENDED,
+    /** 已退役：拒绝服务，本实例不布建其 Agent。 */
     ARCHIVED
 }

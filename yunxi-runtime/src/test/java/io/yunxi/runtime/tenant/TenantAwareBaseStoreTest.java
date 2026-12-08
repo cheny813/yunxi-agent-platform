@@ -30,7 +30,7 @@ class TenantAwareBaseStoreTest {
 
     @Test
     void put_recordsWriteForCurrentTenant() {
-        TenantContext.set("t1");
+        TenantContext.set("t1", io.yunxi.definition.TenantStatus.ACTIVE);
         BaseStore store = new TenantAwareBaseStore(new NoopBaseStore(), enabledConfig(), meter);
         store.put(List.of("ws"), "k", Map.of());
         assertThat(meter.writes).containsExactly("t1");
@@ -38,7 +38,7 @@ class TenantAwareBaseStoreTest {
 
     @Test
     void putIfVersion_recordsWriteOnActualWrite() {
-        TenantContext.set("t1");
+        TenantContext.set("t1", io.yunxi.definition.TenantStatus.ACTIVE);
         BaseStore store = new TenantAwareBaseStore(new NoopBaseStore(), enabledConfig(), meter);
         store.putIfVersion(List.of("ws"), "k", Map.of(), 1L);
         assertThat(meter.writes).containsExactly("t1");
@@ -46,7 +46,7 @@ class TenantAwareBaseStoreTest {
 
     @Test
     void delete_recordsDeleteForCurrentTenant() {
-        TenantContext.set("t1");
+        TenantContext.set("t1", io.yunxi.definition.TenantStatus.ACTIVE);
         BaseStore store = new TenantAwareBaseStore(new NoopBaseStore(), enabledConfig(), meter);
         store.delete(List.of("ws"), "k");
         assertThat(meter.deletes).containsExactly("t1");
@@ -63,7 +63,7 @@ class TenantAwareBaseStoreTest {
 
     @Test
     void missingMeter_doesNotThrow() {
-        TenantContext.set("t1");
+        TenantContext.set("t1", io.yunxi.definition.TenantStatus.ACTIVE);
         BaseStore store = new TenantAwareBaseStore(new NoopBaseStore(), enabledConfig(), null);
         store.put(List.of("ws"), "k", Map.of());
         store.delete(List.of("ws"), "k");

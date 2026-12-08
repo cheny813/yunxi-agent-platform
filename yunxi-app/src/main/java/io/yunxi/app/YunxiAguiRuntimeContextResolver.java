@@ -4,6 +4,7 @@ import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.agui.runtime.AguiRuntimeContextRequest;
 import io.agentscope.core.agui.runtime.AguiRuntimeContextResolver;
 import io.yunxi.runtime.ProtocolUserIdResolver;
+import io.yunxi.runtime.tenant.InvocationContext;
 import io.yunxi.runtime.tenant.TenantConfig;
 import io.yunxi.runtime.tenant.TenantResolver;
 import jakarta.servlet.http.HttpServletRequest;
@@ -37,10 +38,14 @@ import org.springframework.stereotype.Component;
 @Component
 public class YunxiAguiRuntimeContextResolver implements AguiRuntimeContextResolver {
 
+    /** 回退读取的用户头名（请求属性无 userId 时才用）。 */
     private static final String USER_HEADER = "X-Yunxi-User";
 
+    /** 身份归一解析器：认证主体名 -> X-Yunxi-User。 */
     private final ProtocolUserIdResolver userIdResolver;
+    /** 租户解析器：从 HTTP 头解析 tenantId。 */
     private final TenantResolver tenantResolver;
+    /** 租户配置：提供默认租户回落。 */
     private final TenantConfig tenantConfig;
 
     /** 注入身份归一解析器（与 web / Chat Completions 共用）与租户解析/配置。 */
@@ -54,6 +59,18 @@ public class YunxiAguiRuntimeContextResolver implements AguiRuntimeContextResolv
     /** 解析 AG-UI 请求的 userId 与 tenant：优先取请求线程暂存的属性，回退到安全主体 / 请求头；无 userId 则返 null。 */
     @Override
     public RuntimeContext resolve(AguiRuntimeContextRequest<?> request) {
+        // 优先用 Filter 在请求线程写入的完整身份快照：AG-UI 控制器把请求处理提交到独立线程池，
+        // 本方法在 executor 线程执行，ThreadLocal 身份不可见——必须从 request attribute 读取。
+        String snapshot = snapshotFromRequestAttribute(request);
+        if (snapshot != null) {
+            InvocationContext filterIdentity = AguiIdentitySnapshot.fromSnapshot(snapshot);
+            if (filterIdentity != null) {
+                return RuntimeContext.builder()
+                        .userId(filterIdentity.userId())
+                        .put(AguiIdentitySnapshot.KEY, snapshot)
+                        .build();
+            }
+        }
         String userId = userIdFromRequestAttribute(request);
         if (userId == null) {
             Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
@@ -74,7 +91,35 @@ public class YunxiAguiRuntimeContextResolver implements AguiRuntimeContextResolv
         if (tenant != null) {
             builder.put("tenant", tenant);
         }
+        String app = appFromRequestAttribute(request);
+        if (app != null) {
+            builder.put("app", app);
+        }
         return builder.build();
+    }
+
+    /** 从请求属性读取 Filter 在请求线程写入的完整身份快照（跨线程池唯一可信通道）。 */
+    private String snapshotFromRequestAttribute(AguiRuntimeContextRequest<?> request) {
+        Object nativeRequest = request != null ? request.getNativeRequest() : null;
+        if (nativeRequest instanceof HttpServletRequest servletRequest) {
+            Object value = servletRequest.getAttribute(UserIdCaptureFilter.INVOCATION_ATTR);
+            if (value instanceof String snapshot && !snapshot.isBlank()) {
+                return snapshot;
+            }
+        }
+        return null;
+    }
+
+    /** 从请求属性读取由 {@link UserIdCaptureFilter} 暂存的 appId（验签优先；无则 null = 未注册应用 fail-open）。 */
+    private String appFromRequestAttribute(AguiRuntimeContextRequest<?> request) {
+        Object nativeRequest = request != null ? request.getNativeRequest() : null;
+        if (nativeRequest instanceof HttpServletRequest servletRequest) {
+            Object value = servletRequest.getAttribute(UserIdCaptureFilter.APP_ID_ATTR);
+            if (value instanceof String app && !app.isBlank()) {
+                return app;
+            }
+        }
+        return null;
     }
 
     /** 从请求属性读取由 {@link UserIdCaptureFilter} 在请求线程暂存的 userId。 */

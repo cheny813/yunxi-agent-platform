@@ -25,6 +25,9 @@ import io.agentscope.harness.agent.gateway.GatewayBootstrap;
 import io.agentscope.harness.agent.gateway.channel.Channel;
 import io.agentscope.harness.agent.gateway.channel.ChannelConfig;
 import io.agentscope.harness.agent.gateway.channel.chatui.ChatUiChannel;
+import io.yunxi.config.ConfigCenter;
+import io.yunxi.observability.AuditSink;
+import io.yunxi.runtime.tenant.TenantLifecycleService;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -54,14 +57,22 @@ import org.springframework.context.event.EventListener;
 @EnableConfigurationProperties(ImChannelProperties.class)
 public class ImChannelGatewayConfig {
 
+    /** 渠道装配与降级告警日志入口。 */
     private static final Logger log = LoggerFactory.getLogger(ImChannelGatewayConfig.class);
 
     /** 微信（iLink）持久化状态存储；仅当 yunxi.im.weixin.state-store=redis 时由 RedisWeixinStateStore 注册为本 Bean。 */
     private final ObjectProvider<RedisWeixinStateStore> redisStateStoreProvider;
 
+    /** 框架 Agent 真相源：按默认 agentId 取主 Agent 接入网关。 */
     private final AguiAgentRegistry aguiAgentRegistry;
+    /** IM 渠道接入配置（yunxi.im.*）。 */
     private final ImChannelProperties properties;
+    /** 网关 RuntimeContext 解析器：身份富化收口点。 */
     private final YunxiChannelRuntimeContextResolver runtimeContextResolver;
+    /** 租户生命周期服务：IM 归一命中后构造完整身份时取实时 status。 */
+    private final TenantLifecycleService tenantLifecycleService;
+    /** 渠道身份归一器：仅治理映射内的渠道。 */
+    private final ChannelIdentityNormalizer identityNormalizer;
 
     /** 装配完成后保存的 ChannelManager，供 yunxi 内部代码 / 集成测试以 getChannel("chatui") 取回编程式渠道句柄。 */
     private volatile ChannelManager channelManager;
@@ -71,11 +82,21 @@ public class ImChannelGatewayConfig {
             AguiAgentRegistry aguiAgentRegistry,
             ImChannelProperties properties,
             YunxiChannelRuntimeContextResolver runtimeContextResolver,
-            ObjectProvider<RedisWeixinStateStore> redisStateStoreProvider) {
+            ConfigCenter configCenter,
+            TenantLifecycleService tenantLifecycleService,
+            ObjectProvider<RedisWeixinStateStore> redisStateStoreProvider,
+            ObjectProvider<AuditSink> auditSinkProvider) {
         this.aguiAgentRegistry = aguiAgentRegistry;
         this.properties = properties;
         this.runtimeContextResolver = runtimeContextResolver;
         this.redisStateStoreProvider = redisStateStoreProvider;
+        this.tenantLifecycleService = tenantLifecycleService;
+        ImChannelProperties.Identity identity = properties.getIdentity();
+        this.identityNormalizer = new ChannelIdentityNormalizer(
+                configCenter,
+                identity.getChannelTenants(),
+                "fallback".equalsIgnoreCase(identity.getMode()),
+                auditSinkProvider.getIfAvailable());
     }
 
     /**
@@ -105,6 +126,7 @@ public class ImChannelGatewayConfig {
         return new FeishuCallbackController();
     }
 
+    /** 显式声明框架 GitHub webhook 控制器以暴露 /api/channels/github/{channelId}/webhook。 */
     @Bean
     public GitHubWebhookController githubWebhookController() {
         // 框架 GitHubWebhookController 路由 /api/channels/github/{channelId}/webhook，
@@ -112,6 +134,7 @@ public class ImChannelGatewayConfig {
         return new GitHubWebhookController();
     }
 
+    /** 显式声明框架 GitLab webhook 控制器以暴露 /api/channels/gitlab/{channelId}/webhook。 */
     @Bean
     public GitLabWebhookController gitLabWebhookController() {
         // 框架 GitLabWebhookController 路由 /api/channels/gitlab/{channelId}/webhook，
@@ -130,6 +153,27 @@ public class ImChannelGatewayConfig {
         } catch (Exception e) {
             log.error("IM 渠道 {} 装配失败，跳过该渠道（不影响其余渠道装配与应用启动）。", name, e);
         }
+    }
+
+    /**
+     * 身份归一治理包装：仅当渠道在 {@code yunxi.im.identity.channel-tenants} 治理映射内时包一层
+     * {@link IdentityNormalizingChannel}（拦截 {@code init(Gateway)} 注入归一网关）；未映射渠道原样
+     * 透传、零行为变化。chatui 为编程式渠道（内部代码 / 集成测试按 ChatUiChannel 原类型句柄驱动），
+     * 即使误配进映射也不包装。
+     */
+    private Channel decorate(Channel channel) {
+        if (ChatUiChannel.CHANNEL_ID.equals(channel.channelId())) {
+            if (identityNormalizer.governs(channel.channelId())) {
+                log.warn("chatui 为编程式渠道，不参与身份归一治理（治理映射中的 chatui 条目被忽略）。");
+            }
+            return channel;
+        }
+        if (identityNormalizer.governs(channel.channelId())) {
+            log.info("渠道 {} 已接入身份归一治理（未绑定用户按 {} 模式处置）。",
+                    channel.channelId(), properties.getIdentity().getMode());
+            return new IdentityNormalizingChannel(channel, identityNormalizer, tenantLifecycleService);
+        }
+        return channel;
     }
 
     /** 上下文刷新后装配渠道网关：IM 渠道（钉钉 / 企业微信 / 飞书）与编程式 ChatUi 渠道经 ChannelManager 接入 HarnessGateway。 */
@@ -166,32 +210,32 @@ public class ImChannelGatewayConfig {
         }
 
         if (properties.getDingtalk().isEnabled()) {
-            addChannel(builder, "dingtalk", () -> buildDingTalk(properties.getDingtalk()),
+            addChannel(builder, "dingtalk", () -> decorate(buildDingTalk(properties.getDingtalk())),
                     () -> log.info("渠道网关：已接入钉钉渠道（channelId={}）。", properties.getDingtalk().getChannelId()));
         }
 
         if (properties.getWecom().isEnabled()) {
-            addChannel(builder, "wecom", () -> buildWeCom(properties.getWecom()),
+            addChannel(builder, "wecom", () -> decorate(buildWeCom(properties.getWecom())),
                     () -> log.info("渠道网关：已接入企业微信渠道（channelId={}）。", properties.getWecom().getChannelId()));
         }
 
         if (properties.getFeishu().isEnabled()) {
-            addChannel(builder, "feishu", () -> buildFeishu(properties.getFeishu()),
+            addChannel(builder, "feishu", () -> decorate(buildFeishu(properties.getFeishu())),
                     () -> log.info("渠道网关：已接入飞书渠道（channelId={}）。", properties.getFeishu().getChannelId()));
         }
 
         if (properties.getGithub().isEnabled()) {
-            addChannel(builder, "github", () -> buildGitHub(properties.getGithub()),
+            addChannel(builder, "github", () -> decorate(buildGitHub(properties.getGithub())),
                     () -> log.info("渠道网关：已接入 GitHub 渠道（channelId={}）。", properties.getGithub().getChannelId()));
         }
 
         if (properties.getGitlab().isEnabled()) {
-            addChannel(builder, "gitlab", () -> buildGitLab(properties.getGitlab()),
+            addChannel(builder, "gitlab", () -> decorate(buildGitLab(properties.getGitlab())),
                     () -> log.info("渠道网关：已接入 GitLab 渠道（channelId={}）。", properties.getGitlab().getChannelId()));
         }
 
         if (properties.getWeixin().isEnabled()) {
-            addChannel(builder, "weixin", () -> buildWeixin(properties.getWeixin()),
+            addChannel(builder, "weixin", () -> decorate(buildWeixin(properties.getWeixin())),
                     () -> log.info("渠道网关：已接入微信（iLink）渠道（channelId={}）。", properties.getWeixin().getChannelId()));
         }
 

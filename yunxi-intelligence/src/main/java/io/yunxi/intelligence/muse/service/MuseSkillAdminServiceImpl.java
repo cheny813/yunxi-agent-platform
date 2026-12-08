@@ -16,20 +16,25 @@ import org.springframework.stereotype.Service;
 @ConditionalOnProperty(name = "yunxi.muse.enabled", havingValue = "true", matchIfMissing = true)
 public class MuseSkillAdminServiceImpl implements MuseSkillAdminService {
 
+    /** 内建技能物化器，委托其重新落地测试资源。 */
     private final BuiltinSkillLoader builtinSkillLoader;
+    /** MUSE 配置，供读取配置视图。 */
     private final EvolutionConfig config;
 
+    /** 构造管理服务实现。 */
     public MuseSkillAdminServiceImpl(BuiltinSkillLoader builtinSkillLoader, EvolutionConfig config) {
         this.builtinSkillLoader = builtinSkillLoader;
         this.config = config;
     }
 
+    /** 触发内建技能重新落地并把结果映射为网关侧契约。 */
     @Override
     public MuseSkillCopyResult reloadBuiltinSkills() {
         BuiltinSkillLoader.BuiltinCopyResult result = builtinSkillLoader.copyBuiltinSkills();
         return new MuseSkillCopyResult(result.count(), result.targetDir(), result.error());
     }
 
+    /** 读取 MUSE 配置视图。 */
     @Override
     public MuseSkillConfigView getConfig() {
         return new MuseSkillConfigView(

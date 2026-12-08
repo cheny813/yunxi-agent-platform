@@ -16,8 +16,11 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
  */
 public class MacroDslStreamProcessor {
 
+    /** 宏 DSL 哨兵块开始标记。 */
     private static final String OPEN = "<macro-a2ui>";
+    /** 宏 DSL 哨兵块结束标记。 */
     private static final String CLOSE = "</macro-a2ui>";
+    /** JSON 编解码器，用于组装 macro-dsl 事件载荷。 */
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     /** 提取正文中所有宏 DSL 块并按出现顺序拼接；无完整块返回 null。 */

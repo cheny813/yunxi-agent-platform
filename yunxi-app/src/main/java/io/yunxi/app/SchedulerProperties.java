@@ -47,6 +47,7 @@ public class SchedulerProperties {
         return enabled;
     }
 
+    /** 设置是否启用调度。 */
     public void setEnabled(boolean enabled) {
         this.enabled = enabled;
     }
@@ -56,6 +57,7 @@ public class SchedulerProperties {
         return backend;
     }
 
+    /** 设置调度后端名。 */
     public void setBackend(String backend) {
         this.backend = backend;
     }
@@ -65,6 +67,7 @@ public class SchedulerProperties {
         return store;
     }
 
+    /** 设置 JobStore 类型。 */
     public void setStore(String store) {
         this.store = store;
     }
@@ -74,6 +77,7 @@ public class SchedulerProperties {
         return schedulerId;
     }
 
+    /** 设置调度器诊断 id。 */
     public void setSchedulerId(String schedulerId) {
         this.schedulerId = schedulerId;
     }
@@ -83,6 +87,7 @@ public class SchedulerProperties {
         return tablePrefix;
     }
 
+    /** 设置 Quartz 表名前缀。 */
     public void setTablePrefix(String tablePrefix) {
         this.tablePrefix = tablePrefix;
     }
@@ -92,6 +97,7 @@ public class SchedulerProperties {
         return jdbcDriver;
     }
 
+    /** 设置调度库 JDBC 驱动。 */
     public void setJdbcDriver(String jdbcDriver) {
         this.jdbcDriver = jdbcDriver;
     }
@@ -101,6 +107,7 @@ public class SchedulerProperties {
         return jdbcUrl;
     }
 
+    /** 设置调度库 JDBC URL。 */
     public void setJdbcUrl(String jdbcUrl) {
         this.jdbcUrl = jdbcUrl;
     }
@@ -110,6 +117,7 @@ public class SchedulerProperties {
         return jdbcUser;
     }
 
+    /** 设置调度库用户名。 */
     public void setJdbcUser(String jdbcUser) {
         this.jdbcUser = jdbcUser;
     }
@@ -119,6 +127,7 @@ public class SchedulerProperties {
         return jdbcPassword;
     }
 
+    /** 设置调度库密码。 */
     public void setJdbcPassword(String jdbcPassword) {
         this.jdbcPassword = jdbcPassword;
     }
@@ -128,6 +137,7 @@ public class SchedulerProperties {
         return xxlAdminAddresses;
     }
 
+    /** 设置 XXL admin 地址。 */
     public void setXxlAdminAddresses(String xxlAdminAddresses) {
         this.xxlAdminAddresses = xxlAdminAddresses;
     }
@@ -137,6 +147,7 @@ public class SchedulerProperties {
         return xxlAppname;
     }
 
+    /** 设置 XXL 执行器 appname。 */
     public void setXxlAppname(String xxlAppname) {
         this.xxlAppname = xxlAppname;
     }
@@ -146,6 +157,7 @@ public class SchedulerProperties {
         return xxlPort;
     }
 
+    /** 设置 XXL 执行器端口。 */
     public void setXxlPort(int xxlPort) {
         this.xxlPort = xxlPort;
     }

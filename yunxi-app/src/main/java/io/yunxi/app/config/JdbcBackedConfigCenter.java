@@ -1,0 +1,916 @@
+package io.yunxi.app.config;
+
+import io.yunxi.config.ConfigCenter;
+import io.yunxi.config.ConfigFragment;
+import io.yunxi.config.ConfigRevisionGate;
+import io.yunxi.config.TenantAgentAllocation;
+import io.yunxi.definition.AgentSpec;
+import io.yunxi.definition.CallerPolicy;
+import io.yunxi.definition.IdentityLink;
+import io.yunxi.definition.ApplicationCredential;
+import io.yunxi.definition.RegisteredApplication;
+import io.yunxi.definition.RuntimeAgentDefinition;
+import io.yunxi.definition.RuntimeAgentVersion;
+import io.yunxi.definition.Tenant;
+import io.yunxi.fabric.CrossInstanceEventBus;
+import io.yunxi.fabric.CrossInstanceEvent;
+import io.yunxi.fabric.CrossInstanceEventType;
+import io.yunxi.runtime.Json;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import javax.sql.DataSource;
+import org.apache.ibatis.mapping.Environment;
+import org.apache.ibatis.session.Configuration;
+import org.apache.ibatis.session.SqlSession;
+import org.apache.ibatis.session.SqlSessionFactory;
+import org.apache.ibatis.session.SqlSessionFactoryBuilder;
+import org.apache.ibatis.transaction.jdbc.JdbcTransactionFactory;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/**
+ * 应用平面。基于 MySQL 的 {@link ConfigCenter} 实现：三类配置（Agent 定义 / 租户→Agent 分配 /
+ * 租户定义与状态）与配置片段的<strong>唯一真相源</strong>落平台自有 MySQL 库，进程内镜像为读穿透缓存。
+ *
+ * <p>设计要点：
+ * <ul>
+ *   <li>单表 {@code <prefix>config}（kol/…）：{@code (kind, item_id)} 主键 + JSON payload，
+ *       MySQL {@code INSERT ... ON DUPLICATE KEY UPDATE} 原子 upsert，多实例并发写由唯一键仲裁，不新造锁；</li>
+ *   <li>启动期 {@link #loadImage()} 一次性全量加载三类到内存镜像，{@code admit()/getAgentSpec()} 等
+ *       热路径只读内存、不查库；</li>
+ *   <li>写入落库后更新本实例镜像，并经 {@link CrossInstanceEventBus} 广播失效——其它实例收到事件后
+ *       从共享库重读对应类别镜像（最终一致，事件为信号不携带数据）；总线不可达时 fail-open，仅 WARN；</li>
+ *   <li>{@link #isSharedAcrossInstances()} 恒为 true：MySQL 写入跨实例可见，供一致性护栏判定。</li>
+ * </ul>
+ *
+ * <p>生产配置的唯一 ConfigCenter 实现（全局唯一 Bean）；进程内实现仅用于测试代码，不在生产装配路径。
+ */
+public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
+
+    /** 配置中心加载/广播日志入口。 */
+    private static final Logger log = LoggerFactory.getLogger(JdbcBackedConfigCenter.class);
+
+    /** MySQL 单表中 Agent 定义行的 kind 值。 */
+    private static final String KIND_AGENT_SPEC = "agent_spec";
+    /** 租户→Agent 分配行的 kind 值（全局单行）。 */
+    private static final String KIND_ALLOCATION = "tenant_allocation";
+    /** 租户定义行的 kind 值。 */
+    private static final String KIND_TENANT = "tenant";
+    /** 已注册应用行的 kind 值。 */
+    private static final String KIND_APPLICATION = "registered_application";
+    /** 应用凭证行的 kind 值。 */
+    private static final String KIND_APPLICATION_CREDENTIAL = "application_credential";
+    /** 渠道身份绑定行的 kind 值。 */
+    private static final String KIND_IDENTITY_LINK = "identity_link";
+    /** 调用者策略行的 kind 值。 */
+    private static final String KIND_CALLER_POLICY = "caller_policy";
+    /** 在线创建 Agent 定义 head 行的 kind 值。 */
+    private static final String KIND_RUNTIME_AGENT = "runtime_agent";
+    /** 在线定义版本历史行的 kind 值（只追加）。 */
+    private static final String KIND_RUNTIME_AGENT_VERSION = "runtime_agent_version";
+    /** 配置片段行的 kind 值。 */
+    private static final String KIND_FRAGMENT = "fragment";
+    /** 全局单行分配记录固定使用的 itemId。 */
+    private static final String ALLOCATION_ID = "__global__";
+
+    /** 平台数据源（MySQL 连接由 Spring 管理）。 */
+    private final DataSource dataSource;
+    /** 跨实例失效事件总线；null（standalone/测试）时跳过广播。 */
+    private final CrossInstanceEventBus eventBus;
+    /** 通用 kind-revision 栅栏：读前比对、写后递增；无 Redis 的 standalone 装配为 no-op。 */
+    private final ConfigRevisionGate revisionGate;
+    /** 本实例已加载的 Agent 族版本号（发布包 spec / 在线定义 / 片段）。 */
+    private volatile long agentRevision = 0L;
+    /** 本实例已加载的租户配置族版本号（租户 / 应用 / 凭证 / 身份 / 策略 / 分配）。 */
+    private volatile long tenantRevision = 0L;
+    /** 完整表名（tablePrefix + config）。 */
+    private final String table;
+    /** MyBatis 会话工厂。 */
+    private final SqlSessionFactory sqlSessionFactory;
+
+    /** AgentSpec 内存镜像：key=agentId。 */
+    private volatile Map<String, AgentSpec> agentSpecs = Map.of();
+    /**
+     * 租户配置族的单一不可变快照：租户 / 应用 / 凭证 / 身份 / 策略 / 全局分配。
+     * 整体替换（一次 volatile 写）保证读线程不会看到"新租户 + 旧凭证"的撕裂状态。
+     */
+    private volatile TenantImage tenantImage = TenantImage.empty();
+    /** 租户快照读-改-写专用锁：保证跨类别并发写不互相覆盖（写写串行，读路径无锁）。 */
+    private final Object tenantImageLock = new Object();
+    /**
+     * DB 变更日志游标：读路径据此自证新鲜，不依赖 Redis 版本信号或瞬时广播。
+     * 构造期 loadImage 已全量加载，游标初始化为当时日志 max seq，避免启动即全量重载。
+     */
+    private volatile long lastSeenSeq = -1L;
+    /** 日志追平节流：同一请求内多个读点共享一次检查窗口，避免每读点 1 次 DB RTT。 */
+    private final java.util.concurrent.atomic.AtomicLong lastLogCheckNanos =
+            new java.util.concurrent.atomic.AtomicLong(0L);
+    /** 日志追平节流窗口（纳秒）：100ms 内最多查一次 DB 变更日志。 */
+    private static final long LOG_CHECK_INTERVAL_NANOS = 100_000_000L;
+    /** 在线定义 head 镜像：key=agentId。 */
+    private volatile Map<String, RuntimeAgentDefinition> runtimeAgents = Map.of();
+    /** 配置片段镜像：key=fragmentId。 */
+    private volatile Map<String, ConfigFragment> fragments = Map.of();
+    /** 失效事件订阅句柄列表，供 close 时释放。 */
+    private volatile List<reactor.core.Disposable> invalidationHandles = List.of();
+
+    /**
+     * 租户配置族不可变快照。一次 volatile 赋值整体替换，消除逐字段赋值造成的安全状态撕裂。
+     *
+     * @param tenants       租户镜像，key=tenantId
+     * @param applications  已注册应用镜像，key=appId
+     * @param credentials   应用凭证镜像，key=appId:keyId
+     * @param identityLinks 身份绑定镜像，key=tenantId:channel:externalUserKey
+     * @param callerPolicies 调用者策略镜像，key=tenantId:scope
+     * @param allocation    全局租户→Agent 分配（单行）
+     */
+    private record TenantImage(
+            Map<String, Tenant> tenants,
+            Map<String, RegisteredApplication> applications,
+            Map<String, ApplicationCredential> credentials,
+            Map<String, IdentityLink> identityLinks,
+            Map<String, CallerPolicy> callerPolicies,
+            TenantAgentAllocation allocation) {
+
+        /** 全空的初始快照，供构造期尚未加载时占位。 */
+        static TenantImage empty() {
+            return new TenantImage(Map.of(), Map.of(), Map.of(), Map.of(), Map.of(),
+                    new TenantAgentAllocation(Map.of(), java.util.Set.of()));
+        }
+    }
+
+    /** 表名前缀白名单：MyBatis 的 ${table} 是文本替换，必须拒绝任何非标识符字符。 */
+    private static final java.util.regex.Pattern SAFE_TABLE_PREFIX =
+            java.util.regex.Pattern.compile("^[A-Za-z_][A-Za-z0-9_]*$");
+
+    /** 兼容无版本栅栏的装配（standalone / 既有测试）：栅栏退化为 no-op，行为与无 Redis 时一致。 */
+    public JdbcBackedConfigCenter(DataSource dataSource, CrossInstanceEventBus eventBus, String tablePrefix) {
+        this(dataSource, eventBus, tablePrefix, null);
+    }
+
+    /** 注入数据源、可选事件总线、表名前缀与版本栅栏构造配置中心；构造期全量加载镜像，DB 不可达即 fail-fast。 */
+    public JdbcBackedConfigCenter(DataSource dataSource, CrossInstanceEventBus eventBus, String tablePrefix,
+            ConfigRevisionGate revisionGate) {
+        this.dataSource = java.util.Objects.requireNonNull(dataSource, "dataSource");
+        this.eventBus = eventBus; // 可为 null（standalone / 测试），失效广播跳过
+        this.revisionGate = revisionGate != null ? revisionGate : ConfigRevisionGate.noOp();
+        String prefix = tablePrefix == null || tablePrefix.isEmpty() ? "yunxi_" : tablePrefix;
+        if (!SAFE_TABLE_PREFIX.matcher(prefix).matches()) {
+            throw new IllegalArgumentException("非法 ConfigCenter 表名前缀（只允许字母/数字/下划线，且首字符非数字）: "
+                    + prefix);
+        }
+        this.table = prefix + "config";
+        Environment environment = new Environment(
+                "yunxi-config-center", new JdbcTransactionFactory(), dataSource);
+        Configuration configuration = new Configuration(environment);
+        configuration.addMapper(ConfigCenterMapper.class);
+        this.sqlSessionFactory = new SqlSessionFactoryBuilder().build(configuration);
+        // 启动即就绪：全量加载镜像。表由部署期 SQL 脚本（config-center-schema.sql）预建；
+        // 数据库不可达或表缺失时 fail-fast，不放行一个空镜像实例。
+        loadImage();
+    }
+
+    /** 启动期全量加载镜像（读穿透缓存的冷启动填充）。 */
+    public void loadImage() {
+        agentSpecs = loadAll(KIND_AGENT_SPEC, AgentSpec.class, s -> s.identity().agentId());
+        runtimeAgents = loadAll(KIND_RUNTIME_AGENT, RuntimeAgentDefinition.class,
+                RuntimeAgentDefinition::agentId);
+        fragments = loadAll(KIND_FRAGMENT, ConfigFragment.class, ConfigFragment::id);
+        tenantImage = loadTenantImage();
+        log.info("[ConfigCenter] 已从 MySQL 加载配置镜像：AgentSpec={} 租户={} 片段={} 身份绑定={} 在线定义={}",
+                agentSpecs.size(), tenantImage.tenants().size(), fragments.size(),
+                tenantImage.identityLinks().size(), runtimeAgents.size());
+        // 冷启动已全量加载，游标从当前日志末尾开始，避免启动即重复回放历史信号。
+        // 日志表尚未部署（如旧库）时降级为 0，写路径仍会 fail-fast 暴露缺失表。
+        try (SqlSession session = sqlSessionFactory.openSession(true)) {
+            lastSeenSeq = session.getMapper(ConfigCenterMapper.class).currentSeq(table);
+        } catch (RuntimeException e) {
+            log.warn("[ConfigCenter] 变更日志表不可读，游标降级为 0: {}", e.getMessage());
+            lastSeenSeq = 0L;
+        }
+    }
+
+    /** 从 MySQL 载入完整租户配置族，构建单一不可变快照。 */
+    private TenantImage loadTenantImage() {
+        Map<String, Tenant> tenants = loadAll(KIND_TENANT, Tenant.class, Tenant::tenantId);
+        Map<String, RegisteredApplication> applications =
+                loadAll(KIND_APPLICATION, RegisteredApplication.class, RegisteredApplication::appId);
+        Map<String, ApplicationCredential> credentials = loadAll(KIND_APPLICATION_CREDENTIAL,
+                ApplicationCredential.class, ApplicationCredential::itemId);
+        Map<String, IdentityLink> identityLinks = loadAll(KIND_IDENTITY_LINK, IdentityLink.class,
+                IdentityLink::itemId);
+        Map<String, CallerPolicy> callerPolicies = loadAll(KIND_CALLER_POLICY, CallerPolicy.class,
+                CallerPolicy::itemId);
+        TenantAgentAllocation allocation = TenantImage.empty().allocation();
+        String allocationJson = readOne(KIND_ALLOCATION, ALLOCATION_ID);
+        if (allocationJson != null) {
+            allocation = parse(allocationJson, TenantAgentAllocation.class);
+        }
+        return new TenantImage(tenants, applications, credentials, identityLinks, callerPolicies, allocation);
+    }
+
+    /**
+     * 版本栅栏触发的 [JVM] 凭证快照重载：从 [MySQL] 重新读取 credential kind，整体替换本实例内存快照。
+     * 与启动期 loadImage 的区别：只重载凭证一类，不打断其它热路径镜像。
+     */
+    @Override
+    public void reloadCredentials() {
+        Map<String, ApplicationCredential> credentials = loadAll(KIND_APPLICATION_CREDENTIAL,
+                ApplicationCredential.class, ApplicationCredential::itemId);
+        synchronized (tenantImageLock) {
+            TenantImage current = this.tenantImage;
+            this.tenantImage = new TenantImage(current.tenants(), current.applications(), credentials,
+                    current.identityLinks(), current.callerPolicies(), current.allocation());
+        }
+        log.info("[ConfigCenter] 版本栅栏已从 MySQL 重载凭证快照：count={}", credentials.size());
+    }
+
+    /** 全量读取并构建不可变快照，整体替换镜像——避免"只 put 不 remove"导致删除跨实例残留。 */
+    private <T, K> Map<K, T> loadAll(String kind, Class<T> type,
+            java.util.function.Function<T, K> keyExtractor) {
+        Map<K, T> snapshot = new java.util.HashMap<>();
+        try (SqlSession session = sqlSessionFactory.openSession(true)) {
+            for (String json : session.getMapper(ConfigCenterMapper.class).loadAll(table, kind)) {
+                T value = parse(json, type);
+                snapshot.put(keyExtractor.apply(value), value);
+            }
+        } catch (RuntimeException e) {
+            throw new IllegalStateException("加载 ConfigCenter 镜像失败 kind=" + kind + ": " + e.getMessage(), e);
+        }
+        return Map.copyOf(snapshot);
+    }
+
+    /** 不可变快照的增删：写时复制，读路径无锁。 */
+    private static <K, V> Map<K, V> plus(Map<K, V> source, K key, V value) {
+        Map<K, V> next = new java.util.HashMap<>(source);
+        next.put(key, value);
+        return Map.copyOf(next);
+    }
+
+    /** 不可变快照的删除：写时复制；key 不存在时原样返回。 */
+    private static <K, V> Map<K, V> minus(Map<K, V> source, K key) {
+        if (!source.containsKey(key)) {
+            return source;
+        }
+        Map<K, V> next = new java.util.HashMap<>(source);
+        next.remove(key);
+        return Map.copyOf(next);
+    }
+
+    /** 按 kind + itemId 从 MySQL 读取单条 payload JSON；不存在返回 null。 */
+    private String readOne(String kind, String id) {
+        try (SqlSession session = sqlSessionFactory.openSession(true)) {
+            return session.getMapper(ConfigCenterMapper.class).readOne(table, kind, id);
+        } catch (RuntimeException e) {
+            throw new IllegalStateException("读取 ConfigCenter 行失败 kind=" + kind + " id=" + id + ": " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * 通用安全直读：绕过本实例 JVM 镜像，直读 MySQL 真相源的单行。
+     *
+     * <p>专供安全闸门在 follower / 版本栅栏落后时使用——此时镜像可能仍显示 ACTIVE，
+     * 而其它实例已提交 SUSPENDED/REVOKED；直接查库才能即时拒绝。DB 不可读时 fail-fast
+     * （由调用方决定 fail-closed），绝不静默退回陈旧镜像。</p>
+     */
+    private <T> java.util.Optional<T> readDirect(String kind, String id, Class<T> type) {
+        try {
+            String json = readOne(kind, id);
+            return json == null ? java.util.Optional.empty() : java.util.Optional.of(parse(json, type));
+        } catch (RuntimeException e) {
+            // 真相源不可读：返回 empty 由闸门按自身语义降级（认证门 fail-closed，租户门 fail-open），
+            // 不向调用栈抛异常——安全闸门契约要求"不抛异常"。
+            log.error("[ConfigCenter] 安全直读失败 kind={} id={}: {}", kind, id, e.getMessage());
+            return java.util.Optional.empty();
+        }
+    }
+
+    /** 安全直读租户：绕过镜像直查 MySQL。 */
+    @Override
+    public java.util.Optional<Tenant> getTenantDirect(String tenantId) {
+        return readDirect(KIND_TENANT, tenantId, Tenant.class);
+    }
+
+    /** 安全直读应用：绕过镜像直查 MySQL。 */
+    @Override
+    public java.util.Optional<RegisteredApplication> getApplicationDirect(String appId) {
+        return readDirect(KIND_APPLICATION, appId, RegisteredApplication.class);
+    }
+
+    /** 安全直读凭证：绕过镜像直查 MySQL（键为 appId:keyId）。 */
+    @Override
+    public java.util.Optional<ApplicationCredential> getCredentialDirect(String appId, String keyId) {
+        return readDirect(KIND_APPLICATION_CREDENTIAL, appId + ":" + keyId, ApplicationCredential.class);
+    }
+
+    /**
+     * 原子 upsert 单条 payload 到 MySQL，并在同一事务内追加变更信号。
+     *
+     * <p>数据行与变更日志同生共死：任一步失败则整体回滚，
+     * 绝不留下"数据已变、信号永缺"导致其它实例永久陈旧的孤行。</p>
+     */
+    private void upsert(String kind, String id, Object payload) {
+        String json = write(payload);
+        String ts = java.time.Instant.now().toString();
+        writeWithSignal(kind, id, "UPSERT", mapper -> mapper.upsert(table, kind, id, json, ts),
+                "写入 ConfigCenter 失败 kind=" + kind + " id=" + id);
+    }
+
+    /** 按 kind + itemId 删除单条 MySQL 行，并在同一事务内追加变更信号。 */
+    private void delete(String kind, String id) {
+        writeWithSignal(kind, id, "DELETE", mapper -> mapper.delete(table, kind, id),
+                "删除 ConfigCenter 行失败 kind=" + kind + " id=" + id);
+    }
+
+    /** 数据写 + 信号写在同一个显式本地事务；失败 rollback 并 fail-fast。 */
+    private void writeWithSignal(String kind, String id, String op,
+            java.util.function.ToIntFunction<ConfigCenterMapper> dataWrite, String failureMessage) {
+        try (SqlSession session = sqlSessionFactory.openSession(false)) {
+            ConfigCenterMapper mapper = session.getMapper(ConfigCenterMapper.class);
+            dataWrite.applyAsInt(mapper);
+            mapper.appendChange(table, kind, id, op, java.time.Instant.now().toString());
+            session.commit();
+        } catch (RuntimeException e) {
+            throw new IllegalStateException(failureMessage + ": " + e.getMessage(), e);
+        }
+    }
+
+    /** 事件总线非空时发布失效事件（信号不携带数据）；null 时跳过（standalone/测试）。 */
+    private void broadcast(CrossInstanceEventType type) {
+        if (eventBus == null) {
+            return;
+        }
+        eventBus.publish(CrossInstanceEvent.of(type, Map.of(), null));
+    }
+
+    /**
+     * 读入口：Agent 族版本落后时从共享库整体重载 Agent 定义 / 在线定义 / 片段镜像。
+     * 先读到权威版本再重载，且本地版本只推进到该值——重载期间若又被写入，下次读会再次检测到落后。
+     */
+    private void ensureAgentFresh() {
+        String kind = ConfigRevisionGate.GROUP_AGENT;
+        // Redis 可用且版本未落后时走快路径（0 DB RTT）；无 Redis 或版本落后时查真相日志。
+        // DB 日志是真相源：无条件先按节流窗口追平，不受 Redis bump 是否成功影响。
+        catchUpFromLogIfDue();
+        if (revisionGate.isEnabled() && revisionGate.ensureFresh(kind, agentRevision)) {
+            return;
+        }
+        long observed = revisionGate.version(kind);
+        if (observed > agentRevision) {
+            reloadAgentAndFragmentImage();
+            agentRevision = Math.max(agentRevision, observed);
+        }
+    }
+
+    /** 读入口：租户配置族版本落后时整体重载租户 / 应用 / 凭证 / 身份 / 策略 / 分配镜像。 */
+    private void ensureTenantFresh() {
+        String kind = ConfigRevisionGate.GROUP_TENANT;
+        // DB 日志是真相源：无条件先按节流窗口追平，不受 Redis bump 是否成功影响。
+        catchUpFromLogIfDue();
+        if (revisionGate.isEnabled() && revisionGate.ensureFresh(kind, tenantRevision)) {
+            return;
+        }
+        long observed = revisionGate.version(kind);
+        if (observed > tenantRevision) {
+            reloadTenantImage();
+            tenantRevision = Math.max(tenantRevision, observed);
+        }
+    }
+
+    /**
+     * 节流版日志追平：100ms 窗口内最多查一次 DB，单请求多读点共享一次开销。
+     * 窗口基于单调时钟，不受系统时间调整影响。
+     */
+    private void catchUpFromLogIfDue() {
+        long now = System.nanoTime();
+        long last = lastLogCheckNanos.get();
+        if (last != 0L && now - last < LOG_CHECK_INTERVAL_NANOS) {
+            return;
+        }
+        if (lastLogCheckNanos.compareAndSet(last, now)) {
+            catchUpFromLog();
+        }
+    }
+
+    /**
+     * 读路径自证新鲜：从 DB 变更日志追平本实例镜像，不依赖 Redis 版本信号或瞬时广播。
+     *
+     * <p>游标只在重载成功后前移；重载失败保留旧游标，下次读重试（幂等整体重载）。
+     * 一批最多 100 条，覆盖多实例并发写的增量；超过上限时下次读继续追。</p>
+     */
+    private void catchUpFromLog() {
+        java.util.List<java.util.Map<String, Object>> changes;
+        try (SqlSession session = sqlSessionFactory.openSession(true)) {
+            changes = session.getMapper(ConfigCenterMapper.class).readChanges(table, lastSeenSeq, 100);
+        } catch (RuntimeException e) {
+            // DB 不可读：不阻断读路径（安全闸门另有直读兜底）；保留游标，下次重试。
+            log.warn("[ConfigCenter] 变更日志追平失败，保留游标 seq={}: {}", lastSeenSeq, e.getMessage());
+            return;
+        }
+        if (changes.isEmpty()) {
+            return;
+        }
+        boolean tenantChanged = false;
+        boolean agentChanged = false;
+        long maxSeq = lastSeenSeq;
+        for (java.util.Map<String, Object> row : changes) {
+            Object rawKind = row.get("KIND");
+            if (rawKind == null) {
+                rawKind = row.get("kind");
+            }
+            String kind = rawKind == null ? "" : String.valueOf(rawKind);
+            if (isTenantKind(kind)) {
+                tenantChanged = true;
+            } else if (isAgentKind(kind)) {
+                agentChanged = true;
+            }
+            Object seq = row.get("SEQ") != null ? row.get("SEQ") : row.get("seq");
+            if (seq instanceof Number n) {
+                maxSeq = Math.max(maxSeq, n.longValue());
+            }
+        }
+        if (agentChanged) {
+            reloadAgentAndFragmentImage();
+        }
+        if (tenantChanged) {
+            reloadTenantImage();
+        }
+        // 游标只在重载成功后前移。
+        lastSeenSeq = maxSeq;
+    }
+
+    /** 租户族 kind 判定（与 reloadTenantImage 覆盖的 6 类一致）。 */
+    private static boolean isTenantKind(String kind) {
+        return KIND_TENANT.equals(kind) || KIND_APPLICATION.equals(kind)
+                || KIND_APPLICATION_CREDENTIAL.equals(kind) || KIND_IDENTITY_LINK.equals(kind)
+                || KIND_CALLER_POLICY.equals(kind) || KIND_ALLOCATION.equals(kind);
+    }
+
+    /** Agent 族 kind 判定（与 reloadAgentAndFragmentImage 覆盖的 3 类一致）。 */
+    private static boolean isAgentKind(String kind) {
+        return KIND_AGENT_SPEC.equals(kind) || KIND_RUNTIME_AGENT.equals(kind)
+                || KIND_RUNTIME_AGENT_VERSION.equals(kind) || KIND_FRAGMENT.equals(kind);
+    }
+
+    /** 写入口：数据已落库且本实例镜像已更新后，递增对应 kind 的版本号。 */
+    private void bumpRevision(String kind) {
+        revisionGate.bump(kind);
+    }
+
+    /** 序列化载荷为 JSON；失败抛 IllegalStateException。 */
+    private static String write(Object value) {
+        try {
+            return Json.objectMapper().writeValueAsString(value);
+        } catch (Exception e) {
+            throw new IllegalStateException("序列化 ConfigCenter 载荷失败: " + e.getMessage(), e);
+        }
+    }
+
+    /** 反序列化 JSON 为指定类型；失败抛 IllegalStateException。 */
+    private static <T> T parse(String json, Class<T> type) {
+        try {
+            return Json.objectMapper().readValue(json, type);
+        } catch (Exception e) {
+            throw new IllegalStateException("反序列化 ConfigCenter 载荷失败 type=" + type + ": " + e.getMessage(), e);
+        }
+    }
+
+    /** 恒为 true：MySQL 写入跨实例可见，供一致性护栏判定。 */
+    @Override
+    public boolean isSharedAcrossInstances() {
+        return true;
+    }
+
+    /** 注册（覆盖）配置片段：落库 + 更新镜像 + 广播 + 递增 Agent 族版本。 */
+    @Override
+    public void registerFragment(ConfigFragment fragment) {
+        upsert(KIND_FRAGMENT, fragment.id(), fragment);
+        fragments = plus(fragments, fragment.id(), fragment);
+        broadcast(CrossInstanceEventType.AGENT_DEF_CHANGED);
+        bumpRevision(ConfigRevisionGate.GROUP_AGENT);
+    }
+
+    /** 按 ID 读取配置片段；不存在抛 IllegalArgumentException。 */
+    @Override
+    public ConfigFragment getFragment(String id) {
+        ensureAgentFresh();
+        ConfigFragment fragment = fragments.get(id);
+        if (fragment == null) {
+            throw new IllegalArgumentException("unknown fragment: " + id);
+        }
+        return fragment;
+    }
+
+    /** 注册（覆盖）Agent 定义：落库 + 更新镜像 + 广播 + 递增 Agent 族版本。 */
+    @Override
+    public void registerAgentSpec(AgentSpec spec) {
+        String id = spec.identity().agentId();
+        upsert(KIND_AGENT_SPEC, id, spec);
+        agentSpecs = plus(agentSpecs, id, spec);
+        broadcast(CrossInstanceEventType.AGENT_DEF_CHANGED);
+        bumpRevision(ConfigRevisionGate.GROUP_AGENT);
+    }
+
+    /** 读穿透：从内存镜像取 AgentSpec；不存在抛异常（不静默跳过）。 */
+    @Override
+    public AgentSpec getAgentSpec(String agentId) {
+        ensureAgentFresh();
+        AgentSpec spec = agentSpecs.get(agentId);
+        if (spec == null) {
+            throw new IllegalArgumentException("unknown agent spec: " + agentId);
+        }
+        return spec;
+    }
+
+    /** 返回全部 AgentSpec 定义（不可变快照）。 */
+    @Override
+    public Collection<AgentSpec> listAgentSpecs() {
+        ensureAgentFresh();
+        return List.copyOf(agentSpecs.values());
+    }
+
+    /** 移除 Agent 定义：删库 + 更新镜像 + 广播 + 递增 Agent 族版本。 */
+    @Override
+    public void removeAgentSpec(String agentId) {
+        delete(KIND_AGENT_SPEC, agentId);
+        agentSpecs = minus(agentSpecs, agentId);
+        broadcast(CrossInstanceEventType.AGENT_DEF_CHANGED);
+        bumpRevision(ConfigRevisionGate.GROUP_AGENT);
+    }
+
+    /** 判断内存镜像中是否存在指定 agentId 的定义。 */
+    @Override
+    public boolean containsAgentSpec(String agentId) {
+        ensureAgentFresh();
+        return agentSpecs.containsKey(agentId);
+    }
+
+    /** 覆盖全局租户→Agent 分配：落库 + 整体替换快照 + 广播 + 递增租户配置族版本。 */
+    @Override
+    public void registerTenantAllocation(TenantAgentAllocation value) {
+        upsert(KIND_ALLOCATION, ALLOCATION_ID, value);
+        synchronized (tenantImageLock) {
+            TenantImage current = this.tenantImage;
+            this.tenantImage = new TenantImage(current.tenants(), current.applications(), current.credentials(),
+                    current.identityLinks(), current.callerPolicies(), value);
+        }
+        broadcast(CrossInstanceEventType.TENANT_CONFIG_CHANGED);
+        bumpRevision(ConfigRevisionGate.GROUP_TENANT);
+    }
+
+    /** 返回当前全局租户→Agent 分配镜像。 */
+    @Override
+    public TenantAgentAllocation getTenantAllocation() {
+        ensureTenantFresh();
+        return tenantImage.allocation();
+    }
+
+    /** 注册（覆盖）租户：落库 + 整体替换快照 + 广播 + 递增租户配置族版本。 */
+    @Override
+    public void registerTenant(Tenant tenant) {
+        upsert(KIND_TENANT, tenant.tenantId(), tenant);
+        synchronized (tenantImageLock) {
+            TenantImage c = this.tenantImage;
+            this.tenantImage = new TenantImage(plus(c.tenants(), tenant.tenantId(), tenant), c.applications(),
+                    c.credentials(), c.identityLinks(), c.callerPolicies(), c.allocation());
+        }
+        broadcast(CrossInstanceEventType.TENANT_CONFIG_CHANGED);
+        bumpRevision(ConfigRevisionGate.GROUP_TENANT);
+    }
+
+    /** 按 tenantId 从快照取租户；不存在返回 empty。 */
+    @Override
+    public Optional<Tenant> getTenant(String tenantId) {
+        ensureTenantFresh();
+        return Optional.ofNullable(tenantImage.tenants().get(tenantId));
+    }
+
+    /** 返回全部租户（不可变快照）。 */
+    @Override
+    public List<Tenant> listTenants() {
+        ensureTenantFresh();
+        return List.copyOf(tenantImage.tenants().values());
+    }
+
+    /** 注册（覆盖）应用：落库 + 整体替换快照 + 广播 + 递增租户配置族版本。 */
+    @Override
+    public void registerApplication(RegisteredApplication application) {
+        upsert(KIND_APPLICATION, application.appId(), application);
+        synchronized (tenantImageLock) {
+            TenantImage c = this.tenantImage;
+            this.tenantImage = new TenantImage(c.tenants(), plus(c.applications(), application.appId(), application),
+                    c.credentials(), c.identityLinks(), c.callerPolicies(), c.allocation());
+        }
+        broadcast(CrossInstanceEventType.TENANT_CONFIG_CHANGED);
+        bumpRevision(ConfigRevisionGate.GROUP_TENANT);
+    }
+
+    /** 按 appId 从快照取应用；不存在返回 empty。 */
+    @Override
+    public Optional<RegisteredApplication> getApplication(String appId) {
+        ensureTenantFresh();
+        return Optional.ofNullable(tenantImage.applications().get(appId));
+    }
+
+    /** 返回全部已注册应用（不可变快照）。 */
+    @Override
+    public List<RegisteredApplication> listApplications() {
+        ensureTenantFresh();
+        return List.copyOf(tenantImage.applications().values());
+    }
+
+    /** 注册（覆盖）应用凭证：落库 + 整体替换快照 + 广播 + 递增租户配置族版本。 */
+    @Override
+    public void registerCredential(ApplicationCredential credential) {
+        upsert(KIND_APPLICATION_CREDENTIAL, credential.itemId(), credential);
+        addCredentialToSnapshot(credential);
+        broadcast(CrossInstanceEventType.TENANT_CONFIG_CHANGED);
+        bumpRevision(ConfigRevisionGate.GROUP_TENANT);
+    }
+
+    /** 原子条件插入凭证：已存在返回 false 不覆盖（并发 create 的 409 判定依据）。 */
+    @Override
+    public boolean registerCredentialIfAbsent(ApplicationCredential credential) {
+        String json = write(credential);
+        String ts = java.time.Instant.now().toString();
+        try (SqlSession session = sqlSessionFactory.openSession(false)) {
+            ConfigCenterMapper mapper = session.getMapper(ConfigCenterMapper.class);
+            int inserted = mapper.insertIfAbsent(
+                    table, KIND_APPLICATION_CREDENTIAL, credential.itemId(), json, ts);
+            if (inserted > 0) {
+                mapper.appendChange(table, KIND_APPLICATION_CREDENTIAL, credential.itemId(), "UPSERT", ts);
+            }
+            session.commit();
+            if (inserted > 0) {
+                addCredentialToSnapshot(credential);
+                broadcast(CrossInstanceEventType.TENANT_CONFIG_CHANGED);
+                bumpRevision(ConfigRevisionGate.GROUP_TENANT);
+            }
+            return inserted > 0;
+        } catch (RuntimeException e) {
+            throw new IllegalStateException("原子写入凭证失败 id=" + credential.itemId() + ": " + e.getMessage(), e);
+        }
+    }
+
+    /** 把新增凭证合入当前快照并整体替换（单次 volatile 写）。 */
+    private void addCredentialToSnapshot(ApplicationCredential credential) {
+        synchronized (tenantImageLock) {
+            TenantImage c = this.tenantImage;
+            this.tenantImage = new TenantImage(c.tenants(), c.applications(),
+                    plus(c.credentials(), credential.itemId(), credential),
+                    c.identityLinks(), c.callerPolicies(), c.allocation());
+        }
+    }
+
+    /** 按 appId + keyId 从快照取凭证；不存在返回 empty。 */
+    @Override
+    public Optional<ApplicationCredential> getCredential(String appId, String keyId) {
+        ensureTenantFresh();
+        return Optional.ofNullable(tenantImage.credentials().get(appId + ":" + keyId));
+    }
+
+    /** 列出某应用名下全部凭证（前缀匹配 appId:），不含明文。 */
+    @Override
+    public List<ApplicationCredential> listCredentials(String appId) {
+        ensureTenantFresh();
+        String prefix = appId + ":";
+        return tenantImage.credentials().entrySet().stream()
+                .filter(e -> e.getKey().startsWith(prefix))
+                .map(java.util.Map.Entry::getValue)
+                .collect(java.util.stream.Collectors.toUnmodifiableList());
+    }
+
+    /** 移除凭证：删库 + 整体替换快照 + 广播 + 递增租户配置族版本。 */
+    @Override
+    public void removeCredential(String appId, String keyId) {
+        delete(KIND_APPLICATION_CREDENTIAL, appId + ":" + keyId);
+        synchronized (tenantImageLock) {
+            TenantImage c = this.tenantImage;
+            this.tenantImage = new TenantImage(c.tenants(), c.applications(),
+                    minus(c.credentials(), appId + ":" + keyId),
+                    c.identityLinks(), c.callerPolicies(), c.allocation());
+        }
+        broadcast(CrossInstanceEventType.TENANT_CONFIG_CHANGED);
+        bumpRevision(ConfigRevisionGate.GROUP_TENANT);
+    }
+
+    /** 注册（覆盖）渠道身份绑定：落库 + 整体替换快照 + 广播 + 递增租户配置族版本（最新胜出）。 */
+    @Override
+    public void registerIdentityLink(IdentityLink link) {
+        upsert(KIND_IDENTITY_LINK, link.itemId(), link);
+        synchronized (tenantImageLock) {
+            TenantImage c = this.tenantImage;
+            this.tenantImage = new TenantImage(c.tenants(), c.applications(), c.credentials(),
+                    plus(c.identityLinks(), link.itemId(), link), c.callerPolicies(), c.allocation());
+        }
+        broadcast(CrossInstanceEventType.TENANT_CONFIG_CHANGED);
+        bumpRevision(ConfigRevisionGate.GROUP_TENANT);
+    }
+
+    /** 按租户 + 渠道 + 渠道原始用户键读取身份绑定（热路径只读内存快照）。 */
+    @Override
+    public Optional<IdentityLink> getIdentityLink(String tenantId, String channel,
+            String externalUserKey) {
+        ensureTenantFresh();
+        return Optional.ofNullable(tenantImage.identityLinks().get(tenantId + ":" + channel + ":" + externalUserKey));
+    }
+
+    /** 返回全部已注册身份绑定（不可变快照）。 */
+    @Override
+    public List<IdentityLink> listIdentityLinks() {
+        ensureTenantFresh();
+        return List.copyOf(tenantImage.identityLinks().values());
+    }
+
+    /** 按租户 + 渠道 + 渠道原始用户键移除身份绑定：删库 + 整体替换快照 + 广播 + 递增租户配置族版本。 */
+    @Override
+    public void removeIdentityLink(String tenantId, String channel, String externalUserKey) {
+        String itemId = tenantId + ":" + channel + ":" + externalUserKey;
+        delete(KIND_IDENTITY_LINK, itemId);
+        synchronized (tenantImageLock) {
+            TenantImage c = this.tenantImage;
+            this.tenantImage = new TenantImage(c.tenants(), c.applications(), c.credentials(),
+                    minus(c.identityLinks(), itemId), c.callerPolicies(), c.allocation());
+        }
+        broadcast(CrossInstanceEventType.TENANT_CONFIG_CHANGED);
+        bumpRevision(ConfigRevisionGate.GROUP_TENANT);
+    }
+
+    /** 注册（覆盖）调用者策略：落库 + 整体替换快照 + 广播 + 递增租户配置族版本（最新胜出）。 */
+    @Override
+    public void registerCallerPolicy(CallerPolicy policy) {
+        upsert(KIND_CALLER_POLICY, policy.itemId(), policy);
+        synchronized (tenantImageLock) {
+            TenantImage c = this.tenantImage;
+            this.tenantImage = new TenantImage(c.tenants(), c.applications(), c.credentials(), c.identityLinks(),
+                    plus(c.callerPolicies(), policy.itemId(), policy), c.allocation());
+        }
+        broadcast(CrossInstanceEventType.TENANT_CONFIG_CHANGED);
+        bumpRevision(ConfigRevisionGate.GROUP_TENANT);
+    }
+
+    /** 按租户 + 调用者范围读取调用者策略（热路径只读内存快照）；未知返回 empty（无调用者门，透传）。 */
+    @Override
+    public Optional<CallerPolicy> getCallerPolicy(String tenantId, String scope) {
+        ensureTenantFresh();
+        return Optional.ofNullable(tenantImage.callerPolicies().get(tenantId + ":" + scope));
+    }
+
+    /** 返回全部已注册调用者策略（不可变快照）。 */
+    @Override
+    public List<CallerPolicy> listCallerPolicies() {
+        ensureTenantFresh();
+        return List.copyOf(tenantImage.callerPolicies().values());
+    }
+
+    /** 按租户 + 调用者范围移除调用者策略：删库 + 整体替换快照 + 广播 + 递增租户配置族版本。 */
+    @Override
+    public void removeCallerPolicy(String tenantId, String scope) {
+        String itemId = tenantId + ":" + scope;
+        delete(KIND_CALLER_POLICY, itemId);
+        synchronized (tenantImageLock) {
+            TenantImage c = this.tenantImage;
+            this.tenantImage = new TenantImage(c.tenants(), c.applications(), c.credentials(), c.identityLinks(),
+                    minus(c.callerPolicies(), itemId), c.allocation());
+        }
+        broadcast(CrossInstanceEventType.TENANT_CONFIG_CHANGED);
+        bumpRevision(ConfigRevisionGate.GROUP_TENANT);
+    }
+
+    /** 注册（覆盖）在线创建 Agent 定义 head 行：落库 + 更新镜像 + 广播 + 递增 Agent 族版本（最新胜出）。 */
+    @Override
+    public void registerRuntimeAgent(RuntimeAgentDefinition definition) {
+        upsert(KIND_RUNTIME_AGENT, definition.agentId(), definition);
+        runtimeAgents = plus(runtimeAgents, definition.agentId(), definition);
+        broadcast(CrossInstanceEventType.AGENT_DEF_CHANGED);
+        bumpRevision(ConfigRevisionGate.GROUP_AGENT);
+    }
+
+    /** 按在线 agentId 读取定义 head 行（热路径只读内存镜像）；未知返回 empty。 */
+    @Override
+    public Optional<RuntimeAgentDefinition> findRuntimeAgent(String agentId) {
+        ensureAgentFresh();
+        return Optional.ofNullable(runtimeAgents.get(agentId));
+    }
+
+    /** 返回全部在线定义 head 行（不可变快照）。 */
+    @Override
+    public List<RuntimeAgentDefinition> listRuntimeAgents() {
+        ensureAgentFresh();
+        return List.copyOf(runtimeAgents.values());
+    }
+
+    /** 按在线 agentId 移除 head 行与全部版本历史：逐条删库 + 更新镜像 + 广播 + 递增 Agent 族版本。 */
+    @Override
+    public void removeRuntimeAgent(String agentId) {
+        for (RuntimeAgentVersion version : listRuntimeAgentVersions(agentId)) {
+            delete(KIND_RUNTIME_AGENT_VERSION, version.itemId());
+        }
+        delete(KIND_RUNTIME_AGENT, agentId);
+        runtimeAgents = minus(runtimeAgents, agentId);
+        broadcast(CrossInstanceEventType.AGENT_DEF_CHANGED);
+        bumpRevision(ConfigRevisionGate.GROUP_AGENT);
+    }
+
+    /**
+     * 追加在线定义版本历史行（历史只追加，不覆盖）。
+     *
+     * <p>同 itemId 且 spec/operator/status 完全一致时视为重试幂等成功——发布流程分两步写
+     * （版本行 → head），若 head 写入前故障，重试必须能继续而不是被"版本行已存在"永久卡死。
+     * 内容不同则拒绝，防止并发发布互相覆盖历史。</p>
+     */
+    @Override
+    public void registerRuntimeAgentVersion(RuntimeAgentVersion version) {
+        String existing = readOne(KIND_RUNTIME_AGENT_VERSION, version.itemId());
+        if (existing != null) {
+            RuntimeAgentVersion prior = parse(existing, RuntimeAgentVersion.class);
+            if (version.spec().equals(prior.spec())
+                    && java.util.Objects.equals(version.note(), prior.note())
+                    && version.status() == prior.status()) {
+                return; // 幂等重试
+            }
+            throw new IllegalArgumentException("版本历史行已存在且内容不同（只追加，不覆盖）: " + version.itemId());
+        }
+        upsert(KIND_RUNTIME_AGENT_VERSION, version.itemId(), version);
+        bumpRevision(ConfigRevisionGate.GROUP_AGENT);
+    }
+
+    /** 返回指定在线 agentId 的全部版本历史行（按版本号升序）。历史行走库直查（低频管理操作，不进镜像）。 */
+    @Override
+    public List<RuntimeAgentVersion> listRuntimeAgentVersions(String agentId) {
+        ensureAgentFresh();
+        List<RuntimeAgentVersion> versions = new ArrayList<>();
+        try (SqlSession session = sqlSessionFactory.openSession(true)) {
+            for (String json : session.getMapper(ConfigCenterMapper.class)
+                    .loadAll(table, KIND_RUNTIME_AGENT_VERSION)) {
+                RuntimeAgentVersion version = parse(json, RuntimeAgentVersion.class);
+                if (version.agentId().equals(agentId)) {
+                    versions.add(version);
+                }
+            }
+        } catch (RuntimeException e) {
+            throw new IllegalStateException(
+                    "读取在线定义版本历史失败 agentId=" + agentId + ": " + e.getMessage(), e);
+        }
+        versions.sort(java.util.Comparator.comparingInt(RuntimeAgentVersion::version));
+        return List.copyOf(versions);
+    }
+
+    /**
+     * 订阅失效事件：其它实例写入后，本实例从共享库重读对应类别镜像（最终一致）。
+     * 返回订阅句柄供关闭时释放；standalone（eventBus 为 null）返回 no-op。
+     */
+    public AutoCloseable subscribeInvalidation() {
+        if (eventBus == null) {
+            return () -> {};
+        }
+        java.util.List<reactor.core.Disposable> handles = new ArrayList<>();
+        reactor.core.Disposable agentHandle = eventBus.subscribe(CrossInstanceEventType.AGENT_DEF_CHANGED,
+                e -> reloadAgentAndFragmentImage());
+        reactor.core.Disposable tenantHandle = eventBus.subscribe(CrossInstanceEventType.TENANT_CONFIG_CHANGED,
+                e -> reloadTenantImage());
+        if (agentHandle != null) {
+            handles.add(agentHandle);
+        }
+        if (tenantHandle != null) {
+            handles.add(tenantHandle);
+        }
+        this.invalidationHandles = handles;
+        return () -> handles.forEach(reactor.core.Disposable::dispose);
+    }
+
+    /** 失效回调：从 MySQL 重载 Agent 定义、在线定义 head 与配置片段镜像。 */
+    private void reloadAgentAndFragmentImage() {
+        agentSpecs = loadAll(KIND_AGENT_SPEC, AgentSpec.class, s -> s.identity().agentId());
+        runtimeAgents = loadAll(KIND_RUNTIME_AGENT, RuntimeAgentDefinition.class,
+                RuntimeAgentDefinition::agentId);
+        fragments = loadAll(KIND_FRAGMENT, ConfigFragment.class, ConfigFragment::id);
+    }
+
+    /** 失效回调：从 MySQL 重载租户族并整体替换快照（原子可见、与写互斥）。 */
+    private void reloadTenantImage() {
+        TenantImage fresh = loadTenantImage();
+        synchronized (tenantImageLock) {
+            tenantImage = fresh;
+        }
+    }
+
+    /**
+     * 释放失效订阅与连接池。Spring 对 {@code @Bean} 返回对象默认推断 {@code close()} 作为销毁回调，
+     * 本实例持有的 HikariDataSource 由此被关闭，避免应用关闭时连接池线程泄漏。
+     */
+    @Override
+    public void close() {
+        invalidationHandles.forEach(reactor.core.Disposable::dispose);
+        if (dataSource instanceof AutoCloseable closeable) {
+            try {
+                closeable.close();
+            } catch (Exception e) {
+                log.warn("[ConfigCenter] 关闭数据库连接池失败: {}", e.getMessage());
+            }
+        }
+    }
+}

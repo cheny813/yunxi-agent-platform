@@ -1,5 +1,5 @@
 # ============================================================
-# 多租户轴（A-03）配置片段：租户解析 + 租户配额
+# 多租户轴配置片段：租户解析 + 租户配额
 # ============================================================
 # 本片段是 yunxi.tenant.* 单一真相源（根前缀唯一归属本文件）。
 # 说明：以下全部为「可选覆盖」——不写即沿用代码默认值（见
@@ -13,20 +13,38 @@
 yunxi:
   tenant:
     # ---- 多租户轴开关（TenantProperties）----
-    # 是否启用租户键空间隔离：false = 装饰器透传，存量数据零迁移（默认 false）。
+    # 是否启用租户键空间隔离：false = 装饰器透传，存量数据零迁移（默认 false，便于本地测试验证）。
+    # 生产环境必须显式设为 true，否则租户隔离不生效。
     # enabled: false
     # 未解析到租户时的回落租户（默认 "default"）。
     # default-tenant: default
     # 承载租户标识的入站 HTTP 头名（由 HeaderTenantResolver 读取，默认 "X-Tenant-Id"）。
     # header-name: X-Tenant-Id
 
-    # ---- 租户配额（TenantQuotaProperties，3b 实现）----
-    # 全局默认每日请求上限（null = 不限）。所有租户共用，除非被 tenants.<id> 覆盖。
-    # default-daily-request-limit: null
-    # 全局默认并发会话上限（null = 不限）。
-    # default-concurrent-session-limit: null
-    # 每租户覆盖：仅对显式列出的租户生效；未列出的租户回落到上面两个全局默认。
-    # tenants:
-    #   example-tenant:
-    #     daily-request-limit: 1000          # 该租户每日最多 1000 次请求（超额 → HTTP 429）
-    #     concurrent-session-limit: 10        # 该租户最多 10 个并发会话（超额 → HTTP 429）
+    # ---- 租户配额（TenantQuotaProperties，绑定前缀 yunxi.tenant.quota）----
+    # 配额键必须位于 quota: 之下；直接写在 tenant 层级不会被绑定，Spring Boot 静默忽略未知键。
+    # 两项默认均为 null（不限额）；要给所有租户限额，就取消注释并填整数。
+    #
+    # quota:
+    #   # 全局默认每日请求上限：每租户从「首次请求时刻」起 24 小时内的调用次数（滚动窗口，非自然日零点）。
+    #   #   例：10000 = 每个租户 24 小时内最多 10000 次 Agent 调用，第 10001 次返回 HTTP 429。
+    #   #   null（默认）= 不限；该租户若在 tenants 下单独设置，则覆盖此全局值。
+    #   default-daily-request-limit: 10000
+    #   #
+    #   # 全局默认并发会话上限：同一租户同时进行的 Agent 调用数（每次调用开始 +1、结束 -1）。
+    #   #   例：50 = 该租户最多 50 个 Agent 调用同时进行，第 51 个返回 HTTP 429。
+    #   #   Redis 故障时计数不生效（fail-open），不影响业务可用性；键带 1 小时兜底 TTL 防泄漏。
+    #   #   null（默认）= 不限。
+    #   default-concurrent-session-limit: 50
+    #   #
+    #   # 每租户配额覆盖：键是 tenantId（租户标识，取自 X-Tenant-Id 请求头），不是 agentId，也不是要新建的租户。
+    #   #   tenantId 无需预先创建：请求头带上即成为该租户（未注册租户默认 ACTIVE，见 TenantLifecycleService）。
+    #   #   此表只为列出的租户设专属配额；未列出的租户回落到上面两个全局默认。
+    #   #   要管理租户状态（停用/退役），由控制面 TenantLifecycleService 写入 ConfigCenter，
+    #   #   不通过本配置片段创建租户。
+    #   tenants:
+    #     acme-corp:                           # 请求头 X-Tenant-Id: acme-corp 的租户
+    #       daily-request-limit: 1000          # 该租户 24h 内最多 1000 次调用（超额 → HTTP 429）
+    #       concurrent-session-limit: 10       # 该租户最多 10 个并发调用（超额 → HTTP 429）
+    #     startup-team:                        # 另一个租户，只限每日请求，并发数回落到全局默认 50
+    #       daily-request-limit: 200

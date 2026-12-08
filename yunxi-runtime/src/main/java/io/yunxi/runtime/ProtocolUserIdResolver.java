@@ -16,6 +16,7 @@ import org.springframework.security.core.Authentication;
  */
 public class ProtocolUserIdResolver {
 
+    /** Spring Security 匿名用户的主体名，命中时视为「无有效认证主体」而继续降级。 */
     private static final String ANONYMOUS = "anonymousUser";
 
     /**

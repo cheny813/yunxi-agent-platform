@@ -1,0 +1,26 @@
+# ============================================================
+# 调用方身份鉴权配置片段（yunxi.identity.*）
+# ============================================================
+# mode 单点切换身份解析实现，二选一：
+#   - dev ：裸头 X-Tenant-Id / X-Yunxi-User，仅供本地开发；生产勿用。
+#   - jwt ：IdP 签发的 Bearer JWT，框架验公钥（issuer/audience/exp + 签名），生产模式。
+# 切换由 RuntimeConfiguration.tenantIdentityResolver 单点装配，四协议业务代码零感知。
+#
+# 【凭证隔离】JWT 验签公钥从 IdP 的 JWKS URL 加载，不入库、不进源码。
+# ============================================================
+yunxi:
+  identity:
+    # dev | jwt（默认 dev 仅供本地开发；生产/SaaS 必须设 jwt）
+    mode: ${YUNXI_IDENTITY_MODE:dev}
+
+    # jwt 模式（mode=jwt 时必填，缺一 fail-fast）
+    jwt-issuer: ${YUNXI_JWT_ISSUER:}
+    jwt-audience: ${YUNXI_JWT_AUDIENCE:}
+    jwt-jwks-url: ${YUNXI_JWT_JWKS_URL:}
+
+    # 批量导入（默认关：未配置 csv-path 时无任何身份来源，导入端点不可用）
+    # csv-path 配置后经管理端 POST /v1/admin/identity-links/import?source=<source-name> 批量导入绑定；
+    # CSV 列序固定为 tenantId,channel,externalUserKey,canonicalUserId[,status]，UTF-8。
+    # import:
+    #   csv-path: /path/to/identity-links.csv
+    #   source-name: static

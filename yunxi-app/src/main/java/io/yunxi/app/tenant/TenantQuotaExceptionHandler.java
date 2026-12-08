@@ -21,8 +21,10 @@ import java.util.Map;
 @ControllerAdvice
 public class TenantQuotaExceptionHandler {
 
+    /** 配额超限告警日志入口。 */
     private static final Logger log = LoggerFactory.getLogger(TenantQuotaExceptionHandler.class);
 
+    /** 配额超限异常映射为 429，响应体含 error/tenant/type/limit。 */
     @ExceptionHandler(QuotaExceededException.class)
     public ResponseEntity<Map<String, Object>> handle(QuotaExceededException e) {
         log.warn("[TenantQuota] 租户配额超限：tenant={} type={} limit={}", e.getTenantId(), e.getType(), e.getLimit());

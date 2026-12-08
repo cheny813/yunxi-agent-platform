@@ -23,10 +23,12 @@ spring:
       classpath:config/redis.yml,
       classpath:config/cluster.yml,
       classpath:config/agentscope.yml,
+      classpath:config/skills.yml,
       classpath:config/a2a.yml,
       classpath:config/security.yml,
       classpath:config/models.yml,
       classpath:config/mcp.yml,
+      classpath:config/jev.yml,
       classpath:config/intent.yml,
       classpath:config/observability.yml,
       classpath:config/memory.yml,
@@ -34,4 +36,6 @@ spring:
       classpath:config/scheduler.yml,
       classpath:config/resilience.yml,
       classpath:config/tenant.yml,
-      classpath:config/file-storage.yml
+      classpath:config/file-storage.yml,
+      classpath:config/database.yml,
+      classpath:config/identity.yml

@@ -93,7 +93,7 @@ identity:
   name: 校园餐营养助手
   description: 你是一个校园餐营养助手
 mcp:
-  servers: [nutrition-data-mcp]   # 订阅 mcp.yml 中同名 static-server（连接信息在 mcp.yml 声明，不在 AgentSpec 内）
+  servers: [nutrition-data-mcp]   # 订阅 MCP 目录中的命名服务器（连接信息在 Nacos 全量快照中，不在 AgentSpec 内）
 # workspace 工作空间由 AgentScope-Java 框架按约定在 .agentscope/workspace/agents/<agentId>/ 下管理，无需在 AgentSpec 声明
 ```
 
@@ -242,7 +242,7 @@ public class WeatherTools {
 
 `@Tool` 注解的方法会被 `Toolkit.registerTool(Object bean)` 自动扫描注册，无需手动维护注册表。框架自动从方法签名生成 JSON Schema。
 
-MCP 工具注册同样由 AgentScope 框架原生处理：`AgentConfigurer` 经 `McpDirectory` 取得服务规格、`McpClientBuilder`（`mcpDirectory.buildClient(...)`）连接 MCP 服务器，`Toolkit.registration().mcpClient(wrapper).group(name).apply()` 注册工具分组；断线重连由 yunxi 侧 `ReconnectingMcpClientWrapper` 兜底（框架 `McpClientBuilder` 不原生重连）。除静态 YAML 配置外，平台提供运行时动态注册能力：经 Nacos 配置中心（dataId `yunxi.mcp-servers.json`，group `YUNXI_MCP_GROUP`）持久化配置并向集群内其他实例广播变更，新增或下线 MCP 服务无需重启平台。
+MCP 工具注册同样由 AgentScope 框架原生处理：`AgentConfigurer` 经 `McpDirectory` 取得服务规格、`McpClientBuilder`（`mcpDirectory.buildClient(...)`）连接 MCP 服务器，`Toolkit.registration().mcpClient(wrapper).group(name).apply()` 注册工具分组；断线重连由 yunxi 侧 `ReconnectingMcpClientWrapper` 兜底（框架 `McpClientBuilder` 不原生重连）。MCP 目录以 Nacos 全量快照（dataId `yunxi.mcp-servers.json`，group `YUNXI_MCP_GROUP`）为**唯一真相源**，Nacos 不可达即启动失败；`mcp.yml` 的 `static-servers` 仅在快照为空时作首次引导种子。平台另提供运行时动态注册能力：写操作先更新内存目录、再以 CAS 发布完整快照，所有实例经监听实时对齐，新增或下线 MCP 服务无需重启平台。
 
 ### Supervisor 多 Agent 协作模式
 
@@ -578,7 +578,7 @@ identity:
   name: 新业务助手
   description: 你是一个新业务助手
 mcp:
-  servers: [business-mcp]   # 订阅 mcp.yml 中同名 static-server
+  servers: [business-mcp]   # 订阅 MCP 目录中的命名服务器
 ```
 
 ### 4. 单一职责原则 (SRP)

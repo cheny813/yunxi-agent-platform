@@ -18,16 +18,21 @@ import java.util.Map;
  */
 final class TenantAwareBaseStore implements BaseStore {
 
+    /** 被装饰的底层共享存储。 */
     private final BaseStore delegate;
+    /** 租户配置，决定是否启用隔离与默认租户。 */
     private final TenantConfig config;
+    /** 存储计量钩子，可为 null（未接线时跳过计量）。 */
     private final TenantStorageMeter meter;
 
+    /** 基于底层存储、租户配置与计量钩子构造装饰器。 */
     TenantAwareBaseStore(BaseStore delegate, TenantConfig config, TenantStorageMeter meter) {
         this.delegate = delegate;
         this.config = config;
         this.meter = meter;
     }
 
+    /** 在 namespace 列表头部插入租户段；未启用隔离时原样返回。 */
     private List<String> scope(List<String> namespace) {
         String tid = currentTenant();
         if (tid == null) {
@@ -39,6 +44,7 @@ final class TenantAwareBaseStore implements BaseStore {
         return scoped;
     }
 
+    /** 返回当前租户：未启用隔离时返回 null，否则取上下文租户、缺失时回退默认租户。 */
     private String currentTenant() {
         if (!config.enabled()) {
             return null;
@@ -47,6 +53,7 @@ final class TenantAwareBaseStore implements BaseStore {
         return t != null ? t : config.defaultTenant();
     }
 
+    /** 计量一次写操作；meter 未接线或当前租户为空时静默跳过。 */
     private void recordWrite() {
         if (meter != null) {
             String t = currentTenant();
@@ -56,6 +63,7 @@ final class TenantAwareBaseStore implements BaseStore {
         }
     }
 
+    /** 计量一次删操作；meter 未接线或当前租户为空时静默跳过。 */
     private void recordDelete() {
         if (meter != null) {
             String t = currentTenant();
@@ -65,17 +73,20 @@ final class TenantAwareBaseStore implements BaseStore {
         }
     }
 
+    /** 读取命名空间下的单条记录：命名空间先加租户前缀，不产生计量。 */
     @Override
     public StoreItem get(List<String> namespace, String key) {
         return delegate.get(scope(namespace), key);
     }
 
+    /** 写入单条记录：命名空间加租户前缀，成功后按当前租户记一次存储计量。 */
     @Override
     public void put(List<String> namespace, String key, Map<String, Object> value) {
         delegate.put(scope(namespace), key, value);
         recordWrite();
     }
 
+    /** 按期望版本条件写入：仅实际写入成功时才计量。 */
     @Override
     public boolean putIfVersion(List<String> namespace, String key, Map<String, Object> value, long expectedVersion) {
         boolean written = delegate.putIfVersion(scope(namespace), key, value, expectedVersion);
@@ -85,11 +96,13 @@ final class TenantAwareBaseStore implements BaseStore {
         return written;
     }
 
+    /** 分页搜索：命名空间加租户前缀后委托底层，limit 为条数上限、offset 为起始偏移。 */
     @Override
     public List<StoreItem> search(List<String> namespace, int limit, int offset) {
         return delegate.search(scope(namespace), limit, offset);
     }
 
+    /** 删除单条记录：命名空间加租户前缀，成功后记一次删除计量。 */
     @Override
     public void delete(List<String> namespace, String key) {
         delegate.delete(scope(namespace), key);

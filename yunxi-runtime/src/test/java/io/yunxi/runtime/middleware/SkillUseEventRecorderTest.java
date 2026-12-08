@@ -62,7 +62,7 @@ class SkillUseEventRecorderTest {
 
     @Test
     void viewToolRecordsViewEventWithAttribution() {
-        TenantContext.set("tenant-a");
+        TenantContext.set("tenant-a", io.yunxi.definition.TenantStatus.ACTIVE);
         run(new ToolUseBlock("id1", "load_skill_through_path", Map.of("skillId", "weather")));
 
         assertEquals(1, store.events.size());

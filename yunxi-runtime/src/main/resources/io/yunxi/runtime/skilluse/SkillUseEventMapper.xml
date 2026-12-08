@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="io.yunxi.runtime.skilluse.SkillUseEventMapper">
+
+    <insert id="insert">
+        INSERT INTO skill_usage_event (skill_name, tenant_id, user_id, event_type, occurred_at)
+        VALUES (#{skill}, #{tenantId}, #{userId}, #{eventType}, #{occurredAt})
+    </insert>
+
+    <!-- 映射到 record handler：MyBatis 的 mapUnderscoreToCamelCase 对 POJO 生效，避开 map 键大小写差异。 -->
+    <select id="statsFor" resultType="io.yunxi.runtime.skilluse.SkillUsageRow">
+        SELECT skill_name        AS skill,
+               COUNT(*)          AS use_count,
+               COUNT(DISTINCT user_id) AS distinct_users,
+               MAX(occurred_at)  AS last_used_at
+        FROM skill_usage_event
+        WHERE skill_name IN
+        <foreach collection="skills" item="s" open="(" separator="," close=")">
+            #{s}
+        </foreach>
+        GROUP BY skill_name
+    </select>
+
+</mapper>

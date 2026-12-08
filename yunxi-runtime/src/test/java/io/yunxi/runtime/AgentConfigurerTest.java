@@ -666,6 +666,69 @@ class AgentConfigurerTest {
                 "全局开时即使 per-Agent 显式 false，OR 语义仍须注册 todo_write");
     }
 
+    // ---- 技能动态加载冻结开关（yunxi.skill.dynamic.enabled=false → builder.disableDynamicSkills()） ----
+
+    private static void setDynamicSkillsEnabled(AgentConfigurer configurer, Boolean value) throws Exception {
+        Field f = AgentConfigurer.class.getDeclaredField("dynamicSkillsEnabled");
+        f.setAccessible(true);
+        f.set(configurer, value);
+    }
+
+    /** 注入一个返回 mock 技能仓库的 Git 仓库 provider，保证构建期技能仓库非空（HarnessSkillMiddleware 必注册）。 */
+    private AgentConfigurer configurerWithSkillRepository() {
+        AgentConfigurer configurer = newConfigurer();
+        try {
+            Field f = AgentConfigurer.class.getDeclaredField("gitSkillRepositoryProvider");
+            f.setAccessible(true);
+            @SuppressWarnings("unchecked")
+            org.springframework.beans.factory.ObjectProvider<io.agentscope.core.skill.repository.GitSkillRepository> provider =
+                    mock(org.springframework.beans.factory.ObjectProvider.class);
+            when(provider.getIfAvailable())
+                    .thenReturn(mock(io.agentscope.core.skill.repository.GitSkillRepository.class));
+            f.set(configurer, provider);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("注入 gitSkillRepositoryProvider 失败", e);
+        }
+        return configurer;
+    }
+
+    private static io.agentscope.harness.agent.middleware.HarnessSkillMiddleware skillMiddlewareOf(
+            HarnessAgent agent) {
+        return agent.getDelegate().getMiddlewares().stream()
+                .filter(io.agentscope.harness.agent.middleware.HarnessSkillMiddleware.class::isInstance)
+                .map(io.agentscope.harness.agent.middleware.HarnessSkillMiddleware.class::cast)
+                .findFirst()
+                .orElseThrow(() -> new AssertionError(
+                        "技能仓库存在时构建产物必须注册 HarnessSkillMiddleware"));
+    }
+
+    @Test
+    void configure_dynamicSkillsDefault_keepsDynamicLoading() {
+        // 开关默认开（不调 disableDynamicSkills）：技能中间件保持动态加载语义，行为零回归。
+        AgentSpec spec = sampleSpec();
+        stubCollaborators(spec, configCenter, routingPolicy, modelFactory,
+                distributedRuntimeConfig, specValidator, buildStore());
+
+        HarnessAgent agent = configurerWithSkillRepository().configure(spec);
+        assertFalse(skillMiddlewareOf(agent).isFrozen(),
+                "默认配置下技能中间件不得冻结（动态加载语义不变）");
+    }
+
+    @Test
+    void configure_dynamicSkillsDisabled_freezesSkillLoading() throws Exception {
+        // 开关关闭：经框架原生 builder.disableDynamicSkills() 冻结技能装载（构建期快照，
+        // 禁用 per-call 动态加载与失效轮询），不自造平台侧缓存。
+        AgentSpec spec = sampleSpec();
+        stubCollaborators(spec, configCenter, routingPolicy, modelFactory,
+                distributedRuntimeConfig, specValidator, buildStore());
+
+        AgentConfigurer configurer = configurerWithSkillRepository();
+        setDynamicSkillsEnabled(configurer, false);
+        HarnessAgent agent = configurer.configure(spec);
+        assertTrue(skillMiddlewareOf(agent).isFrozen(),
+                "yunxi.skill.dynamic.enabled=false 时技能中间件必须冻结");
+    }
+
     // ---- 权限清单死名审计（装配期终态比对 → [权限审计] WARN） ----
     //
     // 端到端验证走真实 configure() 链路：死名触发 WARN 且实名零误报。终态名单里的"实名"

@@ -29,12 +29,17 @@ import org.slf4j.LoggerFactory;
  */
 public class YunxiHarnessAgentScheduler implements YunxiAgentScheduler {
 
+    /** 调度操作日志入口。 */
     private static final Logger log = LoggerFactory.getLogger(YunxiHarnessAgentScheduler.class);
 
+    /** Quartz 调度器：持有 JobStore 并驱动触发。 */
     private final org.quartz.Scheduler quartz;
+    /** 平台统一执行体：Job 触发后回读最新定义执行。 */
     private final ScheduledJobExecutor executor;
+    /** 调度器诊断 ID（仅作 JobDataMap 标量，非 Quartz instanceName）。 */
     private final String schedulerId;
 
+    /** 注入 Quartz 调度器、执行体与诊断 ID 构造后端。 */
     public YunxiHarnessAgentScheduler(
             org.quartz.Scheduler quartz, ScheduledJobExecutor executor, String schedulerId) {
         this.quartz = quartz;
@@ -85,6 +90,7 @@ public class YunxiHarnessAgentScheduler implements YunxiAgentScheduler {
         return new ScheduledTaskView(agentId, request, executor, this::cancel);
     }
 
+    /** 框架入口：从 AgentConfig 取名称构造最小请求后转发给平台注册入口。 */
     @Override
     public ScheduleAgentTask schedule(AgentConfig agentConfig, ScheduleConfig scheduleConfig) {
         return schedule(
@@ -92,6 +98,7 @@ public class YunxiHarnessAgentScheduler implements YunxiAgentScheduler {
                 scheduleConfig);
     }
 
+    /** 按任务名删除 Quartz Job；失败记 ERROR 并返回 false。 */
     @Override
     public boolean cancel(String name) {
         try {
@@ -102,6 +109,7 @@ public class YunxiHarnessAgentScheduler implements YunxiAgentScheduler {
         }
     }
 
+    /** 按任务名读取 JobDetail 并构造任务视图；不存在返回 null。 */
     @Override
     public ScheduleAgentTask getScheduledAgent(String name) {
         try {
@@ -112,6 +120,7 @@ public class YunxiHarnessAgentScheduler implements YunxiAgentScheduler {
         }
     }
 
+    /** 遍历平台 Job 组下的全部 JobKey 构造任务视图列表。 */
     @Override
     public List<ScheduleAgentTask> getAllScheduleAgentTasks() {
         try {
@@ -130,6 +139,7 @@ public class YunxiHarnessAgentScheduler implements YunxiAgentScheduler {
         }
     }
 
+    /** 关闭 Quartz 调度器；失败记 ERROR 日志。 */
     @Override
     public void shutdown() {
         try {
@@ -139,11 +149,13 @@ public class YunxiHarnessAgentScheduler implements YunxiAgentScheduler {
         }
     }
 
+    /** 返回调度后端标识（yunxi-harness-quartz）。 */
     @Override
     public String getSchedulerType() {
         return "yunxi-harness-quartz";
     }
 
+    /** 删除本次新建失败的孤儿 Job；清理失败仅记 WARN。 */
     private void rollback(JobKey jobKey) {
         try {
             quartz.deleteJob(jobKey);
@@ -152,6 +164,7 @@ public class YunxiHarnessAgentScheduler implements YunxiAgentScheduler {
         }
     }
 
+    /** 从 JobDataMap 回读请求并构造任务视图（取消回调指向本调度器）。 */
     private ScheduledTaskView viewOf(String name, JobDetail detail) {
         return new ScheduledTaskView(
                 name, ScheduledJobRequest.from(detail.getJobDataMap()), executor, this::cancel);
@@ -168,6 +181,7 @@ public class YunxiHarnessAgentScheduler implements YunxiAgentScheduler {
                 String.valueOf(config.getZoneId()));
     }
 
+    /** 按调度模式构造 Quartz Trigger：CRON/FIXED_RATE/FIXED_DELAY；NONE 返回 null。 */
     private static Trigger buildTrigger(String name, ScheduleConfig config) {
         long initialDelay = config.getInitialDelay() == null ? 0L : config.getInitialDelay();
         TriggerBuilder<Trigger> builder = TriggerBuilder.newTrigger()

@@ -79,6 +79,7 @@ public class TenantQuotaMiddleware implements MiddlewareBase {
     /** 平台全局 Redis 模板的延迟提供者：缺失时 fail-open。 */
     private final ObjectProvider<StringRedisTemplate> redisProvider;
 
+    /** 注入配额配置与 Redis 提供者构造中间件。 */
     public TenantQuotaMiddleware(TenantQuotaProperties properties,
             ObjectProvider<StringRedisTemplate> redisProvider) {
         this.properties = properties;

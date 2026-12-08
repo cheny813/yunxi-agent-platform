@@ -14,13 +14,15 @@ import org.springframework.context.annotation.Configuration;
  *
  * <p>开启前提：MUSE 数据面数据源（skillStoreDataSource，由 yunxi.skill.jdbc.enabled 提供）。
  * 显式开启而数据面未启用时启动 fail-fast——遥测开启却无共享存储等于静默丢失统计数据，宁可拒启。
- * 关闭态不注册任何 bean，行为与旧版完全一致（零回归）。
+ * 关闭态不注册任何 bean。</p>
  */
 @Configuration
 public class SkillUsageEventConfiguration {
 
+    /** 遥测启用开关属性名，直接复用 {@link MuseUsageEnabledCondition} 的定义。 */
     public static final String ENABLED_PROPERTY = MuseUsageEnabledCondition.USAGE_PROPERTY;
 
+    /** 注册 JDBC 技能使用事件存储；数据源缺失时启动 fail-fast。 */
     @Bean
     @Conditional(MuseUsageEnabledCondition.class)
     public JdbcSkillUseEventStore skillUseEventStore(
@@ -33,6 +35,7 @@ public class SkillUsageEventConfiguration {
         return new JdbcSkillUseEventStore(ds);
     }
 
+    /** 注册技能使用事件记录器中间件，委托给 JDBC 存储落地事件。 */
     @Bean
     @Conditional(MuseUsageEnabledCondition.class)
     public SkillUseEventRecorder skillUseEventRecorder(JdbcSkillUseEventStore skillUseEventStore) {

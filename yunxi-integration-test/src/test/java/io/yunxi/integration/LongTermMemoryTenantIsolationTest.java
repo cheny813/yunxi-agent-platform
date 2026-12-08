@@ -81,7 +81,7 @@ class LongTermMemoryTenantIsolationTest {
     @Test
     @DisplayName("跨租户长期记忆隔离：租户 A 写入后租户 B 不可读、不可搜、CAS 不可覆盖，键物理携带租户段")
     void crossTenantMemoryInvisible() {
-        TenantContext.set("tenant-a");
+        TenantContext.set("tenant-a", io.yunxi.definition.TenantStatus.ACTIVE);
         tenantStore.baseStore().put(MEMORY_NAMESPACE, MEMORY_KEY, Map.of("content", "tenant-a-memory"));
 
         StoreItem own = tenantStore.baseStore().get(MEMORY_NAMESPACE, MEMORY_KEY);
@@ -89,7 +89,7 @@ class LongTermMemoryTenantIsolationTest {
         assertEquals("tenant-a-memory", own.value().get("content"));
 
         // 租户 B 视角：读不到、搜不到
-        TenantContext.set("tenant-b");
+        TenantContext.set("tenant-b", io.yunxi.definition.TenantStatus.ACTIVE);
         assertNull(tenantStore.baseStore().get(MEMORY_NAMESPACE, MEMORY_KEY),
                 "tenant B must not read tenant A's memory");
         assertTrue(tenantStore.baseStore().search(MEMORY_NAMESPACE, 10, 0).isEmpty(),
@@ -116,15 +116,15 @@ class LongTermMemoryTenantIsolationTest {
     @Test
     @DisplayName("租户 B 写入后，租户 A 的既有键未被污染，双方各自读写自己的记忆")
     void tenantsWriteIndependentNamespaces() {
-        TenantContext.set("tenant-a");
+        TenantContext.set("tenant-a", io.yunxi.definition.TenantStatus.ACTIVE);
         tenantStore.baseStore().put(MEMORY_NAMESPACE, MEMORY_KEY, Map.of("content", "from-a"));
-        TenantContext.set("tenant-b");
+        TenantContext.set("tenant-b", io.yunxi.definition.TenantStatus.ACTIVE);
         tenantStore.baseStore().put(MEMORY_NAMESPACE, MEMORY_KEY, Map.of("content", "from-b"));
 
-        TenantContext.set("tenant-a");
+        TenantContext.set("tenant-a", io.yunxi.definition.TenantStatus.ACTIVE);
         assertEquals("from-a", tenantStore.baseStore().get(MEMORY_NAMESPACE, MEMORY_KEY).value().get("content"),
                 "tenant A's memory must not be polluted by tenant B's write");
-        TenantContext.set("tenant-b");
+        TenantContext.set("tenant-b", io.yunxi.definition.TenantStatus.ACTIVE);
         assertEquals("from-b", tenantStore.baseStore().get(MEMORY_NAMESPACE, MEMORY_KEY).value().get("content"),
                 "tenant B's memory must not be polluted by tenant A's write");
     }

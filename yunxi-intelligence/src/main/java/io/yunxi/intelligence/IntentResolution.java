@@ -21,8 +21,15 @@ public record IntentResolution(
         String rewrittenQuery,
         Source source) {
 
-    /** 结果来源枚举。 */
-    public enum Source { LLM, KEYWORD, FALLBACK }
+    /** 结果来源枚举：LLM（模型判定）/ KEYWORD（规则命中）/ FALLBACK（默认兜底）。 */
+    public enum Source {
+        /** 模型判定。 */
+        LLM,
+        /** 关键词规则命中。 */
+        KEYWORD,
+        /** 默认兜底。 */
+        FALLBACK
+    }
 
     /** 无匹配时的占位标签。 */
     public static final String UNKNOWN_LABEL = "unknown";
@@ -30,6 +37,7 @@ public record IntentResolution(
     /** 模型输出「无合适候选」时的占位 agentId。 */
     public static final String UNKNOWN_AGENT_ID = "unknown";
 
+    /** 紧凑构造：实体为 null 时归一化为不可变空 Map，并在构造期快照为不可变 Map。 */
     public IntentResolution {
         entities = entities == null ? Map.of() : Map.copyOf(entities);
     }
@@ -42,10 +50,5 @@ public record IntentResolution(
     /** 是否携带可路由的目标 Agent。 */
     public boolean hasTarget() {
         return targetAgentId != null && !targetAgentId.isBlank();
-    }
-
-    /** 投影为轻量 {@link Intent}，供执行链路消费。 */
-    public Intent asIntent() {
-        return new Intent(label, confidence, targetAgentId);
     }
 }

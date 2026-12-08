@@ -18,15 +18,13 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
 /**
- * RAG 文档分块存储：后端迁移到框架共享存储抽象 {@link BaseStore}（与长期记忆 MEMORY.md 同源）。
+ * RAG 文档分块存储：后端基于框架共享存储抽象 {@link BaseStore}（与长期记忆 MEMORY.md 同源）。
  *
- * <p>本实现以 {@code BaseStore} 为唯一后端（替代早期借用长期记忆存储承载分块的做法）；长期记忆下沉框架后，
- * 分布式部署走框架 Redis 实现，单机走内存实现，
+ * <p>本实现以 {@code BaseStore} 为唯一后端，分布式部署走框架 Redis 实现，单机走内存实现，
  * 共用同一存储抽象，不引入第二份分块存储真相源。</p>
  *
  * <p><strong>多租户物理隔离</strong>：namespace = {@code ["yunxi-rag", tenant, collection]}，tenant 纳入存储层级，
  * 检索只扫本租户 namespace——不做"混存 + 内存按 tenant 字段过滤"（那会留下越权面）。
- * 按用户裁决不迁移旧数据：旧 key（平铺 namespace）不再可见。
  *
  * <p>检索为轻量「关键词命中率 × 时间衰减」融合打分。</p>
  */
@@ -36,15 +34,20 @@ import org.springframework.stereotype.Component;
 @ConditionalOnMissingBean(DocumentChunkStore.class)
 public class SharedStoreBackedDocumentChunkStore implements DocumentChunkStore {
 
+    /** 分词正则：匹配字母数字下划线与中文汉字。 */
     private static final Pattern TOKEN = Pattern.compile("[\\w\\u4e00-\\u9fff]+");
+    /** 时间衰减半衰期（小时）：24 小时前的相关性权重减半。 */
     private static final double HALF_LIFE_HOURS = 24.0;
 
+    /** 框架共享存储，分块的唯一后端真相源。 */
     private final BaseStore store;
 
+    /** 基于框架共享存储构造分块仓库。 */
     public SharedStoreBackedDocumentChunkStore(BaseStore store) {
         this.store = store;
     }
 
+    /** 保存分块到租户隔离 namespace（key 为分块 id，value 为分块元数据）。 */
     @Override
     public void save(DocumentChunk chunk) {
         Map<String, Object> value = new java.util.HashMap<>();
@@ -58,6 +61,7 @@ public class SharedStoreBackedDocumentChunkStore implements DocumentChunkStore {
         store.put(namespace(chunk.tenant(), chunk.collection()), chunk.id(), value);
     }
 
+    /** 按分块 id 删除：扫全部分块 namespace 找到后从 value 读 tenant/collection 精确删除。 */
     @Override
     public void delete(String chunkId) {
         // 按前缀扫全部分块 namespace（管理操作，非租户数据检索），从 value 读 tenant/collection 精确删除。
@@ -71,6 +75,7 @@ public class SharedStoreBackedDocumentChunkStore implements DocumentChunkStore {
         }
     }
 
+    /** 枚举指定租户下的全部分块（物理隔离：只扫本租户 namespace）。 */
     @Override
     public List<DocumentChunk> findAll(String tenant) {
         List<DocumentChunk> result = new ArrayList<>();
@@ -89,10 +94,12 @@ public class SharedStoreBackedDocumentChunkStore implements DocumentChunkStore {
         return List.of("yunxi-rag", safeTenant(tenant), collection);
     }
 
+    /** 把 null/空白租户归一为 "default"（单实例/单租户回落）。 */
     private static String safeTenant(String tenant) {
         return tenant == null || tenant.isBlank() ? "default" : tenant;
     }
 
+    /** 检索感知召回：按集合与用户过滤后做「关键词命中率 × 时间衰减」打分，取前 topK。 */
     @Override
     public List<DocumentChunk> findRelevant(String tenant, String collection, String userId, String query, int topK) {
         List<DocumentChunk> candidates = findAll(tenant).stream()
@@ -117,6 +124,7 @@ public class SharedStoreBackedDocumentChunkStore implements DocumentChunkStore {
         return result;
     }
 
+    /** 相关性打分：query 为空时纯时间衰减；否则按查询词命中率 × 时间衰减。 */
     private double relevance(DocumentChunk chunk, Set<String> queryTokens) {
         if (queryTokens.isEmpty()) {
             return timeDecay(chunk.createdAt());
@@ -135,11 +143,13 @@ public class SharedStoreBackedDocumentChunkStore implements DocumentChunkStore {
         return precision * timeDecay(chunk.createdAt());
     }
 
+    /** 时间衰减：以 HALF_LIFE_HOURS 为半衰期的指数衰减，越旧权重越低。 */
     private double timeDecay(Instant createdAt) {
         double ageHours = Duration.between(createdAt, Instant.now()).toHours();
         return Math.pow(0.5, ageHours / HALF_LIFE_HOURS);
     }
 
+    /** 按 TOKEN 正则分词并小写归一，返回词集合；空白文本返回空集合。 */
     private static Set<String> tokenize(String text) {
         Set<String> tokens = new HashSet<>();
         if (text == null || text.isBlank()) {
@@ -152,6 +162,7 @@ public class SharedStoreBackedDocumentChunkStore implements DocumentChunkStore {
         return tokens;
     }
 
+    /** 把 StoreItem 的 value Map 还原为 DocumentChunk（embedding 为 null，向量另存）。 */
     private static DocumentChunk toChunk(StoreItem item) {
         Map<String, Object> v = item.value();
         return new DocumentChunk(
@@ -166,10 +177,14 @@ public class SharedStoreBackedDocumentChunkStore implements DocumentChunkStore {
                 ((Number) v.get("ttlDays")).intValue());
     }
 
+    /** 打分中间结果：分块及其相关性得分。 */
     private static final class Scored {
+        /** 被打分的分块。 */
         final DocumentChunk chunk;
+        /** 该分块的相关性得分。 */
         final double score;
 
+        /** 基于分块与得分构造打分结果。 */
         Scored(DocumentChunk chunk, double score) {
             this.chunk = chunk;
             this.score = score;

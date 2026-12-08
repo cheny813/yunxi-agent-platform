@@ -1,12 +1,15 @@
 package io.yunxi.app;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.yunxi.config.InMemoryConfigCenter;
 import io.yunxi.definition.AgentSpec;
+import io.yunxi.definition.Tenant;
+import io.yunxi.definition.TenantStatus;
 import io.yunxi.runtime.AgentCommand;
 import io.yunxi.runtime.tenant.TenantContext;
 import org.junit.jupiter.api.AfterEach;
@@ -42,6 +45,9 @@ class YunxiScheduledJobTest {
         assertEquals("scheduled:agent-1", command.sessionId());
         assertEquals("scheduled", command.intent());
         assertEquals("daily", command.messages().get(0).getTextContent());
+        assertNotNull(command.invocation(), "调度身份须随命令下沉内核");
+        assertTrue(command.invocation().traceId().startsWith("scheduled:agent-1:"),
+                "调度 traceId 须可关联到 Agent 与执行轮次");
     }
 
     @Test
@@ -53,6 +59,19 @@ class YunxiScheduledJobTest {
 
         assertEquals("t1", facade.tenants.get(0), "订阅线程须看到最新定义中的租户");
         assertNull(TenantContext.current(), "收尾须清除 ThreadLocal");
+    }
+
+    @Test
+    void suspendedTenantRejectionStillClearsThreadLocal() {
+        InMemoryConfigCenter center = centerWith(SchedulerTestSupport.cron("0 0 8 * * ?"));
+        center.registerTenant(Tenant.active("t1", "tenant-suspended").withStatus(TenantStatus.SUSPENDED));
+        SchedulerTestSupport.StubExecutionFacade facade = new SchedulerTestSupport.StubExecutionFacade();
+
+        assertThrows(RuntimeException.class, () -> SchedulerTestSupport.executor(center, facade)
+                .run(STALE_SNAPSHOT));
+        assertNull(TenantContext.current(),
+                "准入拒绝路径也须清理 admit 写入的 ThreadLocal，防止线程池复用串租户");
+        assertTrue(facade.commands.isEmpty(), "被拒租户不得触达执行门面");
     }
 
     @Test
@@ -97,7 +116,7 @@ class YunxiScheduledJobTest {
         center.registerAgentSpec(SchedulerTestSupport.spec("agent-1",
                 new AgentSpec.ScheduleConfig(
                         "CRON", "0 0 9 * * ?", null, null, null, "UTC",
-                        "new-prompt", "new-user", "t2")));
+                        "new-prompt", "new-user", "t2", null)));
         executor.run(STALE_SNAPSHOT);
 
         assertEquals(2, facade.commands.size());

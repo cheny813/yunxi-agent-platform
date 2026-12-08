@@ -23,8 +23,11 @@ import reactor.core.publisher.Flux;
  */
 public class ChatCompletionsEventMapper {
 
+    /** 本次请求 ID：写入每个输出 chunk 的 id 字段。 */
     private final String requestId;
+    /** 目标模型标识：写入每个输出 chunk 的 model 字段。 */
     private final String model;
+    /** 框架响应构建器：终态消息转 ChatMessage 以提取 toolCalls。 */
     private final ChatCompletionsResponseBuilder responseBuilder;
 
     /** 构造映射器：绑定本次请求 id、目标模型标识与框架响应构建器。 */

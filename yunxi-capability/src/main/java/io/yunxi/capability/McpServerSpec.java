@@ -7,6 +7,15 @@ import java.util.Map;
  * 能力平面。单个 MCP 服务器的声明式描述。这是产品平面中 MCP 服务器唯一允许的形态；{@link McpDirectory} 是唯一通过
  * AgentScope-Java 的 {@code McpClientBuilder} 把定义变成存活的 {@code McpClientWrapper} 的组件。
  */
+/**
+ * @param name      服务器唯一名称（注册与查找键）
+ * @param transport 传输方式：STDIO（本地子进程）或 SSE（远程 HTTP）
+ * @param command   STDIO 模式的可执行文件路径；SSE 模式为 null
+ * @param args      STDIO 模式传给 command 的参数列表；SSE 模式为空列表
+ * @param url       SSE 模式的服务器 URL；STDIO 模式为 null
+ * @param env       STDIO 模式注入子进程的环境变量；SSE 模式为空 Map
+ * @param enabled   是否启用：true 启用该服务器定义，false 禁用
+ */
 public record McpServerSpec(
         String name,
         Transport transport,
@@ -16,6 +25,7 @@ public record McpServerSpec(
         Map<String, String> env,
         boolean enabled) {
 
+    /** MCP 传输方式：STDIO=本地子进程 stdin/stdout；SSE=远程 Server-Sent Events。 */
     public enum Transport { STDIO, SSE }
 
     /** 便捷工厂：构建 STDIO 传输的服务器定义（默认启用）。 */

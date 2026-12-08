@@ -173,6 +173,7 @@ public class DefaultAgentSpecValidator implements AgentSpecValidator {
         }
     }
 
+    /** 空值归一：null 列表转为空列表，避免下游 NPE。 */
     private static List<String> nullToEmpty(List<String> list) {
         return list == null ? List.of() : list;
     }

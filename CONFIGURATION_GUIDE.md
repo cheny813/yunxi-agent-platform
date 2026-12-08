@@ -13,7 +13,7 @@
 | `server.yml` | 端口与基础 Web 服务 |
 | `redis.yml` | Redis 连接（`spring.data.redis.*`） |
 | `models.yml` | 模型目录与路由（`yunxi.models`） |
-| `mcp.yml` | MCP 服务注册 |
+| `mcp.yml` | MCP 首次引导种子（Nacos 全量快照为唯一真相源） |
 | `security.yml` | 访问认证 |
 | `a2a.yml` | A2A 协议暴露 |
 | `agentscope.yml` | 框架参数 |
@@ -56,15 +56,24 @@ $env:OPENAI_API_KEY = $env:DASHSCOPE_API_KEY
 原生 DashScope 端点的模型（如 `qwen-max`、`qwen-plus`）无需此变量，继续走
 `DASHSCOPE_API_KEY`。两种 provider 按模型条目各自声明，互不影响。
 
-### Redis（会话状态 / 轨迹 / 跨实例锁，必需）
+### Redis（会话状态 / 轨迹 / 跨实例锁 / 凭证版本栅栏，必需）
 
-Docker 部署默认密码 `redispass`；非 Docker 用环境变量覆盖：
+Redis 是**所有部署形态的必备快路径**：配置版本栅栏（`ConfigRevisionGate`）注入 `StringRedisTemplate` 作为读新鲜度的快路径，不可达时配置读取降级到 DB 变更日志追平（不阻断启动、不阻断读），standalone 与 cluster 同一条路径。Docker 部署默认密码 `redispass`；非 Docker 用环境变量覆盖：
 
 ```powershell
 $env:REDIS_HOST = "127.0.0.1"
 $env:REDIS_PORT = "6379"
 $env:REDIS_PASSWORD = "redispass"
 $env:REDIS_DATABASE = "0"
+```
+
+### Nacos（MCP 目录 + 服务发现，必需）
+
+Nacos 是**所有部署形态的硬依赖**：MCP 目录以 Nacos 全量快照为唯一真相源（`NacosMcpRegistrationSource`），不可达 / 读写失败即启动失败；cluster 形态另由 Nacos 承载服务发现（分片环与健康 / 权重过滤）。`static-servers` 仅在快照为空时作首次引导种子，之后再改它不生效。
+
+```powershell
+$env:YUNXI_NACOS_SERVER_ADDR = "127.0.0.1:8848"        # 分片服务发现
+$env:YUNXI_MCP_NACOS_SERVER_ADDR = "127.0.0.1:8848"    # MCP 目录快照
 ```
 
 ### Milvus（可选，仅 mcp-milvus 向量检索类工具需要）
@@ -87,63 +96,31 @@ $env:YUNXI_AISTIO_INTERNAL_TOKEN = "compose-local-internal-token-at-least-32char
 
 ## 关于 MySQL
 
-平台应用本身**不连接 MySQL**——会话状态走 Redis，轨迹走 `TraceStore`（Redis 实现）。
+**平台应用以 MySQL 为唯一配置真相源**：ConfigCenter 的生产装配无条件走 MySQL（`MYSQL_JDBC_URL`），`yunxi_config` 单表承载 AgentSpec、租户、租户 → Agent 分配、应用凭证、身份绑定、调用者策略等全部运行期状态；数据库不可达或表缺失即 fail-fast，不存在 Nacos 后端或内存降级路径。
 
-`deploy/infra` 中的 MySQL 容器仅服务于独立的 `mcp-nutrition` MCP 服务（库 `yunxi_nutrition`，由 `deploy/infra/init/nutrition-schema.sql` 初始化表结构）。不运行 mcp-nutrition 时无需 MySQL。
+`deploy/infra` 中的 MySQL 容器同时服务于 `mcp-nutrition` MCP 服务（库 `yunxi_nutrition`，由 `deploy/infra/init/nutrition-schema.sql` 初始化表结构）——那是 MCP 服务自己的业务库，与平台配置库分属不同 schema，互不混淆。建表统一由 `deploy/infra/init/*.sql` 管理，平台代码不在启动时自动建表。
 
 ## 租户级 Agent 分配（Per-Tenant Allocation）
 
-yunxi 提供「租户 → Agent」分配能力，用于多租户场景下按租户隔离可被调用的 Agent。分配关系以独立 Nacos dataId 持久化，与 Agent 定义全量快照隔离，保证分配的单一真相源独立可演进。
+yunxi 提供「租户 → Agent」分配能力，用于多租户场景下按租户隔离可被调用的 Agent。分配关系存配置中心（`yunxi_config` 表的 `tenant_allocation` 类别），与 Agent 定义（`agent_spec`）物理隔离但共享同一 MySQL 真相源与变更广播失效路径。
 
-### 存储与配置
+### 存储与写入
 
-| 配置项 | 默认值 | 说明 |
-|---|---|---|
-| `yunxi.config.nacos.allocation-data-id` | `yunxi.tenant-agent-allocation.json` | 租户分配快照 dataId |
-| `yunxi.config.nacos.group` | `YUNXI_CONFIG_GROUP` | 分组（与 Agent 定义共享） |
-| `yunxi.config.nacos.namespace` | `public` | 命名空间 |
+- **唯一真相源**：MySQL `yunxi_config` 表，`kind=tenant_allocation`，一条记录一个租户的允许名单；
+- **写入方式**：管理端接口或启动期种子导入，经 ConfigCenter 原子 upsert；跨实例通过 `CrossInstanceEventBus` 广播失效，各实例内存镜像按需重载，无需重启；
+- **无 Nacos 控制台这一层**：Nacos 只做服务发现与 MCP 目录快照，不承载租户分配数据。
 
-当 `yunxi.config.nacos.enabled=false`（默认）时，ConfigCenter 退化为本地内存，分配关系由启动配置注入、不持久化。
-
-dataId 内容为 JSON 映射：`{ "<tenantId>": ["<agentId>", ...] }`。示例：
+允许名单内容为 JSON 数组：`["<agentId>", ...]`。示例：
 
 ```json
-{
-  "tenant-a": ["nutritionist", "weather-assistant"],
-  "tenant-b": ["finance-analyst"]
-}
+["nutritionist", "weather-assistant"]
 ```
 
-支持热加载：修改并发布 dataId 后，运行中的实例经 Nacos 监听自动刷新，无需重启。
+**"有记录 / 无记录"如何判断（即拒绝边界）**——以该租户是否有一条分配记录为准，而非任何开关：
 
-> 前提：本能力仅在 `yunxi.config.nacos.enabled=true` 时生效（分配持久化到 Nacos）。默认 `false` 时退化为本地内存，分配由启动配置注入，不存在 Nacos 控制台这一层。
-
-### 在 Nacos 控制台配置分配
-
-启用 Nacos 后，分配的"允许名单"就是 Nacos 里 **dataId = `yunxi.tenant-agent-allocation.json`** 的配置内容（与 Agent 定义快照分属不同 dataId，互不干扰）。两种写入方式最终都落到同一个 dataId：
-
-- **方式一 · 控制台手写**（运维常用）：直接在 Nacos 控制台编辑并发布该 dataId。
-- **方式二 · SDK 写入**（程序调用）：经 admin 接口或启动注入调用 `registerTenantAllocation(...)`，由代码用 Nacos SDK 写回同一 dataId（二者内容格式一致）。
-
-控制台操作步骤：
-
-1. 打开 Nacos 控制台 → **配置管理 → 配置列表**；
-2. 在右上角切换 **命名空间 = `public`**（或你配置的 `yunxi.config.nacos.namespace`），并在分组筛选中选择 **`YUNXI_CONFIG_GROUP`**（或你配置的 `yunxi.config.nacos.group`）；
-3. 找到 dataId = `yunxi.tenant-agent-allocation.json`（不存在则**新建**：Data ID 填该值、Group 填上面分组、配置格式选 `JSON`）；
-4. 在配置内容中填写允许名单 JSON 并**发布**：
-   ```json
-   {
-     "tenant-a": ["nutritionist", "weather-assistant"],
-     "tenant-b": ["finance-analyst"]
-   }
-   ```
-5. 运行中实例经监听器在数秒内自动热加载，无需重启。
-
-**"有记录 / 无记录"如何判断（即拒绝边界）**：完全由这份 JSON 里**该租户 key 是否存在**决定，而非任何控制台开关——
-
-- 租户 key **存在**（值即使是 `["nutritionist"]`）→ 视为"有记录"，仅放行数组内的 Agent；
-- 某租户**整个 key 都删掉** → 视为"无记录"，走 fail-open（放行全量目录，向后兼容）；
-- 某租户值为 **`[]`（显式空数组）** → 仍算"有记录"，表示 allow-none（拒绝该租户取用任何 Agent）。
+- 租户**有记录**（值即使是 `["nutritionist"]`）→ 仅放行数组内的 Agent；
+- 租户**无记录** → 走 fail-open（放行全量目录，向后兼容）；
+- 租户记录为 **`[]`（显式空数组）** → 仍算"有记录"，表示 allow-none（拒绝该租户取用任何 Agent）。
 
 ### 运行时语义
 
@@ -164,7 +141,7 @@ MUSE 自进化的剪枝体检默认依赖模型自报使用次数；开启服务
 |---|---|---|
 | `yunxi.muse.usage.enabled` | 跟随 `yunxi.skill.jdbc.enabled` | 技能使用事件遥测开关。技能仓库启用则自动启用（同一数据源同一生命周期）；显式设置可否决——`false` 单独关闭，`true` 在数据面缺失时启动报错 |
 
-事件表 `skill_usage_event` 由存储启动期自动创建（幂等）；`deploy/infra/init/skill-store.sql` 为部署期显式管控兜底。
+事件表 `skill_usage_event` 由 `deploy/infra/init/skill-store.sql` 统一创建（建表单一真相源），应用代码不在启动时自动建表。
 
 ## 生产部署
 

@@ -194,14 +194,17 @@ public class PermissionTemplateResolver {
         }
     }
 
+    /** 构造一条 ALLOW 行为、来源标记为 yunxi-hitl 的权限规则。 */
     private PermissionRule allowRule(String tool) {
         return new PermissionRule(tool, null, PermissionBehavior.ALLOW, RULE_SOURCE);
     }
 
+    /** 构造一条 DENY 行为、来源标记为 yunxi-hitl 的权限规则。 */
     private PermissionRule denyRule(String tool) {
         return new PermissionRule(tool, null, PermissionBehavior.DENY, RULE_SOURCE);
     }
 
+    /** 构造一条 ASK 行为、来源标记为 yunxi-hitl 的权限规则。 */
     private PermissionRule askRule(String tool) {
         return new PermissionRule(tool, null, PermissionBehavior.ASK, RULE_SOURCE);
     }

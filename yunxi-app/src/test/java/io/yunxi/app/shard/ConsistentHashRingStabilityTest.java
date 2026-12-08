@@ -28,10 +28,19 @@ class ConsistentHashRingStabilityTest {
 
         Instance i1 = mock(Instance.class);
         when(i1.getInstanceId()).thenReturn("inst-1");
+        when(i1.isHealthy()).thenReturn(true);
+        when(i1.isEnabled()).thenReturn(true);
+        when(i1.getWeight()).thenReturn(1.0);
         Instance i2 = mock(Instance.class);
         when(i2.getInstanceId()).thenReturn("inst-2");
+        when(i2.isHealthy()).thenReturn(true);
+        when(i2.isEnabled()).thenReturn(true);
+        when(i2.getWeight()).thenReturn(1.0);
         Instance i3 = mock(Instance.class);
         when(i3.getInstanceId()).thenReturn("inst-3");
+        when(i3.isHealthy()).thenReturn(true);
+        when(i3.isEnabled()).thenReturn(true);
+        when(i3.getWeight()).thenReturn(1.0);
 
         NamingService n2 = mock(NamingService.class);
         when(n2.getAllInstances("svc")).thenReturn(List.of(i1, i2));

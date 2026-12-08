@@ -16,18 +16,22 @@ public class AgentRoute {
     /** 兜底模型的逻辑名清单（按顺序尝试）。 */
     private List<String> fallbacks = new ArrayList<>();
 
+    /** 获取主模型的逻辑名。 */
     public String getPrimary() {
         return primary;
     }
 
+    /** 设置主模型的逻辑名。 */
     public void setPrimary(String primary) {
         this.primary = primary;
     }
 
+    /** 获取兜底模型的逻辑名清单（按顺序尝试）。 */
     public List<String> getFallbacks() {
         return fallbacks;
     }
 
+    /** 设置兜底模型的逻辑名清单。 */
     public void setFallbacks(List<String> fallbacks) {
         this.fallbacks = fallbacks;
     }

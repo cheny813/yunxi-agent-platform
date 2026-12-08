@@ -6,7 +6,6 @@ import io.agentscope.core.agui.adapter.AguiAgentAdapter;
 import io.agentscope.core.agui.adapter.AguiAgentAdapterFactory;
 import io.agentscope.harness.agent.gateway.SessionTurnGate;
 import io.yunxi.runtime.DistributedRuntimeConfig;
-import io.yunxi.runtime.TenantAgentAllocationService;
 import io.yunxi.runtime.tenant.TenantLifecycleService;
 import org.springframework.stereotype.Component;
 
@@ -19,20 +18,21 @@ import org.springframework.stereotype.Component;
 @Component
 public class YunxiAguiAgentAdapterFactory implements AguiAgentAdapterFactory {
 
+    /** 会话轮次闸门（单机内存后端时为 null）。 */
     private final SessionTurnGate gate;
-    private final TenantAgentAllocationService allocation;
+    /** 租户生命周期服务：供 AG-UI 适配器做准入检查。 */
     private final TenantLifecycleService tenantLifecycleService;
 
-    /** 注入分布式运行时后端的轮次闸门（单机内存后端时为 null，由 SessionTurnGuard 透传）与租户分配/生命周期服务。 */
+    /** 注入分布式运行时后端的轮次闸门（单机内存后端时为 null，由 SessionTurnGuard 透传）与租户生命周期服务。 */
     public YunxiAguiAgentAdapterFactory(DistributedRuntimeConfig distributedRuntimeConfig,
-            TenantAgentAllocationService allocation, TenantLifecycleService tenantLifecycleService) {
+            TenantLifecycleService tenantLifecycleService) {
         this.gate = distributedRuntimeConfig.sessionTurnGate();
-        this.allocation = allocation;
         this.tenantLifecycleService = tenantLifecycleService;
     }
 
+    /** 为指定 Agent 创建带 yunxi 轮次闸门与租户准入的 AG-UI 适配器。 */
     @Override
     public AguiAgentAdapter create(Agent agent, AguiAdapterConfig config) {
-        return new YunxiGuardedAguiAgentAdapter(agent, config, gate, allocation, tenantLifecycleService);
+        return new YunxiGuardedAguiAgentAdapter(agent, config, gate, tenantLifecycleService);
     }
 }

@@ -1,0 +1,19 @@
+yunxi:
+  jev:
+    # 判定内核双模式：
+    #   remote-systemone —— 直连 SystemOne 判定服务（商业决策模型 decision-model，
+    #                        判定契约 choice / noul / score + 校准置信度，不经 chat 契约）；
+    #   local-chat       —— 经 chat 契约用本地占位决策模型模拟（开发 / 无数据外发场景）。
+    # 两种模式对框架判定内核透明可替换（同一 SystemOne 契约）。
+    judge-mode: remote-systemone
+
+    # local-chat 模式下的 chat 判定模型（id 须带 provider 前缀，支持 chat/completions）。
+    judge-model: ollama:tev1:0.8b
+
+    systemone:
+      # SystemOne 判定服务端点（baseUrl 以 /v1 结尾时框架客户端自动拼 /systemone）。
+      base-url: ${JEV_SYSTEMONE_BASE_URL:https://llm-zcmgdecox0yio073.cn-beijing.maas.aliyuncs.com/compatible-mode/v1}
+      # 判定服务部署名。
+      model: ${JEV_SYSTEMONE_MODEL:decision-model}
+      # 密钥经 DASHSCOPE_API_KEY 注入；remote-systemone 模式下缺失即启动失败（无合法降级场景）。
+      api-key: ${DASHSCOPE_API_KEY:}

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="io.yunxi.app.schedule.ScheduledRunMapper">
+
+    <!-- ${table} 来自部署配置 yunxi.scheduler.run-table，调用方已白名单校验；其余参数一律 #{} 预编译绑定。 -->
+    <insert id="insert">
+        INSERT INTO ${table} (agent_id, user_id, session_id, tenant_id, status, error_code,
+                              description, text, started_at, finished_at)
+        VALUES (#{run.agentId}, #{run.userId}, #{run.sessionId}, #{run.tenantId}, #{run.status},
+                #{run.errorCode}, #{run.description}, #{run.text}, #{run.startedAt}, #{run.finishedAt})
+    </insert>
+
+    <!-- tenant_id 强制过滤（红线：不提供跨租户全量查询）；其余条件可选；时间倒序 + 分页。 -->
+    <select id="query" resultType="io.yunxi.app.schedule.ScheduledRunRow">
+        SELECT agent_id, user_id, session_id, tenant_id, status, error_code,
+               description, text, started_at, finished_at
+        FROM ${table}
+        WHERE tenant_id = #{q.tenantId}
+        <if test="q.agentId != null">AND agent_id = #{q.agentId}</if>
+        <if test="q.status != null">AND status = #{q.status}</if>
+        ORDER BY finished_at DESC, id DESC
+        LIMIT #{q.offset}, #{q.limit}
+    </select>
+    <!-- 保留期清理：finished_at 存 ISO-8601 字符串，同格式下字典序与时间序一致
+         （亚秒边界存在理论误差窗，对按天保留期无实际影响）。运维全表清理，不做租户过滤。 -->
+    <delete id="purgeBefore">
+        DELETE FROM ${table}
+        WHERE finished_at &lt; #{cutoff}
+    </delete>
+
+</mapper>

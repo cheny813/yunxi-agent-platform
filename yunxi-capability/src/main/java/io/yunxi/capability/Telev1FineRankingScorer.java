@@ -29,13 +29,17 @@ import org.slf4j.LoggerFactory;
  */
 public class Telev1FineRankingScorer implements FineRankingScorer {
 
+    /** 精排降级/失败诊断的日志入口。 */
     private static final Logger log = LoggerFactory.getLogger(Telev1FineRankingScorer.class);
 
     /** 精排输出只是若干行逻辑名，给足余量同时封顶，防止思考型决策模型把预算耗在推理文本上。 */
     private static final int MAX_OUTPUT_TOKENS = 256;
 
+    /** 决策模型解析器：把 provider:model 形式的 id 解析为可调用的框架 Model。 */
     private final ModelResolver modelResolver;
+    /** 决策模型的框架 id（provider:model），不可解析时回退规则式。 */
     private final String decisionModelId;
+    /** 决策模型流式调用的整体超时（毫秒），超时按调用失败回退规则式。 */
     private final long timeoutMillis;
 
     /** 以默认 5 秒超时构造精排器。 */
@@ -50,6 +54,10 @@ public class Telev1FineRankingScorer implements FineRankingScorer {
         this.timeoutMillis = timeoutMillis;
     }
 
+    /**
+     * 本地决策模型精排：候选<=1 时原样返回；模型不可解析 / 不可用时回退规则式（返回空列表）；
+     * 解析成功时按模型偏好顺序重排，未提及的候选按原序补位。
+     */
     @Override
     public List<String> rank(String agentId, TaskSignals signals, List<String> ruleBasedCandidates) {
         if (ruleBasedCandidates == null || ruleBasedCandidates.size() <= 1) {
@@ -77,6 +85,7 @@ public class Telev1FineRankingScorer implements FineRankingScorer {
         return parseRanking(text, ruleBasedCandidates);
     }
 
+    /** 调用决策模型并收集流式文本：temperature=0、think=false、输出封顶 MAX_OUTPUT_TOKENS，整体超时按失败回退。 */
     private String invoke(Model decision, String prompt) {
         Msg msg = Msg.builder().role(MsgRole.USER).textContent(prompt).build();
         StringBuilder sb = new StringBuilder();
@@ -94,6 +103,7 @@ public class Telev1FineRankingScorer implements FineRankingScorer {
         return sb.toString();
     }
 
+    /** 从响应内容块中收集 TextBlock 文本；空响应跳过。 */
     private void appendText(ChatResponse resp, StringBuilder sb) {
         if (resp == null || resp.getContent() == null) {
             return;

@@ -9,6 +9,7 @@ import io.agentscope.extensions.judge.jev.SystemOneResult;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -22,24 +23,33 @@ import org.slf4j.LoggerFactory;
  */
 public class JevIntentClassifier implements IntentClassifier {
 
+    /** 日志器：记录 JEV 判定失败与回落。 */
     private static final Logger LOG = LoggerFactory.getLogger(JevIntentClassifier.class);
 
+    /** 判定问题的 id，也是从 SystemOneResult 取答案的 key。 */
     private static final String QUESTION_ID = "intent";
+    /** 闭集中的「无合适候选」选项 id，命中时返回 unknown 结果。 */
     private static final String UNKNOWN_OPTION = "unknown";
 
+    /** JEV 判定客户端。 */
     private final JevClient client;
+    /** 降级分类器（本地决策模型），JEV 不可用/失败时委托它。 */
     private final IntentClassifier fallback;
+    /** JEV 判定失败是否已 WARN 过：持续失败只记一次，避免逐请求刷屏（台账 S-3）。 */
+    private final java.util.concurrent.atomic.AtomicBoolean jevFailureWarned =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
 
-    /** 构造分类器；client 为 null 时恒走 fallback（如云端 Key 缺失的降级装配）。 */
+    /** 构造分类器；云端 Key 缺失时装配层直接返回本地分类器，不构造本类。 */
     public JevIntentClassifier(JevClient client, IntentClassifier fallback) {
-        this.client = client;
+        this.client = Objects.requireNonNull(client, "JEV 客户端未装配");
         this.fallback = fallback;
     }
 
+    /** 执行 JEV 闭集判定；客户端/答案/选择越界任一失效即回落本地决策模型分类器。 */
     @Override
     public IntentResolution classify(String normalizedText, Map<String, String> entities,
             List<AgentCandidate> candidates) {
-        if (client == null || fallback == null || candidates == null || candidates.isEmpty()) {
+        if (fallback == null || candidates == null || candidates.isEmpty()) {
             return fallback == null ? null : fallback.classify(normalizedText, entities, candidates);
         }
         try {
@@ -48,8 +58,12 @@ public class JevIntentClassifier implements IntentClassifier {
                 criteria.put(candidate.agentId(), candidate.card());
             }
             criteria.put(UNKNOWN_OPTION, "以上候选都不能承接该请求");
+            // SystemOne 契约要求 state 非空：用户请求（与已抽取实体）作为判定上下文放入 state。
+            Map<String, Object> state = new LinkedHashMap<>();
+            state.put("content", instructions(normalizedText, entities));
             SystemOneRequest request = SystemOneRequest.builder()
-                    .question(QUESTION_ID, new ChoiceQuestion(instructions(normalizedText, entities), criteria))
+                    .state(state)
+                    .question(QUESTION_ID, new ChoiceQuestion("从候选闭集中选出最能承接该请求的 Agent", criteria))
                     .build();
             SystemOneResult result = client.systemOneBlocking(request);
             Answer answer = result == null ? null : result.answers().get(QUESTION_ID);
@@ -77,11 +91,22 @@ public class JevIntentClassifier implements IntentClassifier {
             return new IntentResolution(label, confidence, pickedCandidate.agentId(),
                     Map.of(), null, IntentResolution.Source.LLM);
         } catch (Exception e) {
-            LOG.warn("JEV 云端判定失败，回落本地决策模型：{}", e.getMessage());
+            // 云端持续不可用时只记一次 WARN（后续降 DEBUG），避免逐请求刷屏淹没其他日志。
+            if (jevFailureWarned.compareAndSet(false, true)) {
+                LOG.warn("JEV 云端判定失败，回落本地决策模型：{}", e.getMessage());
+            } else {
+                LOG.debug("JEV 云端判定持续失败，回落本地决策模型：{}", e.getMessage());
+            }
             return fallback.classify(normalizedText, entities, candidates);
         }
     }
 
+    /** 包级可见：JEV 失败是否已 WARN 过，供节流行为测试断言。 */
+    boolean hasWarnedJevFailure() {
+        return jevFailureWarned.get();
+    }
+
+    /** 组装判定上下文（用户请求 + 已抽取实体），作为 SystemOne 契约的 state.content。 */
     private static String instructions(String normalizedText, Map<String, String> entities) {
         StringBuilder instructions = new StringBuilder(
                 "从候选闭集中选出最能承接用户请求的 Agent；所有候选都不合适时选择 unknown。用户请求：");
@@ -92,11 +117,17 @@ public class JevIntentClassifier implements IntentClassifier {
         return instructions.toString();
     }
 
+    /** 取所选选项的置信度：优先 choice.confidence，否则取概率分布中该选项的概率；越界/NaN 归 0。 */
     private static double confidence(ChoiceAnswer choice, String picked) {
+        double value;
         if (choice.confidence() != null) {
-            return choice.confidence();
+            value = choice.confidence();
+        } else {
+            Map<String, Double> probabilities = choice.probabilities();
+            value = probabilities == null ? 0.0d : probabilities.getOrDefault(picked, 0.0d);
         }
-        Map<String, Double> probabilities = choice.probabilities();
-        return probabilities == null ? 0.0d : probabilities.getOrDefault(picked, 0.0d);
+        // SystemOne 校准置信度契约要求 [0,1]；越界 / NaN / ±Inf 一律视为无效答案
+        // （返回 0 触发下游 LOW_CONFIDENCE fallback），避免 NaN 绕过阈值比较。
+        return Double.isFinite(value) && value >= 0.0d && value <= 1.0d ? value : 0.0d;
     }
 }

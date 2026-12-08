@@ -29,14 +29,18 @@ import org.springframework.stereotype.Component;
 @ConditionalOnProperty(name = "yunxi.muse.enabled", havingValue = "true", matchIfMissing = true)
 public class BuiltinSkillLoader implements ApplicationRunner {
 
+    /** MUSE 自进化配置。 */
     private final EvolutionConfig config;
+    /** classpath 资源解析器，用于扫描 builtin-skills 下的技能与测试资源。 */
     private final PathMatchingResourcePatternResolver resolver =
             new PathMatchingResourcePatternResolver();
 
+    /** 构造物化器。 */
     public BuiltinSkillLoader(EvolutionConfig config) {
         this.config = config;
     }
 
+    /** 应用启动回调：配置开启时物化内建技能测试。 */
     @Override
     public void run(ApplicationArguments args) {
         if (!config.isBuiltinCopyOnStart()) {
@@ -90,7 +94,13 @@ public class BuiltinSkillLoader implements ApplicationRunner {
         }
     }
 
-    /** 内建技能落地结果，供管理 API 返回。 */
+    /**
+     * 内建技能落地结果，供管理 API 返回。
+     *
+     * @param count     成功物化测试的技能数
+     * @param targetDir 落地目录（绝对路径）
+     * @param error     错误摘要；null 表示无错误
+     */
     public record BuiltinCopyResult(int count, String targetDir, String error) {}
 
     /** 将 classpath 内 {name}/tests/* 下的测试资源复制到落地目录（供评估器在沙箱内执行）。 */

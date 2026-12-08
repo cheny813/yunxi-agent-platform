@@ -35,6 +35,7 @@ public class HitlMiddleware implements MiddlewareBase {
     /** 度量入口：仅计数回填完成数（hitl.resolved）。 */
     private final MetricRegistry metricRegistry;
 
+    /** 基于审计汇点与度量入口构造中间件。 */
     public HitlMiddleware(AuditSink auditSink, MetricRegistry metricRegistry) {
         this.auditSink = auditSink;
         this.metricRegistry = metricRegistry;

@@ -5,9 +5,11 @@
   "type": "module",
   "description": "云曦营养师前端（旗舰产品）—— 机构级 AI 营养管家网页应用",
   "scripts": {
-    "dev": "vite",
+    "dev": "node server/bff.js --dev",
     "build": "vite build",
-    "preview": "vite preview"
+    "start": "node server/bff.js --prod",
+    "preview": "npm run build && npm run start",
+    "test": "node --test server/*.test.js"
   },
   "devDependencies": {
     "vite": "^5.4.0"

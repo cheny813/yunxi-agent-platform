@@ -15,13 +15,15 @@ yunxi-agent-platform/
 ├── yunxi-runtime           # 唯一装配点（AgentConfigurer）、统一执行门面（ExecutionFacade）、运行时上下文富化、主备模型提供器
 ├── yunxi-ingress           # 传输适配器与统一入口网关（聚合 web / A2A / AG-UI / Chat Completions 四协议）
 ├── yunxi-fabric            # aistio 控制面 / 数据面接入 + 分布式运行时后端接线
-├── yunxi-intelligence       # 意图路由（关键词规则，`yunxi.intent.rules` 配置化）+ MUSE 技能自进化引擎
+├── yunxi-intelligence       # 四段式意图管线（归一化/槽位 → 候选收窄 → 闭集分类 → 决策融合）+ MUSE 技能自进化引擎
 ├── yunxi-a2ui              # A2UI 生成式 UI 协议适配层（默认关闭、显式启用）
 ├── yunxi-app               # 可执行应用打包（统一入口，端口 40001）
 └── yunxi-integration-test  # 跨模块集成测试
 ```
 
 > **构建前置**：`yunxi-a2ui` 依赖独立仓库 [`a2ui4j`](https://gitcode.com/chenyao813/a2ui4j) 的 `io.a2ui4j:a2ui4j-core` / `a2ui4j-catalog:1.0.0-SNAPSHOT`。该 SNAPSHOT 未发布到任何公共 Maven 仓库（Central / 阿里云 public 均 404），新环境必须先克隆 a2ui4j 并执行 `mvn clean install -DskipTests` 装到本地仓库，否则 `yunxi-a2ui` 模块依赖解析失败、全 reactor 构建中止。详见 [02. 快速开始 · 获取 yunxi](./02-quickstart.md#1-克隆项目)。
+>
+> **发布说明**：a2ui4j 当前不发布公共仓库，构建前置流程长期保留。将来若发布，需先解决 `io.a2ui4j` GroupId 域名权属（或改用 `io.github.*`）、补全 POM 发布元数据（`url` / `licenses` / `developers` / `scm` / `distributionManagement`）与 source / javadoc / GPG 签名，改为正式版本并同步公共镜像后才能移除本地 install 步骤。
 
 ### 附属工程（非 Maven 模块，独立构建）
 
@@ -66,7 +68,7 @@ yunxi-a2ui     ──► yunxi-runtime + a2ui4j-core / a2ui4j-catalog（外部 S
 
 ### 职责
 
-提供轨迹 / 审计 / 度量存储的接口定义与内存实现，被 `yunxi-capability`、`yunxi-runtime` 等平面依赖，是跨平面可观测能力的统一底座。
+提供轨迹 / 审计 / 度量存储的接口定义与 standalone 内存实现，被 `yunxi-capability`、`yunxi-runtime` 等平面依赖，是跨平面可观测能力的统一底座；cluster 的 Redis 后端与轨迹采集桥在 `yunxi-app` 装配。
 
 ---
 
@@ -204,8 +206,8 @@ yunxi-fabric/src/main/java/io/yunxi/fabric/
 | `SelfEvolutionEngine` | 闭环编排：评估→修补→再评估，首轮全通过立即返回，连续无进展提前停止 |
 | `DefaultSkillEvaluator` | 沙箱评估器：子进程/Docker 跑 Java 自测，退出码判通过 |
 | `SkillRefiner` | LLM 修补器：注入失败用例名+stderr/stdout 到提示词，经 Model.stream 迭代修补 |
-| `DefaultSkillPruner` | 技能剪枝：按使用率归档 + CJK 二元切分 TF-IDF 余弦相似度自动合并重复技能（画像驱动判据为设计态，未接入） |
-| `UsageProfile`（模型） | 画像特征模型（`muse.prune` 包）；聚合器 `UsageProfileAggregator` 与画像存储尚未实现（设计态） |
+| `DefaultSkillPruner` | 技能剪枝：按使用率归档 + CJK 二元切分 TF-IDF 余弦相似度自动合并重复技能（画像驱动判据已接入，见 10. 技能系统） |
+| `UsageProfile` / `UsageProfileAggregator` | 画像特征模型与聚合器（`muse.prune` 包）；从技能使用事件表聚合服务端使用次数与去重使用者数，覆盖模型自报值 |
 | `BuiltinSkillLoader` | 内建技能测试物化器：启动时把 classpath 内建技能的 `tests/` 物化到 `yunxi.muse.builtin-export-dir`（供评估器执行）；`SKILL.md` 由 `ClasspathSkillRepository` 零复制加载，不再落地 |
 | `SkillEvalTool` / `SkillRefineTool` / `SkillPruneTool` | 元工具：把以上能力挂给 LLM，Agent 自主调用自进化 |
 
@@ -282,12 +284,12 @@ yunxi-mcp-servers/          ← 独立项目，30+ MCP 服务
 |------|------|------|
 | yunxi-app | 40001 | 统一入口（可执行服务，内含 yunxi-runtime 核心框架） |
 | aistio 管控面 | 18081 / 18090 | 可选，见 [08. 部署运维 · aistio 控制面本地编排](./08-deployment.md#aistio)（`deploy/aistio/`） |
-| mysql | 3306 | 业务数据（在 `yunxi-config` 中配置） |
-| redis | 6379 | 会话 / 缓存 / 分布式锁（见 [06. 配置指南](./06-configuration.md)） |
-| nacos | 8848 | 配置中心（MCP 动态注册底座） |
+| mysql | 3306 | ConfigCenter 唯一真相源与平台自有表（在 `yunxi-config` 中配置） |
+| redis | 6379 | 会话 / 缓存 / 分布式锁 / 审计与轨迹 cluster 后端（见 [06. 配置指南](./06-configuration.md)） |
+| nacos | 8848 | 服务发现与 MCP 全量快照底座（ConfigCenter 在 MySQL） |
 | milvus | 19530 | 向量检索 |
 | MCP 服务组 | 40101-40103、40501-40509、40602 | `yunxi-mcp-servers` 仓库提供 |
-| OTLP 接收端 | 4317 / 4318 | OpenTelemetry 导出目标（可选） |
+| OTLP 接收端 | 4317 / 4318 | 可选指标导出目标；平台 span 不入 Jaeger，走 `/v1/admin/traces` |
 
 ---
 

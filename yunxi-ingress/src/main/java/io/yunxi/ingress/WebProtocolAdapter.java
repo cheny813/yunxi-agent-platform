@@ -5,6 +5,7 @@ package io.yunxi.ingress;
  */
 public class WebProtocolAdapter extends AbstractProtocolAdapter {
 
+    /** 返回协议标识 "web"。 */
     @Override
     public String protocol() {
         return "web";

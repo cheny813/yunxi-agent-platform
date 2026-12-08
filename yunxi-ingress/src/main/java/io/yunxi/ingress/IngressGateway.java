@@ -5,11 +5,12 @@ import io.yunxi.intelligence.IntentEngine;
 import io.yunxi.intelligence.IntentRequest;
 import io.yunxi.intelligence.IntentResolution;
 import io.yunxi.runtime.AgentCommand;
+import io.yunxi.runtime.AgentRouting;
 import io.yunxi.runtime.ExecutionFacade;
+import io.yunxi.runtime.IngressGate;
 import io.yunxi.runtime.NoSuchAgentException;
 import io.yunxi.runtime.Settle;
-import io.yunxi.definition.TenantStatus;
-import io.yunxi.runtime.tenant.TenantContext;
+import io.yunxi.runtime.tenant.InvocationContext;
 import io.yunxi.runtime.tenant.TenantLifecycleService;
 import java.util.List;
 import java.util.Objects;
@@ -25,51 +26,75 @@ import reactor.core.publisher.Mono;
  */
 public class IngressGateway {
 
+    /** 运行时唯一执行门面，承载命令执行与结算。 */
     private final ExecutionFacade executionFacade;
 
+    /** 协议适配器列表，按 protocol 匹配选用。 */
     private final List<ProtocolAdapter> adapters;
 
+    /** 意图引擎，未显式指定 agentId 时推断目标 Agent。 */
     private final IntentEngine intentEngine;
 
+    /** 租户生命周期服务，执行准入判定（非 ACTIVE 租户拒绝）。 */
     private final TenantLifecycleService tenantLifecycleService;
+    /** 入口准入闸门，校验租户/应用/Agent 的调用权限。 */
+    private final IngressGate ingressGate;
 
     /** 注入执行门面、协议适配器列表、意图引擎与租户准入闸门（门面与意图引擎不可为空）。 */
     public IngressGateway(ExecutionFacade executionFacade,
             List<ProtocolAdapter> adapters, IntentEngine intentEngine,
-            TenantLifecycleService tenantLifecycleService) {
+            TenantLifecycleService tenantLifecycleService, IngressGate ingressGate) {
         this.executionFacade = Objects.requireNonNull(executionFacade);
         this.adapters = adapters != null ? adapters : List.of();
         this.intentEngine = Objects.requireNonNull(intentEngine);
         this.tenantLifecycleService = Objects.requireNonNull(tenantLifecycleService);
+        this.ingressGate = Objects.requireNonNull(ingressGate);
     }
 
-    /** 按协议流式执行，透传 AgentScope-Java 事件流。准入闸门在入口同步拒绝非 ACTIVE 租户。 */
+    /**
+     * 当前调用的应用身份（appId）来源：入口身份过滤器已把验签后的完整身份绑定到
+     * {@link InvocationContext}；本类在请求线程上同步调用，直接读取 ThreadLocal 视图。
+     * 未绑定（如调度触发）返回 null，闸门对应用检查按 fail-open 处理。
+     */
+    private static String currentAppId() {
+        InvocationContext invocation = InvocationContext.current();
+        return invocation == null ? null : invocation.appId();
+    }
+
+    /** 按协议流式执行，透传 AgentScope-Java 事件流。准入闸门在入口同步拒绝非 ACTIVE 租户与应用。 */
     public Flux<AgentEvent> stream(ConversationRequest request) {
         ProtocolAdapter adapter = resolveAdapter(request.getProtocol());
         String tenantId = request.getTenantId();
-        // 准入判定先于意图解析：非 ACTIVE 租户不得触达分类模型，避免为必然被拒的请求付出模型调用。
-        TenantStatus status = tenantLifecycleService.admit(tenantId);
-        AgentCommand command = adapter.toCommand(resolveAgentId(request));
-        return TenantContext.withTenant(executionFacade.execute(command), tenantId, status);
+        // 准入判定先于意图解析：非 ACTIVE 租户 / 停用应用不得触达分类模型，避免为必然被拒的请求付出模型调用。
+        // admit 已把带实时 status 的完整身份绑定到 InvocationContext；快照进请求载体随命令透传内核，
+        // 协议侧不再单独包裹 TenantContext——身份绑定统一由执行内核承担。
+        tenantLifecycleService.admit(tenantId, currentAppId());
+        request.setInvocation(InvocationContext.current());
+        ConversationRequest resolved = resolveAgentId(request);
+        // 前置准入：与 Chat Completions / A2A 共用 IngressGate，拒绝发生在执行流建立之前。
+        ingressGate.require(tenantId, currentAppId(), resolved.getAgentId());
+        AgentCommand command = adapter.toCommand(resolved);
+        return executionFacade.execute(command);
     }
 
-    /** 按协议执行并结算为单一响应（提取末端回复文本）。准入闸门在入口同步拒绝非 ACTIVE 租户。 */
+    /** 按协议执行并结算为单一响应（提取末端回复文本）。准入闸门在入口同步拒绝非 ACTIVE 租户与应用。 */
     public Mono<ConversationResponse> complete(ConversationRequest request) {
         ProtocolAdapter adapter = resolveAdapter(request.getProtocol());
         String tenantId = request.getTenantId();
-        TenantStatus status = tenantLifecycleService.admit(tenantId);
-        AgentCommand command = adapter.toCommand(resolveAgentId(request));
-        return TenantContext.withTenant(
-                executionFacade.settle(command)
-                        .map(settle -> adapter.toResponse(settle, extractText(settle, command))),
-                tenantId, status);
+        tenantLifecycleService.admit(tenantId, currentAppId());
+        request.setInvocation(InvocationContext.current());
+        ConversationRequest resolved = resolveAgentId(request);
+        ingressGate.require(tenantId, currentAppId(), resolved.getAgentId());
+        AgentCommand command = adapter.toCommand(resolved);
+        return executionFacade.settle(command)
+                .map(settle -> adapter.toResponse(settle, extractText(settle, command)));
     }
 
     /**
      * 入口路由：当请求未显式指定 {@code agentId} 时，调用意图引擎（带租户与会话上下文）推断目标
-     * Agent 并回填；解析结果（标签 / 置信度 / 来源 / 实体 / 改写文本）以 {@code yunxi.intent.*}
-     * 键写入请求上下文，随命令透传执行链路。显式指定 {@code agentId} 的请求优先级更高，
-     * 不触发意图解析（避免覆盖调用方的明确意图，且零模型调用）。
+     * Agent 并回填；解析结果（标签 / 置信度 / 来源 / 实体）以结构化 {@link AgentRouting} 承载，
+     * 不再写 {@code yunxi.intent.*} 字符串键——避免无消费者死字段污染业务上下文。
+     * 显式指定 {@code agentId} 的请求优先级更高，不触发意图解析（避免覆盖调用方明确意图，且零模型调用）。
      */
     private ConversationRequest resolveAgentId(ConversationRequest request) {
         if (request.getAgentId() != null && !request.getAgentId().isBlank()) {
@@ -80,15 +105,12 @@ public class IngressGateway {
         if (resolution.hasTarget()) {
             request.setAgentId(resolution.targetAgentId());
         }
-        request.getContext().put("yunxi.intent.label", resolution.label());
-        request.getContext().put("yunxi.intent.confidence", resolution.confidence());
-        request.getContext().put("yunxi.intent.source", resolution.source().name());
-        if (resolution.rewrittenQuery() != null) {
-            request.getContext().put("yunxi.intent.rewrittenQuery", resolution.rewrittenQuery());
-        }
-        if (!resolution.entities().isEmpty()) {
-            request.getContext().put("yunxi.intent.entities", resolution.entities());
-        }
+        request.setRouting(new AgentRouting(
+                resolution.targetAgentId(),
+                resolution.label(),
+                resolution.confidence(),
+                resolution.source().name(),
+                resolution.entities()));
         return request;
     }
 

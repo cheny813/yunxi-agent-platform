@@ -8,12 +8,15 @@ import java.util.List;
  */
 public class RuntimeContextEnrichers {
 
+    /** 按注册顺序排列的富化器列表，元素为单个 {@link RuntimeContextEnricher}。 */
     private final List<RuntimeContextEnricher> enrichers;
 
+    /** 基于富化器列表构造组合；传入 null 时按空列表处理。 */
     public RuntimeContextEnrichers(List<RuntimeContextEnricher> enrichers) {
         this.enrichers = enrichers != null ? enrichers : List.of();
     }
 
+    /** 按注册顺序对每个富化器执行一次 enrich，就地累积到同一个构建器。 */
     public void enrich(RuntimeContext.Builder builder, AgentCommand command) {
         for (RuntimeContextEnricher enricher : enrichers) {
             enricher.enrich(builder, command);

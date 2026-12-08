@@ -28,11 +28,16 @@ import org.springframework.stereotype.Component;
 @ConditionalOnProperty(name = "yunxi.aistio.enabled", havingValue = "true")
 public class AistioIntegration implements AgentBuildContributor {
 
+    /** aistio 委托/关闭的日志入口。 */
     private static final Logger log = Logger.getLogger(AistioIntegration.class.getName());
 
+    /** aistio 控制面连接器。 */
     private final AistioConnector connector;
+    /** 共享生命周期闸门（优雅下线时停止接活）。 */
     private final AistioLifecycle lifecycle;
+    /** 会话桥表：key=Agent 名称，value=已委托的会话桥。 */
     private final Map<String, SessionBridge> bridges = new ConcurrentHashMap<>();
+    /** 构建期适配器暂存表：key=Agent 名称，value=等待 instrument 的适配器（构建完成后移除）。 */
     private final Map<String, YunxiFrameworkAdapter> adapters = new ConcurrentHashMap<>();
 
     /** 注入 aistio 连接器和共享生命周期闸门。 */

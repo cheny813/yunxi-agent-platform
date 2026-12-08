@@ -1,0 +1,21 @@
+# ============================================================
+# 平台数据库配置片段：ConfigCenter 的 MySQL 后端（yunxi.config.mysql.*）
+# ============================================================
+# 真相源说明：连接参数占位符与调度库（scheduler.yml）同源——MYSQL_JDBC_URL / MYSQL_USER /
+#   MYSQL_PASSWORD 是同一 MySQL 实例的唯一真相（环境变量），本片段只做属性映射，不复制凭证。
+#   ConfigCenter 表（yunxi_config）与调度表（QRTZ_）共存于同库、以表前缀区分。
+#
+# 【唯一后端】ConfigCenter 仅支持 MySQL 权威 + 内存镜像（yunxi.config.backend=mysql）。
+#   Nacos / 内存后端已移除，配置为其它值会在启动期 fail-fast。
+#   默认值与 docker-compose.yml 的 mysql 服务一致；覆盖时设 MYSQL_JDBC_URL / MYSQL_USER / MYSQL_PASSWORD。
+# ============================================================
+yunxi:
+  config:
+    # ConfigCenter 后端：仅 mysql，其它值启动期拒绝（唯一真相源）。
+    # backend: mysql
+    mysql:
+      # 表名前缀：实际表名 = 前缀 + config（默认 yunxi_config）。
+      table-prefix: ${YUNXI_CONFIG_TABLE_PREFIX:yunxi_}
+      jdbc-url: ${MYSQL_JDBC_URL:jdbc:mysql://localhost:3306/yunxi_agent_platform?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai}
+      jdbc-user: ${MYSQL_USER:root}
+      jdbc-password: ${MYSQL_PASSWORD:root}

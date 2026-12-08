@@ -34,6 +34,12 @@
             <groupId>io.agentscope</groupId>
             <artifactId>agentscope-core</artifactId>
         </dependency>
+        <!-- SystemOne 判定契约客户端：SystemOne 精排器（模型自动选型的商业决策模型通道）
+             复用框架 JEV 扩展的 SystemOneRequest/Result 类型与 JevClient；版本由父 pom 统一锁定。 -->
+        <dependency>
+            <groupId>io.agentscope</groupId>
+            <artifactId>agentscope-extensions-jev</artifactId>
+        </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-test</artifactId>

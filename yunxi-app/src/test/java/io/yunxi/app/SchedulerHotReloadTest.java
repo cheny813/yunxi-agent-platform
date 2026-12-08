@@ -31,7 +31,7 @@ class SchedulerHotReloadTest {
         center.registerAgentSpec(SchedulerTestSupport.spec("agent-1",
                 new AgentSpec.ScheduleConfig(
                         "CRON", "0 0 9 * * ?", null, null, null, "UTC",
-                        "new-prompt", "new-user", "t2")));
+                        "new-prompt", "new-user", "t2", null)));
         bootstrapper.register();
 
         assertEquals(1, scheduler.getAllScheduleAgentTasks().size(), "同 agentId 幂等 upsert");

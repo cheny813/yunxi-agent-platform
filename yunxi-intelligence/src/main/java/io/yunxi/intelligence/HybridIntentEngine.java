@@ -19,16 +19,26 @@ import org.slf4j.LoggerFactory;
  */
 public class HybridIntentEngine implements IntentEngine {
 
+    /** 日志器：记录解析异常与降级路径。 */
     private static final Logger LOG = LoggerFactory.getLogger(HybridIntentEngine.class);
 
+    /** 文本归一化器。 */
     private final IntentTextNormalizer normalizer;
+    /** 规则槽位抽取器。 */
     private final SlotExtractor slotExtractor;
+    /** 候选 Agent 提供者。 */
     private final AgentCandidateProvider candidateProvider;
+    /** 关键词规则解析器。 */
     private final IntentResolver keywordResolver;
+    /** 模型分类器，可为 null（keyword 策略或未装配）。 */
     private final IntentClassifier classifier;
+    /** 意图引擎配置。 */
     private final IntentProperties properties;
+    /** 指标注册中心，可为 null（不采样）。 */
     private final MetricRegistry metrics;
+    /** 审计事件出口，可为 null（不审计）。 */
     private final AuditSink auditSink;
+    /** 决策融合器（无状态，复用同一实例）。 */
     private final IntentDecider decider = new IntentDecider();
 
     /** 构造引擎。classifier 可为 null（keyword 策略或分类器未装配）。metrics / auditSink 可为 null。 */
@@ -50,6 +60,7 @@ public class HybridIntentEngine implements IntentEngine {
         this.auditSink = auditSink;
     }
 
+    /** 解析意图入口；任何实现级异常统一 fail-open 为默认兜底结果。 */
     @Override
     public IntentResolution resolve(IntentRequest request) {
         long start = System.nanoTime();
@@ -62,6 +73,7 @@ public class HybridIntentEngine implements IntentEngine {
         }
     }
 
+    /** 四段式解析主流程：归一化 → 候选收窄 → 分类判定 → 决策融合，逐短路条件返回。 */
     private IntentResolution doResolve(IntentRequest request, long start) {
         String text = normalizer.normalize(request.text());
         if (text.isBlank()) {
@@ -112,10 +124,12 @@ public class HybridIntentEngine implements IntentEngine {
         return finish(result, decision.outcome(), request, candidates.size(), start);
     }
 
+    /** 目标 agentId 是否落在本次候选闭集内。 */
     private static boolean containsAgent(List<AgentCandidate> candidates, String agentId) {
         return candidates.stream().anyMatch(candidate -> candidate.agentId().equals(agentId));
     }
 
+    /** 读取候选并按 limit 截断；读取异常时按空候选处理（fail-open）。 */
     private List<AgentCandidate> loadCandidates(IntentRequest request, int limit) {
         try {
             return candidateProvider.candidates(request.tenantId(), limit);
@@ -125,6 +139,7 @@ public class HybridIntentEngine implements IntentEngine {
         }
     }
 
+    /** 尝试关键词解析；异常时返回 null 交由后续路径兜底。 */
     private IntentResolution tryKeyword(IntentRequest request) {
         try {
             return keywordResolver.resolve(request);
@@ -134,6 +149,7 @@ public class HybridIntentEngine implements IntentEngine {
         }
     }
 
+    /** 尝试模型分类判定；异常时返回 null 交由关键词/默认路径兜底。 */
     private IntentResolution tryClassify(String text, Map<String, String> ruleEntities, List<AgentCandidate> candidates) {
         try {
             return classifier.classify(text, ruleEntities, candidates);
@@ -154,6 +170,7 @@ public class HybridIntentEngine implements IntentEngine {
                 merged, resolution.rewrittenQuery(), resolution.source());
     }
 
+    /** 收尾：按 outcome 计计数、记录延迟指标、发送审计事件，然后返回结果。 */
     private IntentResolution finish(IntentResolution resolution,
             IntentDecider.Outcome outcome,
             IntentRequest request,
@@ -183,6 +200,7 @@ public class HybridIntentEngine implements IntentEngine {
         return resolution;
     }
 
+    /** 把判定 outcome 映射为计数指标名后缀（llm / keyword / rejected / low_conf / fallback）。 */
     private static String counterSuffix(IntentDecider.Outcome outcome) {
         return switch (outcome) {
             case LLM_ACCEPTED -> "llm";
@@ -193,6 +211,7 @@ public class HybridIntentEngine implements IntentEngine {
         };
     }
 
+    /** 指标可用时递增指定名称的计数器；metrics 为 null 时是空操作。 */
     private void count(String name) {
         if (metrics != null) {
             metrics.incrementCounter(name);

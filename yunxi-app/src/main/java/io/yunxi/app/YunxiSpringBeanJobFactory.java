@@ -10,13 +10,16 @@ import org.springframework.scheduling.quartz.SpringBeanJobFactory;
 public class YunxiSpringBeanJobFactory extends SpringBeanJobFactory
         implements ApplicationContextAware {
 
+    /** Spring Bean 工厂：用于对 Quartz 创建的 Job 实例执行依赖注入。 */
     private AutowireCapableBeanFactory beanFactory;
 
+    /** 保存 Spring 上下文暴露的 Bean 工厂，供 Job 实例注入使用。 */
     @Override
     public void setApplicationContext(ApplicationContext applicationContext) {
         this.beanFactory = applicationContext.getAutowireCapableBeanFactory();
     }
 
+    /** 创建 Job 实例后交给 Spring 完成自动注入（工厂为空时直接返回原实例）。 */
     @Override
     protected Object createJobInstance(TriggerFiredBundle bundle) throws Exception {
         Object job = super.createJobInstance(bundle);

@@ -4,7 +4,6 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
-import io.agentscope.core.a2a.server.AgentScopeA2aServer;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
@@ -16,7 +15,7 @@ class A2aServerRegistryTest {
     void factoryBuildsOnceAndMemoizes() {
         A2aServerRegistry registry = new A2aServerRegistry();
         AtomicInteger calls = new AtomicInteger();
-        AgentScopeA2aServer built = Mockito.mock(AgentScopeA2aServer.class);
+        YunxiA2aServer built = Mockito.mock(YunxiA2aServer.class);
         registry.registerFactory("a1", () -> {
             calls.incrementAndGet();
             return built;
@@ -31,10 +30,27 @@ class A2aServerRegistryTest {
     }
 
     @Test
+    void evictRebuildsFromCurrentFactory() {
+        A2aServerRegistry registry = new A2aServerRegistry();
+        YunxiA2aServer oldServer = Mockito.mock(YunxiA2aServer.class);
+        YunxiA2aServer newServer = Mockito.mock(YunxiA2aServer.class);
+        java.util.concurrent.atomic.AtomicReference<YunxiA2aServer> factoryResult =
+                new java.util.concurrent.atomic.AtomicReference<>(oldServer);
+        registry.registerFactory("a1", factoryResult::get);
+
+        assertSame(oldServer, registry.get("a1"), "首次取用旧实例");
+        // 先更新工厂（换装捕获新 agent），再驱逐缓存——与 AgentProvisioner.reprovisionSingleAgent 同序。
+        factoryResult.set(newServer);
+        registry.evict("a1");
+
+        assertSame(newServer, registry.get("a1"), "驱逐后须从当前工厂重建，不返回旧 Agent 引用");
+    }
+
+    @Test
     void eagerRegistrationTakesPrecedenceOverFactory() {
         A2aServerRegistry registry = new A2aServerRegistry();
-        AgentScopeA2aServer eager = Mockito.mock(AgentScopeA2aServer.class);
-        AgentScopeA2aServer lazy = Mockito.mock(AgentScopeA2aServer.class);
+        YunxiA2aServer eager = Mockito.mock(YunxiA2aServer.class);
+        YunxiA2aServer lazy = Mockito.mock(YunxiA2aServer.class);
         registry.registerFactory("a1", () -> lazy);
         registry.register("a1", eager);
         assertSame(eager, registry.get("a1"));

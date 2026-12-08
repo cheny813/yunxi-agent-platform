@@ -32,15 +32,18 @@ public class InvocationMetricsMiddleware implements MiddlewareBase {
     /** 唯一度量入口，生产装配桥接 Micrometer，避免另起指标真相。 */
     private final MetricRegistry metricRegistry;
 
+    /** 基于平台度量注册器构造中间件。 */
     public InvocationMetricsMiddleware(MetricRegistry metricRegistry) {
         this.metricRegistry = metricRegistry;
     }
 
+    /** 返回中间件顺序，固定为 90（与追踪中间件同层级）。 */
     @Override
     public int order() {
         return 90;
     }
 
+    /** Agent 每轮调用累加 agent.invocations 计数。 */
     @Override
     public Flux<AgentEvent> onAgent(
             Agent agent,
@@ -52,6 +55,7 @@ public class InvocationMetricsMiddleware implements MiddlewareBase {
         return next.apply(input);
     }
 
+    /** 每次模型调用累加 model.calls 计数（含重试与 failover）。 */
     @Override
     public Flux<AgentEvent> onModelCall(
             Agent agent,
@@ -63,6 +67,7 @@ public class InvocationMetricsMiddleware implements MiddlewareBase {
         return next.apply(input);
     }
 
+    /** 每个工具执行批次累加 tool.calls 计数（非单次工具调用）。 */
     @Override
     public Flux<AgentEvent> onActing(
             Agent agent,

@@ -1,7 +1,9 @@
 package io.yunxi.ingress;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.agentscope.core.message.UserMessage;
@@ -35,14 +37,21 @@ class AbstractProtocolAdapterTest {
     }
 
     @Test
-    void toCommand_carriesResolvedIntentLabel() {
+    void toCommand_carriesStructuredRoutingAndDropsStringKeys() {
         ConversationRequest req =
                 new ConversationRequest("web", "resident-nutrition-assistant", "user-1", "sess-1", "血糖偏高怎么吃");
-        req.setContext(Map.of("yunxi.intent.label", "nutrition", "yunxi.intent.confidence", "0.92"));
+        req.setRouting(new io.yunxi.runtime.AgentRouting(
+                "resident-nutrition-assistant", "nutrition", 0.92d, "LLM", Map.of("symptom", "血糖偏高")));
 
         AgentCommand cmd = adapter.toCommand(req);
 
-        assertEquals("nutrition", cmd.intent(), "网关解析出的意图标签必须透传到执行侧命令");
+        assertNotNull(cmd.routing(), "路由元数据必须以结构化字段承载");
+        assertEquals("nutrition", cmd.routing().label());
+        assertEquals(0.92d, cmd.routing().confidence());
+        assertEquals("LLM", cmd.routing().source());
+        assertEquals(Map.of("symptom", "血糖偏高"), cmd.routing().entities());
+        assertEquals("nutrition", cmd.intent(), "intent 一等字段仍保留，供模型消费");
+        assertEquals(Map.of(), cmd.contextData(), "内部路由不得再污染业务 context");
     }
 
     @Test
@@ -50,6 +59,20 @@ class AbstractProtocolAdapterTest {
         ConversationRequest req = new ConversationRequest("web", "agent-1", "user-1", "sess-1", "hello");
 
         assertNull(adapter.toCommand(req).intent(), "未经网关解析的请求不得伪造意图标签");
+    }
+
+    @Test
+    void toCommand_carriesInvocationIdentityIntoCommand() {
+        ConversationRequest req = new ConversationRequest("web", "agent-1", "user-1", "sess-1", "hello");
+        io.yunxi.runtime.tenant.InvocationContext identity =
+                new io.yunxi.runtime.tenant.InvocationContext(
+                        "t-1", io.yunxi.definition.TenantStatus.ACTIVE,
+                        "user-1", "app-1", "trace-1", Map.of());
+        req.setInvocation(identity);
+
+        AgentCommand cmd = adapter.toCommand(req);
+
+        assertSame(identity, cmd.invocation(), "身份必须作为内核入参透传，协议侧不得自行绑定 TenantContext");
     }
 
     @Test

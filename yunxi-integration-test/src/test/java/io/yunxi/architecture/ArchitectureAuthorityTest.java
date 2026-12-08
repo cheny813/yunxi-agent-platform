@@ -52,8 +52,8 @@ class ArchitectureAuthorityTest {
         Set<String> skipDirs = Set.of("legacy", "docs", "target", "tmp", ".git", "node_modules",
                 "build-out", "openspec", ".idea", ".vscode", ".agentscope", ".codebuddy", ".repowise",
                 "builtin-skills",
-                // 构建产物（均已被 .gitignore 忽略、不进发布包）：前端打包输出等为压缩生成物，
-                // 不是可发布源码，扫描只会产生噪音命中（如压缩 JS 中的随机字符串撞上标记词）。
+                // 构建产物：前端打包输出等为压缩生成物，不是可发布源码，
+                // 扫描只会产生噪音命中（如压缩 JS 中的随机字符串撞上标记词）。
                 "dist");
         Set<String> allowedExt = Set.of(".java", ".xml", ".yml", ".yaml", ".properties", ".json",
                 ".ps1", ".bat", ".sh", ".sql", ".ts", ".js", ".html", ".css", ".md");
@@ -70,7 +70,8 @@ class ArchitectureAuthorityTest {
                             return false;
                         }
                         String rel = file.toString().replace(repoRoot.toString(), "");
-                        boolean isPublicGuide = rel.replace('\\', '/').contains("/docs/guide/");
+                        String normalized = rel.replace('\\', '/');
+                        boolean isPublicGuide = normalized.contains("/docs/guide/");
                         for (String seg : rel.split("[/\\\\]")) {
                             if (skipDirs.contains(seg)) {
                                 if (seg.equals("docs") && isPublicGuide) {

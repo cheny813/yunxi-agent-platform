@@ -27,7 +27,7 @@ identity:
   name: 业务数据管理助手           # 必填，展示名
   description: 你是业务专家，用简洁准确的中文回答用户问题。   # 作为系统提示词
 mcp:
-  servers: [mcp-nutrition]        # 订阅 mcp.yml 中 yunxi.mcp.static-servers 的命名服务器
+  servers: [mcp-nutrition]        # 订阅 MCP 目录中的命名服务器（首次引导种子见 mcp.yml 的 yunxi.mcp.nacos.static-servers）
 state:
   store: inmemory
   persist: false
@@ -75,7 +75,7 @@ RAG 由 AgentScope-Java 框架 `io.agentscope.core.rag` 提供，检索结果经
 
 ### 在本框架中的实现
 
-场景识别由**意图引擎**（`io.yunxi.intelligence.IntentEngine`）承载：`yunxi-intelligence` 模块提供一个关键词 → Agent 的极简路由库（`DefaultIntentEngine` 组合多个 `IntentResolver`，内置 `KeywordIntentResolver`），按关键词命中返回 `Intent`（`label` / `confidence` / `targetAgentId`）并路由到目标 Agent。意图引擎已**接入对话请求主链路**：入口织面 `IngressGateway` 在请求未显式指定 `agentId` 时调用 `IntentEngine.resolve(text)` 推断目标 Agent 并回填，从而把「未指定 Agent 的通用请求」路由到合适 Agent；显式指定 `agentId` 的请求优先级更高，不触发意图解析。路由规则经 `yunxi.intent.*` 配置（默认兜底到 `example-assistant`，运营可在 `config/intent.yml` 以 `rules` 增删关键词规则，无需改码）。完整的字段结构与扩展方式见 [15. 意图引擎](./15-intent-engine.md)。
+场景识别由**意图引擎**（`io.yunxi.intelligence.IntentEngine`）承载：`yunxi-intelligence` 模块提供四段式解析管线——文本归一化与槽位抽取 → 候选收窄（Agent 目录 ∩ 租户允许集合）→ 闭集分类（本地决策模型，可选 JEV 增强）→ 决策融合（`HybridIntentEngine` 组合 `IntentResolver` 与 `IntentDecider`，关键词规则为兜底），输出 `IntentResolution`（含标签、置信度、目标 Agent、实体与改写文本）。意图引擎已**接入对话请求主链路**：入口织面 `IngressGateway` 在请求未显式指定 `agentId` 时调用 `IntentEngine.resolve(IntentRequest)` 推断目标 Agent 并回填，从而把「未指定 Agent 的通用请求」路由到合适 Agent；显式指定 `agentId` 的请求优先级更高，不触发意图解析。路由规则经 `yunxi.intent.*` 配置（默认兜底到 `example-assistant`，运营可在 `config/intent.yml` 以 `rules` 增删关键词规则，无需改码），`strategy=keyword` 可回滚为纯关键词路由。完整的字段结构与扩展方式见 [15. 意图引擎](./15-intent-engine.md)。
 
 > yunxi 不维护场景注册表类（`MemoryScene` / `MemorySceneRegistry` / `SceneDetectionService` 均不存在于当前代码），意图引擎当前实现也不产出 `sceneName`；场景化记忆由框架 Harness 统一管理（见下方「场景化记忆」）。
 

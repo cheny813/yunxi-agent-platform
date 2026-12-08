@@ -17,6 +17,7 @@ import org.springframework.stereotype.Component;
 @Component
 public class YunxiChannelRuntimeContextResolver implements ChannelRuntimeContextResolver {
 
+    /** 当前业务富化器为空，直接透传调用方上下文；网关随后覆盖身份字段。 */
     @Override
     public RuntimeContext resolve(ChannelRuntimeContextRequest request) {
         return request.callerContext();

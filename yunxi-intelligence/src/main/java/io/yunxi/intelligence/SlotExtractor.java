@@ -16,8 +16,13 @@ import java.util.regex.Pattern;
  */
 public class SlotExtractor {
 
+    /** 月粒度日期格式化器，用于「上个月 / 本月」的规范化输出。 */
     private static final DateTimeFormatter YEAR_MONTH = DateTimeFormatter.ofPattern("yyyy-MM");
 
+    /**
+     * 内置槽位正则：key 为槽位名（orderId/dateRange/amount/phone/email），value 为匹配正则；
+     * 第一个捕获组作为规范化前的原始值（无捕获组时取整个匹配）。
+     */
     private static final Map<String, String> BUILTIN = Map.ofEntries(
             Map.entry("orderId", "(?:订单号|单号|订单|order)\\s*[:：#]?\\s*([A-Za-z]{0,4}\\d{5,})"),
             Map.entry("dateRange", "(上个月|上月|本月|这个月|今天|今日|昨天|昨日|近\\s*\\d+\\s*天|最近\\s*\\d+\\s*天|过去\\s*\\d+\\s*天)"),
@@ -25,7 +30,9 @@ public class SlotExtractor {
             Map.entry("phone", "(?<![0-9])1[3-9]\\d{9}(?![0-9])"),
             Map.entry("email", "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}"));
 
+    /** 生效的槽位正则：内置槽位被同名配置槽位覆盖后的编译结果。 */
     private final Map<String, Pattern> patterns;
+    /** 注入时钟，用于相对日期的规范化（测试可固定日期）。 */
     private final Clock clock;
 
     /** 以默认系统时钟构造。 */
@@ -66,6 +73,7 @@ public class SlotExtractor {
         return out;
     }
 
+    /** 按槽位类型规范化抽取值：日期对齐注入时钟、手机号去非数字、其余去首尾空白。 */
     private String canonical(String slot, String value) {
         return switch (slot) {
             case "dateRange" -> canonicalDate(value.replaceAll("\\s+", ""));

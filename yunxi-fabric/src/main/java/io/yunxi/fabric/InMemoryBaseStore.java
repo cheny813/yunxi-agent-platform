@@ -20,25 +20,31 @@ import java.util.stream.Collectors;
  */
 public class InMemoryBaseStore implements BaseStore {
 
+    /** 分层键分隔符：segments 与 key 以 "/" 拼接为完整存储键。 */
     private static final String SEP = "/";
 
+    /** 存储表：key=fullKey(segments,key) 拼出的完整键，value=含版本号的存储项。 */
     private final ConcurrentMap<String, StoreItem> storage = new ConcurrentHashMap<>();
 
+    /** 把分层 segments 与 key 拼成完整存储键（segments.join("/") + "/" + key）。 */
     private static String fullKey(List<String> segments, String key) {
         return String.join(SEP, segments) + SEP + key;
     }
 
+    /** 按分层键读取存储项；不存在返回 null。 */
     @Override
     public StoreItem get(List<String> segments, String key) {
         return storage.get(fullKey(segments, key));
     }
 
+    /** 写入存储项并把版本在旧值基础上 +1（首次写入版本为 1）。 */
     @Override
     public void put(List<String> segments, String key, Map<String, Object> value) {
         String fk = fullKey(segments, key);
         storage.compute(fk, (k, v) -> new StoreItem(key, value, v == null ? 1L : v.version() + 1));
     }
 
+    /** 乐观并发写入：当前版本与 expectedVersion 相等才写入并 +1，返回是否成功。 */
     @Override
     public boolean putIfVersion(List<String> segments, String key, Map<String, Object> value, long expectedVersion) {
         String fk = fullKey(segments, key);
@@ -51,6 +57,7 @@ public class InMemoryBaseStore implements BaseStore {
         return true;
     }
 
+    /** 按 segments 前缀检索存储项：offset 为起始偏移，limit<=0 表示不限制条数。 */
     @Override
     public List<StoreItem> search(List<String> segments, int offset, int limit) {
         String prefix = String.join(SEP, segments) + SEP;
@@ -66,6 +73,7 @@ public class InMemoryBaseStore implements BaseStore {
         return new ArrayList<>(matched.subList(from, to));
     }
 
+    /** 按分层键删除存储项。 */
     @Override
     public void delete(List<String> segments, String key) {
         storage.remove(fullKey(segments, key));

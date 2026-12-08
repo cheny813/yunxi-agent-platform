@@ -12,9 +12,12 @@ package io.yunxi.runtime;
  */
 public class AgentSessionBusyException extends RuntimeException {
 
+    /** 被拒绝的会话轮次键，由 (userId, sessionId) 组合派生。 */
     private final String turnKey;
+    /** 拒绝成因：true 表示取锁线程被中断，false 表示锁被其他实例或线程持有。 */
     private final boolean interrupted;
 
+    /** 按轮次键与拒绝成因构造异常。 */
     public AgentSessionBusyException(String turnKey, boolean interrupted) {
         super(interrupted
                 ? "session turn interrupted while acquiring gate: " + turnKey
@@ -23,10 +26,12 @@ public class AgentSessionBusyException extends RuntimeException {
         this.interrupted = interrupted;
     }
 
+    /** 返回被拒绝的会话轮次键。 */
     public String turnKey() {
         return turnKey;
     }
 
+    /** 返回拒绝成因：true 为取锁被中断，false 为锁被其他实例或线程持有。 */
     public boolean isInterrupted() {
         return interrupted;
     }

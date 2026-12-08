@@ -19,10 +19,14 @@ import io.agentscope.harness.agent.sandbox.snapshot.SandboxSnapshotSpec;
  */
 public final class OptionsDrivenSandboxFilesystemSpec extends SandboxFilesystemSpec {
 
+    /** 沙箱客户端选项，包含镜像、工作区根、内存/CPU、端口、网络等参数。 */
     private final SandboxClientOptions clientOptions;
+    /** 工作区规格，承载根路径与注入容器的环境变量。 */
     private final WorkspaceSpec workspaceSpec;
+    /** 快照规格，当前为 noop（不持久化）。 */
     private final SandboxSnapshotSpec snapshotSpec;
 
+    /** 基于已解析的客户端选项、工作区、快照、隔离粒度与执行闸门构造适配层。 */
     public OptionsDrivenSandboxFilesystemSpec(
             SandboxClientOptions clientOptions,
             WorkspaceSpec workspaceSpec,
@@ -38,21 +42,25 @@ public final class OptionsDrivenSandboxFilesystemSpec extends SandboxFilesystemS
         this.executionGuard(executionGuard);
     }
 
+    /** 委托客户端选项创建框架沙箱客户端。 */
     @Override
     protected SandboxClient<?> createClient() {
         return clientOptions.createClient();
     }
 
+    /** 返回沙箱客户端选项。 */
     @Override
     protected SandboxClientOptions clientOptions() {
         return clientOptions;
     }
 
+    /** 返回快照规格。 */
     @Override
     protected SandboxSnapshotSpec snapshotSpec() {
         return snapshotSpec;
     }
 
+    /** 返回工作区规格。 */
     @Override
     protected WorkspaceSpec workspaceSpec() {
         return workspaceSpec;

@@ -34,6 +34,12 @@ class ShardN2CooperationTest {
     private static final String SERVICE = "yunxi-runtime";
 
     private NacosBackedShardResolver resolverFor(String instanceKey, Instance... instances) throws Exception {
+        // 分片环只纳入健康启用实例（发挥 Nacos 心跳能力），测试桩须显式声明健康。
+        for (Instance inst : instances) {
+            when(inst.isHealthy()).thenReturn(true);
+            when(inst.isEnabled()).thenReturn(true);
+            when(inst.getWeight()).thenReturn(1.0);
+        }
         NamingService naming = mock(NamingService.class);
         when(naming.getAllInstances(SERVICE)).thenReturn(List.of(instances));
         InstanceIdentity identity = mock(InstanceIdentity.class);

@@ -11,6 +11,7 @@ import io.yunxi.runtime.AgentLookup;
  */
 public class FrameworkAgentLookup implements AgentLookup {
 
+    /** 框架协议层 Agent 注册表（进程内 Agent 唯一真相源）。 */
     private final AguiAgentRegistry registry;
 
     /** 收口到框架协议层注册表（进程内 Agent 唯一真相源）。 */
@@ -18,9 +19,13 @@ public class FrameworkAgentLookup implements AgentLookup {
         this.registry = registry;
     }
 
-    /** 按 agentId 取出 Agent；未注册时返回 {@code null}。注册进注册表的均为 HarnessAgent，转型安全。 */
+    /** 按 agentId 取出 Agent；未注册或入参为 null 时返回 {@code null}。注册进注册表的均为 HarnessAgent，转型安全。 */
     @Override
     public HarnessAgent get(String agentId) {
+        // 框架注册表底层是 ConcurrentHashMap，不接受 null 键；null 入参按「未注册」语义归一返回 null。
+        if (agentId == null) {
+            return null;
+        }
         // 注册进 AguiAgentRegistry 的均为 HarnessAgent（经 AgentConfigurer 构建），故此处转型安全。
         return (HarnessAgent) registry.getAgent(agentId).orElse(null);
     }

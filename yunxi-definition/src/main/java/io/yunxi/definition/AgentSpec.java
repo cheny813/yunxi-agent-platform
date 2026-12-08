@@ -54,7 +54,7 @@ public record AgentSpec(
             /** 逐键透传的请求体扩展字段；键不得空白，值不得为 null。 */
             Map<String, Object> extraBody) {}
 
-    /** 兼容构造：既有定义文件不声明 intent / a2ui / generate 段时保持为零迁移。 */
+    /** 定义文件未声明 intent / a2ui / generate 段时使用的构造，这三项置 null 由装配点按默认处理。 */
     public AgentSpec(
             Identity identity,
             SkillConfig skill,
@@ -69,7 +69,7 @@ public record AgentSpec(
         this(identity, skill, mcp, state, permission, toolkit, subagents, sandbox, schedule, plan, null, null, null);
     }
 
-    /** 兼容构造：既有定义文件不声明 a2ui / generate 段时保持为零迁移。 */
+    /** 定义文件未声明 a2ui / generate 段时使用的构造，这两项置 null 由装配点按默认处理。 */
     public AgentSpec(
             Identity identity,
             SkillConfig skill,
@@ -85,7 +85,7 @@ public record AgentSpec(
         this(identity, skill, mcp, state, permission, toolkit, subagents, sandbox, schedule, plan, intent, null, null);
     }
 
-    /** 兼容构造：既有定义文件不声明 a2ui / generate 段时保持为零迁移。 */
+    /** 定义文件已声明 a2ui、未声明 generate 段时使用的构造，generate 置 null 由装配点按默认处理。 */
     public AgentSpec(
             Identity identity,
             SkillConfig skill,
@@ -102,7 +102,7 @@ public record AgentSpec(
         this(identity, skill, mcp, state, permission, toolkit, subagents, sandbox, schedule, plan, intent, a2ui, null);
     }
 
-    /** 兼容构造：既有定义文件不声明 plan 段时保持为零迁移。 */
+    /** 定义文件未声明 plan 段时使用的构造，plan 置 null 由装配点按默认处理。 */
     public AgentSpec(
             Identity identity,
             SkillConfig skill,
@@ -116,7 +116,7 @@ public record AgentSpec(
         this(identity, skill, mcp, state, permission, toolkit, subagents, sandbox, schedule, null);
     }
 
-    /** 兼容构造：既有定义文件不声明调度段与 plan 段时保持为零迁移。 */
+    /** 定义文件未声明 schedule / plan 段时使用的构造，这两项置 null 由装配点按默认处理。 */
     public AgentSpec(
             Identity identity,
             SkillConfig skill,
@@ -129,6 +129,7 @@ public record AgentSpec(
         this(identity, skill, mcp, state, permission, toolkit, subagents, sandbox, null, null);
     }
 
+    /** Agent 身份三元组：唯一标识 + 展示名 + 职责描述（后者同时作为系统提示词来源）。 */
     public record Identity(
             /** Agent 唯一标识，同一配置中心内寻址键。 */
             String agentId,
@@ -148,7 +149,14 @@ public record AgentSpec(
      * </ul>
      */
     public enum SkillMode {
-        ALL, WHITELIST, BLACKLIST, NONE
+        /** 所有技能可见（含 MUSE 动态生成），框架默认。 */
+        ALL,
+        /** 只允许列表内技能；仅适用于明确不启用 MUSE 的静态 Agent。 */
+        WHITELIST,
+        /** 排除列表内技能、保留其余（含 MUSE 生成），自进化 Agent 表达场景专精的方式。 */
+        BLACKLIST,
+        /** 显式零技能，不注册技能加载工具。 */
+        NONE
     }
 
     /**
@@ -161,7 +169,7 @@ public record AgentSpec(
      * 它进化出的技能自己永远加载不了，飞轮死亡。故「场景专精」只能表达为排除式（BLACKLIST），白名单仅适用于
      * 明确不启用 MUSE 的静态 Agent。</p>
      *
-     * <p>缺省（skillMode 不声明，即 null）：skills 为空列表 / null 视为 {@code ALL}（沿用框架默认全开，零回归）；
+     * <p>缺省（skillMode 不声明，即 null）：skills 为空列表 / null 视为 {@code ALL}（沿用框架默认全开）；
      * skills 非空视为 {@code BLACKLIST}（排除式，保飞轮，安全兜底——不可逆的「杀飞轮」优先于可逆的「多暴露噪音」）。</p>
      */
     public record SkillConfig(
@@ -305,7 +313,7 @@ public record AgentSpec(
              */
             Integer maxConcurrentSandboxes) {
 
-        /** 兼容构造：未声明并发上限时缺省为 null（→ 串行化）。 */
+        /** 定义文件未声明沙箱并发上限时使用的构造，maxConcurrentSandboxes 置 null 由装配点按串行化处理。 */
         public SandboxConfig(String backend, String image, String workspaceRoot,
                 Map<String, String> environment, Long memorySizeBytes, Long cpuCount,
                 List<Integer> exposedPorts, String network, List<String> additionalRunArgs,
@@ -349,7 +357,7 @@ public record AgentSpec(
      * <p>{@code hint} 是作者为意图分类显式提供的短卡片（一句话职责，如「饮食记录助手：识别点餐与热量查询」）。
      * 分类卡片派生时优先于从 {@code identity.description} 自动派生的首句卡片——description 同时是系统提示词
      * 全文，其首句未必适合做分类依据；hint 允许作者用「这个 Agent 承接什么请求」的精确表述提升分类精度。
-     * 未声明（intent 为 null）或 hint 为空白时一律回落自动派生，旧定义文件零迁移。</p>
+     * 未声明（intent 为 null）或 hint 为空白时一律回落自动派生，由装配点按默认处理。</p>
      */
     public record IntentConfig(
             /** 意图分类短卡片；为空时从 identity.description 首句自动派生。 */
@@ -380,17 +388,23 @@ public record AgentSpec(
             /** 触发用户标识，仅用于日志标识，不作为身份凭据。 */
             String triggerUserId,
             /** 调度归属租户，用于多租户隔离与配额计量。 */
-            String tenantId) {
+            String tenantId,
+            /**
+             * 结果投递 webhook 地址（可选，http/https）；非空时每次触发终态以 JSON POST 到该地址
+             * （群机器人 webhook 直接可用），发送失败 fail-observable 不影响调度执行。空 = 不推送，
+             * 结果仅落调度执行记录。
+             */
+            String webhookUrl) {
 
         /** 周期任务最小间隔（毫秒），定义平面与装配点共用同一常量。 */
         public static final long MIN_INTERVAL_MILLIS = 1000L;
 
-        /** 兼容构造：既有定义文件不声明租户维度。 */
+        /** 定义文件未声明调度租户维度时使用的构造，tenantId 置 null、webhookUrl 置 null 由装配点按默认处理。 */
         public ScheduleConfig(
                 String mode, String cron, Long rateMillis, Long delayMillis,
                 Long initialDelayMillis, String zoneId, String prompt, String triggerUserId) {
             this(mode, cron, rateMillis, delayMillis, initialDelayMillis, zoneId,
-                    prompt, triggerUserId, null);
+                    prompt, triggerUserId, null, null);
         }
     }
 
@@ -426,10 +440,12 @@ public record AgentSpec(
             boolean valid,
             /** 错误明细；通过时为空列表。 */
             List<String> errors) {
+        /** 校验通过的空错误结果。 */
         public static ValidationResult ok() {
             return new ValidationResult(true, List.of());
         }
 
+        /** 校验失败结果：携带错误明细。 */
         public static ValidationResult fail(List<String> errors) {
             return new ValidationResult(false, errors);
         }

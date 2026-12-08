@@ -190,7 +190,7 @@ $env:DASHSCOPE_API_KEY = "sk-你的真实Key"
 # 以下变量仅在手动 spring-boot:run 时需要（脚本会自行注入）：
 # $env:OPENAI_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 # $env:OPENAI_API_KEY = $env:DASHSCOPE_API_KEY
-# $env:YUNXI_SECURITY_USER_PASSWORD = "yunxi-dev-pass"   # 与前端 Vite 代理硬编码口令一致
+# $env:YUNXI_SECURITY_USER_PASSWORD = "yunxi-dev-pass"   # 本地 dev 口令；BFF 未配应用凭证时回退同一口令
 
 # Redis（docker compose 已按 redis.yml 默认值拉起，无需改）
 # $env:REDIS_HOST = "localhost"; $env:REDIS_PORT = 6379; $env:REDIS_PASSWORD = "redispass"
@@ -206,11 +206,12 @@ Redis 连接参数以 `yunxi-config/src/main/resources/config/redis.yml` 为唯�
 
 ### 2. 初始化数据库（仅可选 MCP 服务需要）
 
-> **yunxi 平台本身不连接 MySQL**：会话状态、跨实例锁等运行时数据走 Redis（由 `yunxi-config/src/main/resources/config/redis.yml` 以 `spring.data.redis` 前缀配置），无需任何数据库表结构即可启动并对话（轨迹存储仅有内存实现，见 [14. 可观测](./14-observability.md)）。
-> `deploy/infra` 编排中的 MySQL 容器仅服务于**可选的** `mcp-nutrition` MCP 服务（配套项目 `yunxi-mcp-servers` 的独立 Java 进程），库名 `yunxi_nutrition`。
+> **yunxi 平台默认连接 MySQL**：ConfigCenter 的唯一真相源在 MySQL（`yunxi.config.backend=mysql`，库 `yunxi_agent_platform`）；会话状态、跨实例锁等运行时数据走 Redis（`yunxi-config/src/main/resources/config/redis.yml` 以 `spring.data.redis` 前缀配置）。轨迹由平台采集桥写入 `TraceStore`（standalone 内存实现、cluster 的 `RedisTraceStore`），管理端经 `/v1/admin/traces` 查询，见 [14. 可观测](./14-observability.md)。
+> `deploy/infra` 编排中的 MySQL 容器同时服务于平台 ConfigCenter（库 `yunxi_agent_platform`）与**可选的** `mcp-nutrition` MCP 服务（配套项目 `yunxi-mcp-servers` 的独立 Java 进程，库 `yunxi_nutrition`）。
 
-- **仅当启用 mcp-nutrition 时**：执行 `deploy/infra/init/nutrition-schema.sql` 初始化脚本（建 `yunxi_nutrition` 库及菜品 / 食材 / 营养素表，与平台运行时无关）；MySQL 容器已在 `docker compose up -d` 时自动挂载该脚本完成初始化。
-- **不运行 mcp-nutrition 时**：跳过本步骤，平台照常工作。
+- **平台必需**：MySQL 容器须就绪，`yunxi_agent_platform` 库与 ConfigCenter 表由 `deploy/infra/init/config-center-schema.sql` 初始化；数据库不可达时应用启动 fail-fast。
+- **仅当启用 mcp-nutrition 时**：准备 `deploy/infra/init/nutrition-schema.sql`（建 `yunxi_nutrition` 库及菜品 / 食材 / 营养素表，服务于可选的独立 MCP 进程）；MySQL 容器已在 `docker compose up -d` 时自动挂载该脚本完成初始化。
+- **不运行 mcp-nutrition 时**：忽略营养库脚本即可，平台仍依赖 ConfigCenter 的 MySQL 库。
 
 ---
 
@@ -233,7 +234,7 @@ yunxi Agent Platform 已整合为单体服务（yunxi-app，端口 40001）。**
 ```
 
 脚本行为要点：
-- 启动前**强制释放目标端口**（含前端 5173，`-Web` 时），避免旧实例占用导致 vite 静默跳到 5174；
+- 启动前**强制释放目标端口**（含前端 5173，`-Web` 时），避免旧实例占用导致 vite 静默跳到相邻端口；
 - 后台模式日志写入 `tmp/app<Port>.log`（默认 `tmp/app40001.log`），实时跟踪：`Get-Content -Encoding UTF8 -Wait -Tail 50 tmp/app40001.log`；
 - 启动完成打印后端地址与管理员口令（默认 dev 口令 `yunxi-dev-pass`）；
 - 停止后端：`Get-NetTCPConnection -LocalPort 40001 | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force }`。
@@ -250,18 +251,18 @@ mvn spring-boot:run -pl yunxi-app      # 默认端口 40001；自定义加 -Dspr
 
 ### 体验前端（yunxi-nutritionist-web，可选）
 
-前端是 **独立 Vite 工程**（后端 JAR 不含页面），监听 `http://localhost:5173`，对应平台侧 `resident-nutrition-assistant` Agent。两种启动方式：
+前端是 **独立 Vite 工程 + 自有 Node BFF**（后端 JAR 不含页面），监听 `http://localhost:5173`，对应平台侧 `resident-nutrition-assistant` Agent。两种启动方式：
 
-1. **随后端一并拉起（Windows 推荐）**：`.\start-yunxi.ps1 -Web` —— 自动 `npm install` 并拉起 vite dev server，脚本会在结束时打印前端地址。
+1. **随后端一并拉起（Windows 推荐）**：`.\start-yunxi.ps1 -Web` —— 自动 `npm install` 并拉起 BFF dev server，脚本会在结束时打印前端地址。
 2. **单独启动**：
    ```powershell
    cd yunxi-nutritionist-web
    npm install
-   npm run dev          # http://localhost:5173
+   npm run dev          # BFF + Vite middleware，http://localhost:5173
    # 或直接用仓库脚本（自动释放 5173）：.\start-yunxi-web.ps1
    ```
 
-**前置条件**：前端 Vite 代理把 `/api` / `/v1` 转发到后端（默认 `localhost:40001`），**后端必须先启动**，否则页面能打开但对话/配置请求失败。自定义后端端口时用 `BACKEND_PORT` 环境变量覆盖。用 `http://localhost:5173`（不是 https）；不加 `-Web` 时 5173 连不上是预期，不是后端故障。详见 [`yunxi-nutritionist-web/README.md`](../../yunxi-nutritionist-web/README.md)。
+**前置条件**：浏览器只访问本工程的同源 BFF，由 BFF 注入应用凭证后把 `/api` / `/v1` / `/js` 转发到后端（默认 `localhost:40001`），**后端必须先启动**；凭证不下发浏览器。dev 未配置应用凭证时回退 Basic 演示凭据，生产 `npm start` 缺少凭证直接启动失败。可用 `BACKEND_HOST` / `BACKEND_PORT` / `YUNXI_BACKEND_URL` 覆盖后端地址。用 `http://localhost:5173`（不是 https）；不加 `-Web` 时 5173 连不上是预期，不是后端故障。详见 [`yunxi-nutritionist-web/README.md`](../../yunxi-nutritionist-web/README.md)。
 
 ---
 
@@ -349,7 +350,7 @@ A: 用脚本启动会**自动结束**占用目标端口的旧实例，无需手�
 
 **Q: 后端起来了，但页面能打开、对话报 401？**
 
-A: 口令不一致。脚本会强制注入 `YUNXI_SECURITY_USER_PASSWORD=yunxi-dev-pass`，前端 Vite 代理也硬编码同一口令；若你手动启动后端并改过该变量，请改回一致值。请求示例里的 `-u admin:yunxi-dev-pass` 需与启动输出打印的口令一致。
+A: 分两种情况：dev 未配置应用凭证时，BFF 回退注入 `admin` / `yunxi-dev-pass`；若你手动启动后端并改过 `YUNXI_SECURITY_USER_PASSWORD`，请用 `YUNXI_UI_USER` / `YUNXI_UI_PASSWORD` 同步给 BFF。真实第三方形态应在管理控制台注册应用、创建凭证，并配置 `YUNXI_APP_ID` / `YUNXI_APP_KEY_ID` / `YUNXI_APP_SECRET`，由 BFF 注入凭证三头，浏览器不持密。请求示例里的 `-u admin:yunxi-dev-pass` 需与启动输出打印的口令一致。
 
 **Q: 后端起来了，但对话报模型错误 / `EXECUTION_ERROR`？**
 
@@ -357,7 +358,7 @@ A: 密钥问题。`start-yunxi.ps1` 内置 dev key 仅供本地体验；真实�
 
 **Q: 数据库连接失败？**
 
-A: yunxi 平台运行时不连 MySQL，仅可选 MCP 服务（mcp-nutrition）需要；检查其容器是否启动。
+A: 平台默认连接 MySQL（ConfigCenter 库 `yunxi_agent_platform`），先确认 MySQL 容器就绪；可选的 mcp-nutrition 另用 `yunxi_nutrition` 库。
 
 **Q: Redis 连接失败？**
 

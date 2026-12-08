@@ -16,6 +16,7 @@ import reactor.core.publisher.Mono;
  */
 public class InMemoryMcpDirectory implements McpDirectory {
 
+    /** MCP 服务器定义表：key=服务器名称，value=声明式定义。 */
     private final Map<String, McpServerSpec> specs = new ConcurrentHashMap<>();
 
     /**
@@ -25,14 +26,19 @@ public class InMemoryMcpDirectory implements McpDirectory {
      */
     private final Map<String, ReconnectingMcpClientWrapper> clientCache = new ConcurrentHashMap<>();
 
+    /** 是否启用跨 Agent 共享连接：true 按 serverName 复用 clientCache，false 每次新建连接。 */
     private final boolean clientCacheEnabled;
+    /** 注销定义时是否驱逐并关闭共享连接：true 表示「定义删除即连接删除」。 */
     private final boolean evictOnUnregister;
+    /** 真实客户端构建函数：默认走 buildRaw（McpClientBuilder），测试可注入替身。 */
     private final java.util.function.Function<McpServerSpec, McpClientWrapper> rawClientFactory;
 
+    /** 默认构造：启用共享连接缓存，注销时驱逐连接。 */
     public InMemoryMcpDirectory() {
         this(true, true);
     }
 
+    /** 指定共享与驱逐开关的构造（真实客户端仍由 buildRaw 构建）。 */
     public InMemoryMcpDirectory(boolean clientCacheEnabled, boolean evictOnUnregister) {
         this(clientCacheEnabled, evictOnUnregister, null);
     }
@@ -77,10 +83,14 @@ public class InMemoryMcpDirectory implements McpDirectory {
         return List.copyOf(specs.values());
     }
 
+    /**
+     * 返回该定义的客户端包装：默认每 serverName 复用一个真实连接并返回非持有委托包装；
+     * clientCacheEnabled=false 时每次新建独立真实连接。
+     */
     @Override
     public McpClientWrapper buildClient(McpServerSpec spec) {
         if (!clientCacheEnabled) {
-            // 兼容旧语义：每次新建真实连接（不共享）
+            // clientCacheEnabled=false：每次新建真实连接（不共享）
             return new ReconnectingMcpClientWrapper(spec.name(), () -> rawClientFactory.apply(spec));
         }
         // 每 serverName 只建一个真实连接（computeIfAbsent 保证），返回非持有委托包装。
@@ -137,49 +147,59 @@ public class InMemoryMcpDirectory implements McpDirectory {
      */
     private static final class SharedMcpClientWrapper extends McpClientWrapper {
 
+        /** 被委托的真实共享连接包装（连接所有权归外层 clientCache）。 */
         private final McpClientWrapper delegate;
 
+        /** 以真实包装构造，客户端名取 delegate 的名称。 */
         SharedMcpClientWrapper(McpClientWrapper delegate) {
             super(delegate.getName());
             this.delegate = delegate;
         }
 
+        /** 委托真实连接的初始化。 */
         @Override
         public Mono<Void> initialize() {
             return delegate.initialize();
         }
 
+        /** 委托真实连接的工具列举。 */
         @Override
         public Mono<List<McpSchema.Tool>> listTools() {
             return delegate.listTools();
         }
 
+        /** 委托真实连接的工具调用（无 meta）。 */
         @Override
         public Mono<McpSchema.CallToolResult> callTool(String toolName, Map<String, Object> arguments) {
             return delegate.callTool(toolName, arguments);
         }
 
+        /** 委托真实连接的工具调用（带 meta）。 */
         @Override
         public Mono<McpSchema.CallToolResult> callTool(
                 String toolName, Map<String, Object> arguments, Map<String, Object> meta) {
             return delegate.callTool(toolName, arguments, meta);
         }
 
+        /** 委托真实连接的缓存工具查询。 */
         @Override
         public McpSchema.Tool getCachedTool(String toolName) {
             return delegate.getCachedTool(toolName);
         }
 
+        /** 委托真实连接的初始化状态查询。 */
         @Override
         public boolean isInitialized() {
             return delegate.isInitialized();
         }
 
+        /** 委托真实连接的 meta 透传开关查询。 */
         @Override
         public boolean isPropagateMeta() {
             return delegate.isPropagateMeta();
         }
 
+        /** 委托真实连接的 meta 透传开关设置。 */
         @Override
         public void setPropagateMeta(boolean propagateMeta) {
             delegate.setPropagateMeta(propagateMeta);

@@ -37,11 +37,13 @@ public class RedisScheduledRequestStore implements ScheduledRequestStore {
     /** 平台 Redis 模板延迟提供者。 */
     private final ObjectProvider<StringRedisTemplate> redisProvider;
 
+    /** 注入 JSON 序列化器与 Redis 模板提供者构造集群存储。 */
     public RedisScheduledRequestStore(ObjectMapper mapper, ObjectProvider<StringRedisTemplate> redisProvider) {
         this.mapper = mapper;
         this.redisProvider = redisProvider;
     }
 
+    /** 把请求定义序列化为 JSON 写入共享 Hash；Redis 不可用/序列化失败仅 WARN。 */
     @Override
     public void put(String agentId, ScheduledJobRequest request) {
         StringRedisTemplate redis = redisProvider.getIfAvailable();
@@ -55,6 +57,7 @@ public class RedisScheduledRequestStore implements ScheduledRequestStore {
         }
     }
 
+    /** 从共享 Hash 读取并反序列化请求；不存在或失败返回 null（fail-open）。 */
     @Override
     public ScheduledJobRequest get(String agentId) {
         StringRedisTemplate redis = redisProvider.getIfAvailable();
@@ -70,6 +73,7 @@ public class RedisScheduledRequestStore implements ScheduledRequestStore {
         }
     }
 
+    /** 从共享 Hash 删除请求，返回是否确实删除；失败返回 false（fail-open）。 */
     @Override
     public boolean remove(String agentId) {
         StringRedisTemplate redis = redisProvider.getIfAvailable();
@@ -84,6 +88,7 @@ public class RedisScheduledRequestStore implements ScheduledRequestStore {
         }
     }
 
+    /** 快照遍历共享 Hash 全部条目（key=agentId，value=请求定义）；单条反序列化失败整体 WARN 退出。 */
     @Override
     public void forEach(BiConsumer<String, ScheduledJobRequest> consumer) {
         StringRedisTemplate redis = redisProvider.getIfAvailable();
@@ -102,6 +107,7 @@ public class RedisScheduledRequestStore implements ScheduledRequestStore {
         }
     }
 
+    /** 返回共享 Hash 中请求定义数量；Redis 不可用/失败返回 0。 */
     @Override
     public int size() {
         StringRedisTemplate redis = redisProvider.getIfAvailable();
@@ -117,6 +123,7 @@ public class RedisScheduledRequestStore implements ScheduledRequestStore {
         }
     }
 
+    /** 删除整个共享 Hash（shutdown 用）；失败仅 WARN。 */
     @Override
     public void clear() {
         StringRedisTemplate redis = redisProvider.getIfAvailable();

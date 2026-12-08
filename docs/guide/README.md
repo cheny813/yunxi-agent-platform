@@ -34,7 +34,8 @@
 ├── 16. 统一入口网关  → 网关分层、职责边界、多协议接入（含 IM 渠道网关 16.8）与身份注入
 ├── 17. 统一执行引擎  → 调用编排、协议边界与阶段状态
 ├── 18. Text2SQL 业务示例  → 业务 Agent 端到端设计与验证
-└── 19. 端口规划      → 端口分配与冲突规避
+├── 19. 端口规划      → 端口分配与冲突规避
+└── 20. 第三方应用接入 → 凭证创建/轮换/调用，含 secret 丢失处置
 ```
 
 ### 不同角色的阅读建议
@@ -93,6 +94,7 @@
 | [17. 统一执行引擎](./17-execution-engine.md) | 调用编排、协议边界、内部组件与阶段状态机 | 15 分钟 |
 | [18. Text2SQL 业务 Agent](./18-text2sql-assistant.md) | Text2SQL 业务 Agent 的启用、工作流与端到端验证 | 15 分钟 |
 | [19. 端口规划](./19-端口规划.md) | 端口分配、冲突规避与规划 | 10 分钟 |
+| [20. 第三方应用接入](./20-third-party-integration.md) | 凭证创建 / 轮换 / 调用、secret 丢失处置、Web BFF 持密边界 | 15 分钟 |
 
 ---
 
@@ -132,7 +134,7 @@
 → 查看 [15. 意图引擎](./15-intent-engine.md)；当前为关键词路由，未命中任何关键词时回退到 `defaultAgentId`，无 LLM 分类、不存在分类超时；扩展分类能力可新增 `IntentResolver` 实现并注册进 `DefaultIntentEngine`
 
 **我要调整技能剪枝策略（含"只有一个人在用"的技能怎么办）**
-→ 查看 [10. 技能系统 - 画像驱动的剪枝判据（设计态）](./10-skills.md#画像驱动的剪枝判据设计态未接入) 与 [06. 配置指南 - MUSE 配置](./06-configuration.md#muse-配置)
+→ 查看 [10. 技能系统 - 画像驱动的剪枝判据](./10-skills.md#画像驱动的剪枝判据) 与 [06. 配置指南 - MUSE 配置](./06-configuration.md#muse-配置)
 
 **我改了权限规则但调用仍被拒**
 → 查看 [06. 配置指南 - 权限规则变更的生效范围](./06-configuration.md#权限规则变更的生效范围)
@@ -147,7 +149,7 @@
 - **代码仓库**: 各模块代码和详细实现
 - **开发规范**: [11. 最佳实践](./11-best-practices.md) 与 `CONTRIBUTING.md`（提交/分支规范）
 - **运行时技能**: `.agentscope/workspace/skills/` 为框架 Layer3 全局技能目录——内置技能 `SKILL.md` 由 `ClasspathSkillRepository` 从 jar 零复制加载（Layer2），此处仅物化内置技能的 `tests/` 供 MUSE 评估器执行（`yunxi.muse.builtin-export-dir`），MUSE 演进技能写回并覆盖内置
-- **MUSE 自进化引擎**: 详见 [10. 技能系统 - MUSE 自进化引擎](./10-skills.md#muse-自进化引擎)（含 [画像驱动的剪枝判据（设计态）](./10-skills.md#画像驱动的剪枝判据设计态未接入)）与 [06. 配置指南 - MUSE 配置](./06-configuration.md#muse-配置)；模块实现见 [yunxi-intelligence 模块说明](./05-modules.md)
+- **MUSE 自进化引擎**: 详见 [10. 技能系统 - MUSE 自进化引擎](./10-skills.md#muse-自进化引擎)（含 [画像驱动的剪枝判据](./10-skills.md#画像驱动的剪枝判据)）与 [06. 配置指南 - MUSE 配置](./06-configuration.md#muse-配置)；模块实现见 [yunxi-intelligence 模块说明](./05-modules.md)
 - **实战示例：食谱生成智能体**: 完整后端协作、MCP 协议与前端设计见 [07. 开发指南 - 实战示例](./07-development.md#实战示例食谱生成智能体)；官方示例与学习资源见同章 [官方示例与学习资源](./07-development.md#官方示例与学习资源) 小节
 
 ---

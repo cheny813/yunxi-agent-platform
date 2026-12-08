@@ -25,12 +25,12 @@ import java.util.List;
  *   <li>同名段重复声明直接失败，而不是静默取后者——否则前一份限制被无声覆盖。</li>
  * </ul>
  *
- * <p>严格性只适用于「人写的输入」这一侧（当前是随发布包交付的定义文件；若将来开放上传入口同样适用）。
- * 共享存储中已存定义的反序列化不走本入口：滚动升级期间新旧版本会互读对方写入的定义，那边必须保持宽松，
- * 否则新版本新增字段会让旧实例整个定义解析失败。
+ * <p>严格性只适用于「人写的输入」这一侧（即随发布包交付的定义文件）。
+ * 共享存储中定义的反序列化不走本入口，由配置中心按宽松策略解析。
  */
 public final class AgentSpecYamlReader {
 
+    /** 严格模式 YAML 解析器：遇未知字段或重复字段直接失败，避免人写配置静默失效。 */
     private static final ObjectMapper MAPPER = new ObjectMapper(new YAMLFactory())
             .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, true)
             .configure(JsonParser.Feature.STRICT_DUPLICATE_DETECTION, true);

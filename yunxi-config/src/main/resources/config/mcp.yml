@@ -1,10 +1,10 @@
-# MCP 动态注册「配置中心」：第三方或自研（yunxi-mcp-servers）MCP 服务均在此声明，启动期由
-# NacosMcpRegistrationSource.seedLocalServers 动态注入内存权威目录 McpDirectory，Agent 构建期按名解析。
-# Nacos 未启用（默认）时即本地内存目录；启用 yunxi.mcp.nacos.enabled=true 后该列表作为 Nacos 快照种子。
+# MCP 动态注册「配置中心」：Nacos 为必备基础设施，全量快照是唯一真相源，连接/发布失败即启动失败。
+# 启动期由 NacosMcpRegistrationSource 读 Nacos dataId 全量快照注入内存权威目录 McpDirectory；
+# 快照为空时用下方 static-servers 中 enabled 项首次引导并发布，之后 Nacos 是唯一来源。
 yunxi:
   mcp:
     nacos:
-      # 本地种子服务器列表（Nacos 关闭时即唯一来源；Nacos 开启时作为初始快照）。
+      # 首次引导种子列表（仅 Nacos 快照为空时生效；之后以 Nacos 为准）。
       # 名称须与 agent 定义中 mcp.servers 订阅名一致（如 nutritionist 订阅 nutrition-mcp）。
       static-servers:
         - name: nutrition-mcp

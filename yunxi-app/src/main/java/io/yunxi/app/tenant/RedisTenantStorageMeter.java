@@ -20,28 +20,36 @@ import org.springframework.stereotype.Component;
 @Component
 public class RedisTenantStorageMeter implements TenantStorageMeter {
 
+    /** 计量降级/软告警日志入口。 */
     private static final Logger log = LoggerFactory.getLogger(RedisTenantStorageMeter.class);
+    /** 存储计量计数键模板：%s 替换为 tenantId。 */
     private static final String STORAGE_KEY = "yunxi:tenant-storage:%s";
 
+    /** 租户配额配置：用于解析 storageBytesLimit 软阈值。 */
     private final TenantQuotaProperties properties;
+    /** 平台 Redis 模板延迟提供者：缺失时 fail-open。 */
     private final ObjectProvider<StringRedisTemplate> redisProvider;
 
+    /** 注入配额配置与 Redis 提供者构造计量器。 */
     public RedisTenantStorageMeter(TenantQuotaProperties properties,
             ObjectProvider<StringRedisTemplate> redisProvider) {
         this.properties = properties;
         this.redisProvider = redisProvider;
     }
 
+    /** 记录一次写入：计量计数 +1。 */
     @Override
     public void recordWrite(String tenantId) {
         adjust(tenantId, 1L);
     }
 
+    /** 记录一次删除：计量计数 -1。 */
     @Override
     public void recordDelete(String tenantId) {
         adjust(tenantId, -1L);
     }
 
+    /** 调整计量计数并做软阈值告警；tenant 为空/Redis 缺失/异常时 fail-open。 */
     private void adjust(String tenantId, long delta) {
         if (tenantId == null) {
             return;
@@ -66,6 +74,7 @@ public class RedisTenantStorageMeter implements TenantStorageMeter {
         }
     }
 
+    /** 按 tenantId 构造计量计数键。 */
     private static String storageKey(String tenantId) {
         return String.format(STORAGE_KEY, tenantId);
     }

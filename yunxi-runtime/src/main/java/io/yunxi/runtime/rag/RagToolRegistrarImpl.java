@@ -17,14 +17,18 @@ import org.springframework.stereotype.Component;
 @ConditionalOnProperty(name = "yunxi.rag.enabled", havingValue = "true", matchIfMissing = true)
 public class RagToolRegistrarImpl implements RagToolRegistrar {
 
+    /** 日志器，记录检索工具未就绪告警与注册成功信息。 */
     private static final Logger log = LoggerFactory.getLogger(RagToolRegistrarImpl.class);
 
+    /** 检索工具提供者，未启用 RAG 时无可用 bean。 */
     private final ObjectProvider<RagRetrieveTool> retrieveToolProvider;
 
+    /** 基于检索工具提供者构造注册器。 */
     public RagToolRegistrarImpl(ObjectProvider<RagRetrieveTool> retrieveToolProvider) {
         this.retrieveToolProvider = retrieveToolProvider;
     }
 
+    /** 创建 rag 工具组并把检索工具注册进去；工具未就绪时跳过。 */
     @Override
     public void registerTools(Toolkit toolkit) {
         RagRetrieveTool retrieveTool = retrieveToolProvider.getIfAvailable();

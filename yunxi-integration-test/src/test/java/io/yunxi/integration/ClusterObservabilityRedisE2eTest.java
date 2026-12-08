@@ -67,7 +67,7 @@ class ClusterObservabilityRedisE2eTest {
         RedisTraceStore storeA = new RedisTraceStore(new ObjectMapper(), provider);
         RedisTraceStore storeB = new RedisTraceStore(new ObjectMapper(), provider);
         String traceId = testId + "-trace-1";
-        TraceRecord record = new TraceRecord(traceId, "u1", "s1", Instant.now(),
+        TraceRecord record = new TraceRecord(traceId, "u1", "", "s1", Instant.now(),
                 List.of(Map.of("span", "invoke_agent")));
 
         storeA.record(record);

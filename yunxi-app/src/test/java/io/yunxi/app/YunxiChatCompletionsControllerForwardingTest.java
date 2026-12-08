@@ -20,7 +20,7 @@ import io.yunxi.ingress.ShardForwarder;
 import io.yunxi.runtime.AgentLookup;
 import io.yunxi.runtime.ExecutionFacade;
 import io.yunxi.runtime.ProtocolUserIdResolver;
-import io.yunxi.runtime.TenantAgentAllocationService;
+import io.yunxi.runtime.IngressGate;
 import io.yunxi.runtime.tenant.TenantConfig;
 import io.yunxi.runtime.tenant.TenantLifecycleService;
 import io.yunxi.runtime.tenant.TenantResolver;
@@ -36,7 +36,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 /**
  * ChatCompletions 入口分片转发接线：non-owned model（agent）经 {@link ShardForwarder} 转发至 owner；
- * 本轮仅非流式转发（流式经 stream 端点，留待后续 task）。
+ * 当前仅非流式转发（流式经 stream 端点）。
  */
 @ExtendWith(MockitoExtension.class)
 class YunxiChatCompletionsControllerForwardingTest {
@@ -49,19 +49,19 @@ class YunxiChatCompletionsControllerForwardingTest {
     @Mock ExecutionFacade executionFacade;
     @Mock AgentLookup agentLookup;
     @Mock ProtocolUserIdResolver userIdResolver;
-    @Mock TenantAgentAllocationService allocation;
     @Mock TenantResolver tenantResolver;
     @Mock TenantConfig tenantConfig;
     @Mock TenantLifecycleService tenantLifecycleService;
     @Mock ShardForwarder forwarder;
+    @Mock IngressGate ingressGate;
 
     private YunxiChatCompletionsController controllerWith(ShardForwarder resolver) {
         ObjectProvider<ShardForwarder> provider = mock(ObjectProvider.class);
         // lenient：blank model 路径在调用 getIfAvailable() 前已 return，stub 可能不被使用。
         lenient().when(provider.getIfAvailable()).thenReturn(resolver);
         return new YunxiChatCompletionsController(agentProvider, messageConverter, responseBuilder,
-                streamingService, toolConverter, executionFacade, agentLookup, userIdResolver, allocation,
-                tenantResolver, tenantConfig, tenantLifecycleService, provider);
+                streamingService, toolConverter, executionFacade, agentLookup, userIdResolver,
+                tenantResolver, tenantConfig, tenantLifecycleService, ingressGate, provider);
     }
 
     @Test

@@ -3,6 +3,7 @@ package io.yunxi.app.observability;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.yunxi.observability.TraceQuery;
 import io.yunxi.observability.TraceRecord;
 import io.yunxi.observability.TraceStore;
 import org.slf4j.Logger;
@@ -46,6 +47,7 @@ public class RedisTraceStore implements TraceStore {
     /** 平台 Redis 模板延迟提供者。 */
     private final ObjectProvider<StringRedisTemplate> redisProvider;
 
+    /** 注入序列化器与 Redis 提供者构造轨迹存储；序列化器自注册 JSR310 模块。 */
     public RedisTraceStore(ObjectMapper mapper, ObjectProvider<StringRedisTemplate> redisProvider) {
         // TraceRecord 含 Instant：自注册 JSR310 模块，避免裸 mapper 静默丢轨迹（fail-open 掩盖错误）。
         this.mapper = mapper.copy().registerModule(new com.fasterxml.jackson.datatype.jsr310.JavaTimeModule());
@@ -87,6 +89,46 @@ public class RedisTraceStore implements TraceStore {
         } catch (JsonProcessingException | RuntimeException e) {
             log.warn("[Trace] Redis 轨迹读取失败，fail-open 返回 null traceId={}: {}", traceId, e.getMessage());
             return null;
+        }
+    }
+
+    /** 扫描上限：轨迹索引无 tenant 分段，查询需逐条读后过滤，限制单次扫描防止无界 IO。 */
+    private static final int QUERY_SCAN_LIMIT = 2000;
+
+    /** 按租户 + 可选条件查询：从全局时间索引取候选 id，逐条读取后按条件过滤、时间倒序分页。 */
+    @Override
+    public List<TraceRecord> query(TraceQuery query) {
+        StringRedisTemplate redis = redisProvider.getIfAvailable();
+        if (redis == null) {
+            return List.of();
+        }
+        try {
+            Set<String> ids = redis.opsForZSet().reverseRange(INDEX_KEY, 0, QUERY_SCAN_LIMIT - 1L);
+            if (ids == null || ids.isEmpty()) {
+                return List.of();
+            }
+            List<TraceRecord> matched = new ArrayList<>();
+            for (String id : ids) {
+                String json = redis.opsForValue().get(DATA_PREFIX + id);
+                if (json == null) {
+                    continue;
+                }
+                TraceRecord record = mapper.readValue(json, TraceRecord.class);
+                if (query.matches(record)) {
+                    matched.add(record);
+                }
+            }
+            matched.sort((a, b) -> {
+                if (a.createdAt() == null) return b.createdAt() == null ? 0 : 1;
+                if (b.createdAt() == null) return -1;
+                return b.createdAt().compareTo(a.createdAt());
+            });
+            int from = Math.min(query.offset(), matched.size());
+            int to = Math.min(from + query.limit(), matched.size());
+            return List.copyOf(matched.subList(from, to));
+        } catch (JsonProcessingException | RuntimeException e) {
+            log.warn("[Trace] Redis 轨迹查询失败，fail-open 返回空: tenant={}: {}", query.tenantId(), e.getMessage());
+            return List.of();
         }
     }
 

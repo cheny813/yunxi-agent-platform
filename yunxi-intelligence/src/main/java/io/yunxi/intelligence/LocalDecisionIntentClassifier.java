@@ -23,15 +23,26 @@ import org.slf4j.LoggerFactory;
  */
 public class LocalDecisionIntentClassifier implements IntentClassifier {
 
+    /** 日志器：记录模型解析失败与调用降级。 */
     private static final Logger LOG = LoggerFactory.getLogger(LocalDecisionIntentClassifier.class);
 
+    /** 决策模型解析器，按逻辑 id 解析出实际模型。 */
     private final ModelResolver modelResolver;
+    /** 决策模型逻辑 id（带 provider 前缀的完整 id），经 modelResolver 解析。 */
     private final String modelId;
+    /** 模型调用超时（毫秒），同时作为结构化调用失败后是否重试的预算判据。 */
     private final long timeoutMillis;
+    /** 单次判定最大生成 token。 */
     private final int maxTokens;
+    /** 送入模型的文本长度上限（字符），超出部分截断。 */
     private final int maxInputChars;
+    /** 是否优先使用 jsonSchema 结构化输出；true 失败后回退普通调用。 */
     private final boolean structuredOutput;
+    /** JSON 解析器，用于解析模型输出的分类结果。 */
     private final ObjectMapper mapper;
+    /** 模型解析失败是否已 WARN 过：同一 modelId 持续失败只记一次，避免逐请求刷屏（台账 S-3）。 */
+    private final java.util.concurrent.atomic.AtomicBoolean modelResolutionWarned =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
 
     /** 构造分类器。 */
     public LocalDecisionIntentClassifier(ModelResolver modelResolver,
@@ -50,6 +61,7 @@ public class LocalDecisionIntentClassifier implements IntentClassifier {
         this.mapper = mapper;
     }
 
+    /** 执行一次分类判定：解析模型 → 构造提示词 → 调用 → 解析；任一步失败返回 null 交由引擎降级。 */
     @Override
     public IntentResolution classify(String normalizedText, Map<String, String> entities, List<AgentCandidate> candidates) {
         Model model = resolveModel();
@@ -88,17 +100,29 @@ public class LocalDecisionIntentClassifier implements IntentClassifier {
         return parse(output);
     }
 
+    /** 按 modelId 解析模型；解析异常时以 WARN 暴露并返回 null（分类级持续不可用）。 */
     private Model resolveModel() {
         try {
             return modelResolver.resolve(modelId);
         } catch (Exception e) {
-            // 解析失败意味着 LLM 意图分类级将持续不可用（引擎恒走关键词降级），必须以 WARN 暴露而非静默。
-            LOG.warn("意图分类模型解析失败（model-id={}，检查是否为带 provider 前缀的完整模型 id）：{}",
-                    modelId, e.getMessage());
+            // 解析失败意味着 LLM 意图分类级将持续不可用（引擎恒走关键词降级），必须以 WARN 暴露而非静默；
+            // 但同一 modelId 持续失败时只记一次（后续降 DEBUG），避免逐请求刷屏淹没其他日志。
+            if (modelResolutionWarned.compareAndSet(false, true)) {
+                LOG.warn("意图分类模型解析失败（model-id={}，检查是否为带 provider 前缀的完整模型 id）：{}",
+                        modelId, e.getMessage());
+            } else {
+                LOG.debug("意图分类模型解析持续失败（model-id={}）：{}", modelId, e.getMessage());
+            }
             return null;
         }
     }
 
+    /** 包级可见：模型解析失败是否已 WARN 过，供节流行为测试断言（不对外暴露）。 */
+    boolean hasWarnedModelResolutionFailure() {
+        return modelResolutionWarned.get();
+    }
+
+    /** 流式调用模型并拼接所有文本块为一次判定输出；超时由 blockLast 的 timeoutMillis 控制。 */
     private String invoke(Model model, String prompt, GenerateOptions options) {
         StringBuilder sb = new StringBuilder(256);
         model.stream(
@@ -118,6 +142,7 @@ public class LocalDecisionIntentClassifier implements IntentClassifier {
         return sb.toString();
     }
 
+    /** 构造结构化输出选项：temperature=0、限 token，以 jsonSchema 约束输出分类 JSON。 */
     private GenerateOptions structuredOptions() {
         Map<String, Object> properties = new LinkedHashMap<>();
         properties.put("agentId", Map.of("type", "string"));
@@ -142,10 +167,12 @@ public class LocalDecisionIntentClassifier implements IntentClassifier {
                 .build();
     }
 
+    /** 构造普通调用选项：temperature=0、限 token，无 responseFormat 约束。 */
     private GenerateOptions plainOptions() {
         return GenerateOptions.builder().temperature(0.0d).maxTokens(maxTokens).build();
     }
 
+    /** 截断文本到 maxInputChars；null 视为空串。 */
     private String truncate(String text) {
         if (text == null) {
             return "";

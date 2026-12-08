@@ -3,6 +3,7 @@ package io.yunxi.runtime.skilluse;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.sql.Connection;
@@ -15,7 +16,8 @@ import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
 
 /**
- * 技能使用事件 JDBC 存储单测：H2（MySQL 兼容模式）嵌入式验证建表幂等、事件落库与聚合口径。
+ * 技能使用事件 JDBC 存储单测：H2（MySQL 兼容模式）嵌入式验证事件落库与聚合口径。
+ * 表结构由测试模拟部署期 SQL 预建（生产由 skill-store.sql 统一创建，store 自身不建表）。
  */
 class JdbcSkillUseEventStoreTest {
 
@@ -24,20 +26,39 @@ class JdbcSkillUseEventStoreTest {
         ds.setURL("jdbc:h2:mem:" + System.nanoTime() + ";MODE=MySQL;DB_CLOSE_DELAY=-1");
         ds.setUser("sa");
         ds.setPassword("");
+        createTable(ds);
         return ds;
     }
 
+    /** 模拟部署期 SQL 预建表（生产由 skill-store.sql 创建）。 */
+    private static void createTable(DataSource ds) {
+        String ddl = "CREATE TABLE IF NOT EXISTS skill_usage_event ("
+                + "id BIGINT AUTO_INCREMENT PRIMARY KEY, "
+                + "skill_name VARCHAR(255) NOT NULL, "
+                + "tenant_id VARCHAR(64), "
+                + "user_id VARCHAR(128), "
+                + "event_type VARCHAR(16) NOT NULL, "
+                + "occurred_at TIMESTAMP NOT NULL)";
+        try (Connection c = ds.getConnection(); Statement st = c.createStatement()) {
+            st.execute(ddl);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     @Test
-    void createTableIsIdempotent() throws Exception {
-        DataSource ds = h2();
+    void constructorDoesNotCreateTable() throws Exception {
+        JdbcDataSource ds = new JdbcDataSource();
+        ds.setURL("jdbc:h2:mem:" + System.nanoTime() + ";MODE=MySQL;DB_CLOSE_DELAY=-1");
+        ds.setUser("sa");
+        ds.setPassword("");
+
         new JdbcSkillUseEventStore(ds);
-        // 二次构造复用同一数据源，验证 CREATE TABLE IF NOT EXISTS 幂等
-        new JdbcSkillUseEventStore(ds);
-        try (Connection c = ds.getConnection();
-             Statement st = c.createStatement();
-             ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM skill_usage_event")) {
-            assertTrue(rs.next());
-            assertEquals(0, rs.getInt(1));
+
+        try (Connection c = ds.getConnection(); Statement st = c.createStatement()) {
+            assertThrows(java.sql.SQLException.class,
+                    () -> st.executeQuery("SELECT COUNT(*) FROM skill_usage_event"),
+                    "store 构造器不得建表——表结构统一由部署期 SQL 创建");
         }
     }
 

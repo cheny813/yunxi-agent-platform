@@ -1,5 +1,6 @@
 package io.yunxi.app;
 
+import io.yunxi.app.admin.TenantAgentAllocationAdminController;
 import io.yunxi.config.InMemoryConfigCenter;
 import io.yunxi.config.TenantAgentAllocation;
 import io.yunxi.definition.AgentSpec;

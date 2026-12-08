@@ -6,52 +6,58 @@ import io.agentscope.core.event.AgentResultEvent;
 import io.agentscope.core.message.Msg;
 import io.agentscope.harness.agent.gateway.HarnessGateway;
 import io.agentscope.harness.agent.gateway.MsgContext;
-import io.yunxi.runtime.TenantAgentAllocationService;
 import io.yunxi.runtime.middleware.IntentSignalMiddleware;
-import io.yunxi.runtime.tenant.TenantContext;
+import io.yunxi.runtime.tenant.InvocationContext;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import reactor.core.Disposable;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 /**
- * 运行时平面。默认 {@link ExecutionFacade}。统一经 AgentScope-Java {@link HarnessGateway#runStream} 驱动 Agent：
- * Agent 查找由网关 {@code agentRegistry} 承担（由 AgentProvisioner 在布建期统一注册），身份与富化由网关
- * {@code ChannelRuntimeContextResolver}（yunxi 实现 YunxiChannelRuntimeContextResolver）承担，会话轮次闸门由
- * 网关 {@code SessionTurnGate}（setSessionTurnGate 注入）承担。本类仅做「Command → MsgContext + Msg」薄翻译，
+ * 运行时平面。统一执行内核：同时实现 {@link AgentExecutor}（协议无关执行契约）与 {@link ExecutionFacade}
+ * （简单协议门面）。所有协议最终经此委托框架 {@link HarnessGateway#runStream} 驱动 Agent，
  * 不演化第二套推理 / 路由语义。
  *
- * <p>会话键映射：网关按 {@code canonicalKey()} 派生确定态 sessionId，与客户端 sessionId 解耦但确定，多轮连续；
- * {@code canonicalKey} 不含 userId，故将 {@code userId:sessionId} 编入 threadId 以复刻旧「同用户同会话串行」语义。</p>
+ * <p>会话键映射：网关按 canonicalKey() 派生确定态 sessionId，与客户端 sessionId 解耦但确定，多轮连续；
+ * canonicalKey 不含 userId，故将 userId:sessionId 编入 threadId 实现「同用户同会话串行」。</p>
  *
- * <p>租户授权：在 {@code gateway.findAgent} 之前调用 {@link TenantAgentAllocationService#assertAllowed}，由入口
- * （IngressGateway / Chat Completions）经 {@link TenantContext#withTenant} 于订阅线程绑定的租户做越权拦截。
- * 整个执行体包进 {@link Flux#defer}，确保越权检查与执行读取到与订阅同线程的租户（而非调用线程的 null），
- * 覆盖流式（同步执行段）与非流式（block 链路）两条路径。</p>
+ * <p>租户授权收敛到协议无关的 TenantAccessMiddleware；完整身份由命令 {@code invocation} 字段承载，
+ * 内核执行入口统一经 {@link InvocationContext#withContext} 写入订阅链，协议侧不再各自绑定 TenantContext。
+ * 整个执行体包进 Flux.defer，保证网关调用与订阅同线程。</p>
  */
-public class DefaultExecutionFacade implements ExecutionFacade {
+public class DefaultExecutionFacade implements AgentExecutor, ExecutionFacade {
 
+    /** 日志器，用于记录真实执行故障的完整堆栈。 */
     private static final Logger log = LoggerFactory.getLogger(DefaultExecutionFacade.class);
 
+    /** 默认通道标识，固定为 web；协议差异由 ProtocolEnvelope 承载，不在此分类。 */
     private static final String CHANNEL = "web";
 
+    /** 协议网关，负责 Agent 查找、身份富化与轮次串行化。 */
     private final HarnessGateway gateway;
-    private final TenantAgentAllocationService allocation;
 
-    public DefaultExecutionFacade(HarnessGateway gateway, TenantAgentAllocationService allocation) {
+    /** 运行中的任务订阅，key 为协议 taskId，供 cancel(taskId) 精确释放；结束即移除。 */
+    private final Map<String, Disposable> runningTasks = new ConcurrentHashMap<>();
+
+    /** 基于协议网关构造执行内核。 */
+    public DefaultExecutionFacade(HarnessGateway gateway) {
         this.gateway = gateway;
-        this.allocation = allocation;
     }
 
+    /** 简单协议门面：使用命令自带的协议信封（适配器构造时已填入），不再另造系统信封丢弃 taskId。 */
     @Override
     public Flux<AgentEvent> execute(AgentCommand command) {
-        // 整体延迟到订阅后执行：租户由入口经 TenantContext.withTenant 于订阅线程绑定 ThreadLocal，
-        // 此处读取到的才是与执行同线程的租户，而非调用线程的 null。assertAllowed 在 findAgent 之前拦截越权。
+        return execute(command, command.envelope() != null ? command.envelope() : ProtocolEnvelope.system());
+    }
+
+    /** 执行 Agent 命令：先校验 Agent 存在，再把命令翻译为 MsgContext 与消息流后委托网关驱动。 */
+    @Override
+    public Flux<AgentEvent> execute(AgentCommand command, ProtocolEnvelope envelope) {
         return Flux.defer(() -> {
-            String tenant = TenantContext.current();
-            allocation.assertAllowed(tenant, command.agentId());
             if (gateway.findAgent(command.agentId()) == null) {
                 return Flux.error(new NoSuchAgentException(command.agentId()));
             }
@@ -63,20 +69,58 @@ public class DefaultExecutionFacade implements ExecutionFacade {
                     null,
                     Map.of("agentId", command.agentId()),
                     command.userId());
-            // 入口解析出的意图标签以 RuntimeContext 属性形态随 callerContext 带入网关，
-            // 由 IntentSignalMiddleware 搬进模型调用 options 供按请求选型消费；不编入
-            // MsgContext（extra 参与 canonicalKey，会话键不得随意图漂移）。意图缺失时
-            // 保持 null callerContext，下游选型不受影响。
             RuntimeContext callerContext = intentCallerContext(command);
-            // 网关 runStream 内部已套 SessionTurnGate（按 canonicalKey 串行化）+ 注册表解析 + 身份富化，
-            // 返回与 streamEvents 同构的 AgentEvent 流，本协议适配器直接消费。
-            return gateway.runStream(msgContext, command.messages(), null, callerContext);
+            Flux<AgentEvent> stream = gateway.runStream(msgContext, command.messages(), null, callerContext);
+            if (envelope.taskId() != null && !envelope.taskId().isBlank()) {
+                String taskId = envelope.taskId();
+                // Reactor 的 Subscription 不总是 Disposable（如 Flux.empty 的 EmptySubscription），
+                // 因此包装为取消句柄：dispose 即 cancel，避免 ClassCastException。
+                // doFinally 按句柄身份删除（而非按 key 盲删），避免同 taskId 跨代订阅互相误删。
+                final java.util.concurrent.atomic.AtomicReference<org.reactivestreams.Subscription> subscriptionRef =
+                        new java.util.concurrent.atomic.AtomicReference<>();
+                final java.util.concurrent.atomic.AtomicBoolean disposed =
+                        new java.util.concurrent.atomic.AtomicBoolean(false);
+                Disposable handle = new Disposable() {
+                    @Override
+                    public void dispose() {
+                        if (disposed.compareAndSet(false, true)) {
+                            org.reactivestreams.Subscription s = subscriptionRef.get();
+                            if (s != null) {
+                                s.cancel();
+                            }
+                        }
+                    }
+
+                    @Override
+                    public boolean isDisposed() {
+                        return disposed.get();
+                    }
+                };
+                stream = stream.doOnSubscribe(subscription -> {
+                            subscriptionRef.set(subscription);
+                            runningTasks.put(taskId, handle);
+                            if (disposed.get()) {
+                                subscription.cancel();
+                            }
+                        })
+                        .doFinally(signal -> runningTasks.remove(taskId, handle));
+            }
+            // 身份下沉内核：命令携带的完整身份写入订阅链，Middleware 在任意异步边界后读到同一份事实。
+            // invocation 为 null（多租户关闭 / 未治理渠道）时透传不绑定，Middleware 按 fail-open 处理。
+            return InvocationContext.withContext(stream, command.invocation());
         });
     }
 
+    /** 结算命令终态结果：使用命令自带信封，与 execute 保持同一协议上下文。 */
     @Override
     public Mono<Settle> settle(AgentCommand command) {
-        return execute(command)
+        return settle(command, command.envelope() != null ? command.envelope() : ProtocolEnvelope.system());
+    }
+
+    /** 带协议信封的结算：执行期错误由 {@link Settle#fromError} 统一映射为终态状态与错误码。 */
+    @Override
+    public Mono<Settle> settle(AgentCommand command, ProtocolEnvelope envelope) {
+        return execute(command, envelope)
                 .filter(event -> event instanceof AgentResultEvent)
                 .map(event -> ((AgentResultEvent) event).getResult())
                 .map(result -> result == null ? "" : result.getTextContent())
@@ -84,8 +128,6 @@ public class DefaultExecutionFacade implements ExecutionFacade {
                 .map(text -> Settle.ok(command, text))
                 .onErrorResume(error -> {
                     Settle settle = Settle.fromError(command, error);
-                    // 仅真实执行故障（非客户端可预期的 NO_AGENT）记录完整堆栈，便于服务端排障，
-                    // 同时根因已随 settle.description 透传到协议响应体，客户端无需依赖日志即可定位。
                     if (settle.status() == Settle.Status.EXECUTION_ERROR) {
                         log.error("execution failed: agentId={}, userId={}, sessionId={}, description={}",
                                 command.agentId(), command.userId(), command.sessionId(),
@@ -95,6 +137,31 @@ public class DefaultExecutionFacade implements ExecutionFacade {
                 });
     }
 
+    /** 取消协议侧任务：找到运行中订阅则 dispose 并返回 true，任务已结束或不存在返回 false。 */
+    @Override
+    public Mono<Boolean> cancel(String taskId) {
+        if (taskId == null) {
+            return Mono.just(false);
+        }
+        return Mono.fromSupplier(() -> {
+            Disposable subscription = runningTasks.remove(taskId);
+            if (subscription == null || subscription.isDisposed()) {
+                return false;
+            }
+            // dispose 触发被取消链的 doFinally(clear)，可能在取消线程执行；
+            // 取消方（如 A2A cancel 请求）持有自己的身份，须在 dispose 后复原。
+            io.yunxi.runtime.tenant.InvocationContext previous =
+                    io.yunxi.runtime.tenant.InvocationContext.current();
+            try {
+                subscription.dispose();
+            } finally {
+                io.yunxi.runtime.tenant.InvocationContext.attach(previous);
+            }
+            return true;
+        });
+    }
+
+    /** 派生网关线程键：将 userId 与 sessionId 编入 threadId，实现「同用户同会话串行」。 */
     private String turnThreadId(AgentCommand command) {
         String sessionId = command.sessionId();
         if (sessionId == null || sessionId.isBlank()) {
@@ -103,6 +170,7 @@ public class DefaultExecutionFacade implements ExecutionFacade {
         return (command.userId() == null ? "" : command.userId()) + ":" + sessionId;
     }
 
+    /** 把入口解析出的意图标签封装为网关 callerContext；意图缺失时返回 null，下游选型不受影响。 */
     private RuntimeContext intentCallerContext(AgentCommand command) {
         if (command.intent() == null || command.intent().isBlank()) {
             return null;

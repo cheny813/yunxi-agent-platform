@@ -64,9 +64,19 @@ services:
       retries: 20
     volumes:
       - yunxi-mysql-data:/var/lib/mysql
-      # mcp-nutrition 依赖的 yunxi_nutrition 库及全部表（建库脚本来自 legacy 项目，
-      # 挂载进 MySQL init 目录，数据卷首次初始化时自动执行；已存在数据卷需 down -v 重建）。
-      - ./init/nutrition-schema.sql:/docker-entrypoint-initdb.d/02-nutrition-schema.sql:ro
+      # 初始化脚本仅在【数据卷首次初始化】时按文件名顺序执行；已存在数据卷需 down -v 重建。
+      # 00 = 配置中心表（启动最早的依赖）；
+      # 01 = Quartz 调度表（含 DROP TABLE，绝不对存量库重复执行）；
+      # 02 = JEV 决策记录表；
+      # 03 = 技能仓库表（预建兜底；功能启用时框架仍会校验 schema）；
+      # 04 = mcp-nutrition 依赖的 yunxi_nutrition 库及全部表（建库脚本来自 legacy 项目）。
+      - ./init/config-center-schema.sql:/docker-entrypoint-initdb.d/00-config-center-schema.sql:ro
+      - ./init/quartz-tables.sql:/docker-entrypoint-initdb.d/01-quartz-tables.sql:ro
+      - ./init/jev-decision-schema.sql:/docker-entrypoint-initdb.d/02-jev-decision-schema.sql:ro
+      - ./init/skill-store.sql:/docker-entrypoint-initdb.d/03-skill-store.sql:ro
+      - ./init/nutrition-schema.sql:/docker-entrypoint-initdb.d/04-nutrition-schema.sql:ro
+      - ./init/admin-audit-schema.sql:/docker-entrypoint-initdb.d/05-admin-audit-schema.sql:ro
+      - ./init/scheduled-run-schema.sql:/docker-entrypoint-initdb.d/06-scheduled-run-schema.sql:ro
     networks:
       - yunxi-net
 

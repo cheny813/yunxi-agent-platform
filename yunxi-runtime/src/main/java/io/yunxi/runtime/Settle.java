@@ -7,20 +7,45 @@ import java.time.Instant;
  * 而无需重新解释事件。
  */
 public record Settle(
+        /** 智能体标识。 */
         String agentId,
+        /** 用户标识。 */
         String userId,
+        /** 会话标识。 */
         String sessionId,
+        /** 对话标识，与会话标识在部分路径上同值。 */
         String conversationId,
+        /** 终态状态，取值见 {@link Status} 枚举。 */
         Status status,
+        /** 机器可读错误码，成功时为 null。 */
         String errorCode,
+        /** 是否终态：true 表示本次执行已结束、结果不可再演进。 */
         boolean terminal,
+        /** 人类可读的结果描述，成功时为 "ok"，失败时为根因消息。 */
         String description,
+        /** 执行起始时刻。 */
         Instant startedAt,
+        /** 执行结束时刻。 */
         Instant finishedAt,
+        /** Agent 最终回复文本，失败时为 null。 */
         String text) {
 
+    /** 终态状态枚举：一次执行最终收敛到的结果类型。 */
     public enum Status {
-        OK, BUSY, NO_AGENT, REJECTED, OVERLOAD, EXECUTION_ERROR, STATE_CONFLICT
+        /** 执行成功。 */
+        OK,
+        /** 会话忙，同轮次被并发闸门拦截。 */
+        BUSY,
+        /** Agent 不存在或当前租户无权取用。 */
+        NO_AGENT,
+        /** 执行被拒绝（如权限或策略拒绝）。 */
+        REJECTED,
+        /** 系统过载。 */
+        OVERLOAD,
+        /** 执行期发生未受检故障。 */
+        EXECUTION_ERROR,
+        /** 状态冲突（如跨实例并发写冲突）。 */
+        STATE_CONFLICT
     }
 
     /**

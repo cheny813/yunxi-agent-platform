@@ -39,16 +39,26 @@ import org.springframework.stereotype.Component;
 @ConditionalOnProperty(name = "yunxi.im.weixin.state-store", havingValue = "redis")
 public class RedisWeixinStateStore implements WeixinStateStore {
 
+    /** tombstone 保留时长（7 天）：完成/放弃的消息留痕超时后清理。 */
     private static final long RETENTION_MS = Duration.ofDays(7).toMillis();
+    /** 键空间前缀。 */
     private static final String PREFIX = "yunxi:weixin:";
+    /** 消费游标 key 后缀。 */
     private static final String CURSOR = ":cursor";
+    /** 租约状态 key 后缀。 */
     private static final String LEASE = ":lease";
+    /** 对端 context token Hash key 后缀。 */
     private static final String CONTEXTS = ":contexts";
+    /** inbox 保序 List key 后缀。 */
     private static final String INBOX_ORDER = ":inbox:order";
+    /** inbox 消息 Hash key 后缀。 */
     private static final String INBOX_MSG = ":inbox:msg";
 
+    /** 平台全局 Redis 模板（由全局连接工厂构造）。 */
     private final StringRedisTemplate redis;
+    /** JSON 序列化器（与平台 Json 一致）。 */
     private final ObjectMapper mapper;
+    /** 时钟（UTC）：用于租约/claim 到期判定，便于测试注入。 */
     private final Clock clock;
 
     /** 由 Spring 注入平台全局 RedisConnectionFactory（spring.data.redis.* 提供）。 */
@@ -58,51 +68,59 @@ public class RedisWeixinStateStore implements WeixinStateStore {
         this.clock = Clock.systemUTC();
     }
 
-    /** 测试用构造器：直接注入已配置的 StringRedisTemplate。 */
-    RedisWeixinStateStore(StringRedisTemplate redis) {
-        this.redis = redis;
-        this.mapper = Json.objectMapper();
-        this.clock = Clock.systemUTC();
+    /** 账号维度 key 统一带 hash tag：removeAccount 一次删除 5 个派生 key，Cluster 下必须同槽。 */
+    private String accountPrefix(String a) {
+        return PREFIX + "{" + a + "}";
     }
 
+    /** 账号对应的消费游标 key。 */
     private String cursorKey(String a) {
-        return PREFIX + a + CURSOR;
+        return accountPrefix(a) + CURSOR;
     }
 
+    /** 账号对应的租约状态 key。 */
     private String leaseKey(String a) {
-        return PREFIX + a + LEASE;
+        return accountPrefix(a) + LEASE;
     }
 
+    /** 账号对应的对端 context token Hash key。 */
     private String ctxKey(String a) {
-        return PREFIX + a + CONTEXTS;
+        return accountPrefix(a) + CONTEXTS;
     }
 
+    /** 账号对应的 inbox 保序 List key。 */
     private String orderKey(String a) {
-        return PREFIX + a + INBOX_ORDER;
+        return accountPrefix(a) + INBOX_ORDER;
     }
 
+    /** 账号对应的 inbox 消息 Hash key（field=messageId）。 */
     private String msgKey(String a) {
-        return PREFIX + a + INBOX_MSG;
+        return accountPrefix(a) + INBOX_MSG;
     }
 
+    /** 从 Redis 读取租约状态；不存在返回 null。 */
     private LeaseState readLease(String a) {
         String json = redis.opsForValue().get(leaseKey(a));
         return json == null ? null : readJson(json, LeaseState.class);
     }
 
+    /** 把租约状态写入 Redis。 */
     private void writeLease(String a, LeaseState ls) {
         redis.opsForValue().set(leaseKey(a), writeJson(ls));
     }
 
+    /** 从 inbox Hash 读取指定消息状态；不存在返回 null。 */
     private MessageState readMsg(String a, String mid) {
         Object v = redis.opsForHash().get(msgKey(a), mid);
         return v == null ? null : readJson((String) v, MessageState.class);
     }
 
+    /** 把消息状态写入 inbox Hash（field=messageId）。 */
     private void writeMsg(String a, String mid, MessageState ms) {
         redis.opsForHash().put(msgKey(a), mid, writeJson(ms));
     }
 
+    /** 反序列化 JSON 为指定类型；失败抛 IllegalStateException。 */
     private <T> T readJson(String json, Class<T> type) {
         try {
             return mapper.readValue(json, type);
@@ -111,6 +129,7 @@ public class RedisWeixinStateStore implements WeixinStateStore {
         }
     }
 
+    /** 序列化对象为 JSON；失败抛 IllegalStateException。 */
     private String writeJson(Object o) {
         try {
             return mapper.writeValueAsString(o);
@@ -119,18 +138,21 @@ public class RedisWeixinStateStore implements WeixinStateStore {
         }
     }
 
+    /** 读取账号消费游标；未设置返回空串。 */
     @Override
     public synchronized String loadCursor(String accountId) {
         String c = redis.opsForValue().get(cursorKey(accountId));
         return c == null ? "" : c;
     }
 
+    /** 读取对端 context token；不存在返回 null。 */
     @Override
     public synchronized String loadContextToken(String accountId, String peerId) {
         Object t = redis.opsForHash().get(ctxKey(accountId), peerId);
         return t == null ? null : (String) t;
     }
 
+    /** 租约有效时保存对端 context token；token 为空则不写；返回是否写入（租约无效返回 false）。 */
     @Override
     public synchronized boolean saveContextToken(
             String accountId, WeixinLease lease, String peerId, String token) {
@@ -143,6 +165,7 @@ public class RedisWeixinStateStore implements WeixinStateStore {
         return true;
     }
 
+    /** 获取/续用租约：同 holder 仅续期，不同 holder 须等旧租约过期；返回新租约或空（被占用）。 */
     @Override
     public synchronized Optional<WeixinLease> acquireLease(
             String accountId, String holderId, long leaseMs) {
@@ -165,6 +188,7 @@ public class RedisWeixinStateStore implements WeixinStateStore {
         return Optional.of(new WeixinLease(ls.holderId, ls.generation));
     }
 
+    /** 租约有效时续期；返回是否续期成功。 */
     @Override
     public synchronized boolean renewLease(String accountId, WeixinLease lease, long leaseMs) {
         if (leaseMs <= 0) {
@@ -179,6 +203,7 @@ public class RedisWeixinStateStore implements WeixinStateStore {
         return true;
     }
 
+    /** 判断租约是否仍有效：holderId 与 generation 匹配且未过期。 */
     @Override
     public synchronized boolean isLeaseCurrent(String accountId, WeixinLease lease) {
         LeaseState ls = readLease(accountId);
@@ -189,6 +214,7 @@ public class RedisWeixinStateStore implements WeixinStateStore {
                 && ls.expiresAt > clock.millis();
     }
 
+    /** 释放租约：holder/generation 匹配时把到期时间置 0（单调递增 generation 做 fence）。 */
     @Override
     public synchronized void releaseLease(String accountId, WeixinLease lease) {
         LeaseState ls = readLease(accountId);
@@ -201,6 +227,7 @@ public class RedisWeixinStateStore implements WeixinStateStore {
         }
     }
 
+    /** 租约有效时按 messageId 去重写入一批消息并推进游标，随后清理过期 tombstone；返回是否接受。 */
     @Override
     public synchronized boolean acceptBatch(
             String accountId, WeixinLease lease, String nextCursor,
@@ -221,6 +248,7 @@ public class RedisWeixinStateStore implements WeixinStateStore {
         return true;
     }
 
+    /** 按接收顺序领取最多 limit 条未完成消息：带 claimId 与到期时间；当前 lease 已有未过期 claim 时停止。 */
     @Override
     public synchronized List<WeixinInboxClaim> claimMessages(
             String accountId, WeixinLease lease, int limit, long claimMs) {
@@ -260,6 +288,7 @@ public class RedisWeixinStateStore implements WeixinStateStore {
         return List.copyOf(claims);
     }
 
+    /** 完成消息：校验 claim 有效后标记 completed 并清空 payload/claimId；返回是否成功。 */
     @Override
     public synchronized boolean completeMessage(
             String accountId, WeixinLease lease, WeixinInboxClaim claim) {
@@ -275,6 +304,7 @@ public class RedisWeixinStateStore implements WeixinStateStore {
         return true;
     }
 
+    /** 处理失败：仅释放 claim（claimUntil=0、claimId 清空）以便重试，不改完成态；返回是否成功。 */
     @Override
     public synchronized boolean failMessage(
             String accountId, WeixinLease lease, WeixinInboxClaim claim) {
@@ -288,6 +318,7 @@ public class RedisWeixinStateStore implements WeixinStateStore {
         return true;
     }
 
+    /** 放弃消息：标记 abandoned 并清空 payload/claimId；返回是否成功。 */
     @Override
     public synchronized boolean abandonMessage(
             String accountId, WeixinLease lease, WeixinInboxClaim claim) {
@@ -303,6 +334,7 @@ public class RedisWeixinStateStore implements WeixinStateStore {
         return true;
     }
 
+    /** 删除账号全部 5 个派生 key（同 hash tag 保证 Cluster 同槽，一次删除）。 */
     @Override
     public synchronized void removeAccount(String accountId) {
         if (accountId == null || accountId.isBlank()) {
@@ -334,6 +366,7 @@ public class RedisWeixinStateStore implements WeixinStateStore {
         }
     }
 
+    /** 校验 claim 有效（租约有效 + 未完成 + lease/claimId 匹配 + 未过期），有效返回消息状态，否则 null。 */
     private MessageState validClaim(String accountId, WeixinLease lease, WeixinInboxClaim claim) {
         if (!isLeaseCurrent(accountId, lease)) {
             return null;

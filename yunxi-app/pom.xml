@@ -38,6 +38,11 @@
             <groupId>io.yunxi</groupId>
             <artifactId>yunxi-runtime</artifactId>
         </dependency>
+        <!-- MyBatis 核心：ConfigCenter / JEV 决策 DAO 的 SQL 由 mapper XML 承载（不引 starter，保持数据源拓扑）。 -->
+        <dependency>
+            <groupId>org.mybatis</groupId>
+            <artifactId>mybatis</artifactId>
+        </dependency>
         <dependency>
             <groupId>io.yunxi</groupId>
             <artifactId>yunxi-ingress</artifactId>
@@ -62,6 +67,12 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-actuator</artifactId>
         </dependency>
+        <!-- OpenTelemetry SDK：构建应用自有 SdkTracerProvider（SpanProcessor 桥接轨迹存储），
+             经框架原生 OtelTracingMiddleware(OpenTelemetry) 构造器注入，不注册全局单例。 -->
+        <dependency>
+            <groupId>io.opentelemetry</groupId>
+            <artifactId>opentelemetry-sdk</artifactId>
+        </dependency>
         <!-- 指标导出通道：OTLP push 到 OpenTelemetry Collector（与 tracing 同一条链路）。
              未配置 management.otlp.metrics.export.enabled=true 时导出关闭，度量仅在进程内可读。 -->
         <dependency>
@@ -72,6 +83,12 @@
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!-- 流式端点（SSE 心跳等响应式行为）用 StepVerifier 虚拟时钟做确定性验证。 -->
+        <dependency>
+            <groupId>io.projectreactor</groupId>
+            <artifactId>reactor-test</artifactId>
             <scope>test</scope>
         </dependency>
         <!-- 嵌入式 JDBC 数据库（E2E）：技能使用遥测端到端测试以 H2（MySQL 兼容模式）承载

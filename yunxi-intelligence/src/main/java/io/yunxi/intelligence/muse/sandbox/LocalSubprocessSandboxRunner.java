@@ -22,6 +22,7 @@ import org.springframework.stereotype.Component;
 @Conditional(LocalSandboxCondition.class)
 public class LocalSubprocessSandboxRunner implements SandboxRunner {
 
+    /** 在 workDir 下以本机子进程执行命令，仅做超时隔离；超时强杀并返回 TIMEOUT 结果。 */
     @Override
     public SandboxRunResult run(List<String> command, String workDir, long timeoutMs) {
         ProcessBuilder pb = new ProcessBuilder(command);

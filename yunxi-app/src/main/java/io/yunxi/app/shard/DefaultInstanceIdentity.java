@@ -11,12 +11,15 @@ import org.springframework.stereotype.Component;
 @Component
 public class DefaultInstanceIdentity implements InstanceIdentity {
 
+    /** Spring 环境：读取应用名与 server.port。 */
     private final Environment environment;
 
+    /** 基于 Spring Environment 构造实例身份解析器。 */
     public DefaultInstanceIdentity(Environment environment) {
         this.environment = environment;
     }
 
+    /** 计算 app-host-port 形式的稳定实例身份键。 */
     @Override
     public String instanceKey() {
         String app = environment.getProperty("spring.application.name", "yunxi");
@@ -25,6 +28,7 @@ public class DefaultInstanceIdentity implements InstanceIdentity {
         return app + "-" + host + "-" + port;
     }
 
+    /** 解析主机名：优先环境变量 HOSTNAME，否则取本机主机名，失败回退 localhost。 */
     private String resolveHost() {
         String env = System.getenv("HOSTNAME");
         if (env != null && !env.isBlank()) {

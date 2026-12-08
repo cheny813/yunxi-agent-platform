@@ -37,13 +37,19 @@ import java.util.Optional;
 @ConditionalOnBean({BaseStore.class, EmbeddingClient.class, VectorIndex.class})
 public class VectorBackedChunkStore implements DocumentChunkStore {
 
+    /** 日志器，记录向量写入 debug 信息。 */
     private static final Logger log = LoggerFactory.getLogger(VectorBackedChunkStore.class);
+    /** 分块在 BaseStore 中的命名空间首级前缀。 */
     private static final List<String> NAMESPACE_PREFIX = List.of("yunxi-rag");
 
+    /** 正排内容存储（唯一真相源）。 */
     private final BaseStore store;
+    /** 文本嵌入客户端。 */
     private final EmbeddingClient embedding;
+    /** 向量索引（派生索引，可由正排重建）。 */
     private final VectorIndex index;
 
+    /** 基于正排存储、嵌入客户端与向量索引构造仓库。 */
     public VectorBackedChunkStore(BaseStore store,
                                   EmbeddingClient embedding,
                                   @Qualifier("vectorIndex") VectorIndex index) {
@@ -52,6 +58,7 @@ public class VectorBackedChunkStore implements DocumentChunkStore {
         this.index = index;
     }
 
+    /** 保存：嵌入文本 → 写向量索引 → 正排内容落 BaseStore。 */
     @Override
     public void save(DocumentChunk chunk) {
         float[] vector = embedding.embed(chunk.content());
@@ -61,6 +68,7 @@ public class VectorBackedChunkStore implements DocumentChunkStore {
         log.debug("[RAG] 向量写入 chunk={}, collection={}, user={}", chunk.id(), chunk.collection(), chunk.userId());
     }
 
+    /** 检索：嵌入查询 → 向量最近邻取 id → 回查 BaseStore 还原内容并按 tenant 过滤。 */
     @Override
     public List<DocumentChunk> findRelevant(String tenant, String collection, String userId, String query, int topK) {
         float[] qv = embedding.embed(query);
@@ -78,6 +86,7 @@ public class VectorBackedChunkStore implements DocumentChunkStore {
         return out;
     }
 
+    /** 删除：先定位所在 namespace，再删向量索引与正排内容。 */
     @Override
     public void delete(String chunkId) {
         Optional<DocumentChunk> found = resolveChunk(chunkId);
@@ -85,6 +94,7 @@ public class VectorBackedChunkStore implements DocumentChunkStore {
         found.ifPresent(c -> store.delete(namespace(c.tenant(), c.collection()), chunkId));
     }
 
+    /** 枚举指定租户下的全部分块（只列举本租户前缀，物理隔离）。 */
     @Override
     public List<DocumentChunk> findAll(String tenant) {
         List<DocumentChunk> out = new ArrayList<>();
@@ -100,6 +110,7 @@ public class VectorBackedChunkStore implements DocumentChunkStore {
         return out;
     }
 
+    /** 按主键定位分块：BaseStore 无按主键反查命名空间能力，扫前缀全租户定位（主键含 tenant 不撞）。 */
     private Optional<DocumentChunk> resolveChunk(String chunkId) {
         // BaseStore 无按主键反查命名空间的能力，扫描 yunxi-rag 全租户定位（主键含 tenant，跨租户不撞）。
         for (StoreItem si : store.search(NAMESPACE_PREFIX, 0, Integer.MAX_VALUE)) {
@@ -113,6 +124,7 @@ public class VectorBackedChunkStore implements DocumentChunkStore {
         return Optional.empty();
     }
 
+    /** 构造租户隔离 namespace：["yunxi-rag", tenant, collection]。 */
     private List<String> namespace(String tenant, String collection) {
         List<String> ns = new ArrayList<>(NAMESPACE_PREFIX);
         ns.add(tenant);

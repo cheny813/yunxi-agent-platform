@@ -16,11 +16,23 @@ public interface MuseSkillAdminService {
     /** 读取 MUSE 当前配置视图。 */
     MuseSkillConfigView getConfig();
 
-    /** 内建技能落地结果。 */
+    /**
+     * 内建技能落地结果。
+     *
+     * @param count     成功物化的技能数
+     * @param targetDir 落地目录
+     * @param error     错误摘要；null 表示无错误
+     */
     record MuseSkillCopyResult(int count, String targetDir, String error) {
     }
 
-    /** MUSE 配置视图。 */
+    /**
+     * MUSE 配置视图。
+     *
+     * @param enabled           MUSE 是否启用
+     * @param builtinExportDir  内建技能落地目录
+     * @param builtinCopyOnStart 启动是否物化内建技能
+     */
     record MuseSkillConfigView(boolean enabled, String builtinExportDir, boolean builtinCopyOnStart) {
     }
 }

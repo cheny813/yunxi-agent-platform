@@ -32,6 +32,7 @@ public class ClusterLocalStateGuardian implements ApplicationRunner {
     /** 技能仓库是否启用 JDBC 共享后端（默认关闭时各实例写本地 SKILL.md 副本）。 */
     private final boolean skillJdbcEnabled;
 
+    /** 注入部署形态、微信 state-store 实现与技能 JDBC 开关构造护栏。 */
     public ClusterLocalStateGuardian(
             @Value("${yunxi.cluster.mode:standalone}") String clusterMode,
             @Value("${yunxi.im.weixin.state-store:inmemory}") String weixinStateStore,
@@ -41,6 +42,7 @@ public class ClusterLocalStateGuardian implements ApplicationRunner {
         this.skillJdbcEnabled = skillJdbcEnabled;
     }
 
+    /** 启动后检查：cluster 模式对进程内渠道态/技能副本逐项告警（不阻断启动）。 */
     @Override
     public void run(ApplicationArguments args) {
         if (!"cluster".equalsIgnoreCase(clusterMode)) {

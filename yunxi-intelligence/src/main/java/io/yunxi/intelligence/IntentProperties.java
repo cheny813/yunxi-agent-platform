@@ -7,13 +7,13 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /**
  * 智能平面。意图引擎配置（{@code yunxi.intent.*}）。策略语义：
- * keyword = 仅关键词（旧行为，零模型调用）；llm = 模型判定为主（失败走关键词兜底）；
+ * keyword = 仅关键词（零模型调用）；llm = 模型判定为主（失败走关键词兜底）；
  * auto = 与 llm 相同的管线（关键词显式目标命中时短路，尊重运维声明）。
  */
 @ConfigurationProperties(prefix = "yunxi.intent")
 public class IntentProperties {
 
-    /** 总开关；false 时不创建管线，解析一律默认兜底（与本次变更前行为一致）。 */
+    /** 总开关；false 时不创建管线，解析一律默认兜底。 */
     private boolean enabled = true;
 
     /** 管线策略：keyword | llm | auto。 */
@@ -51,10 +51,12 @@ public class IntentProperties {
         /** 是否启用槽位抽取与实体改写。 */
         private boolean enabled = true;
 
+        /** 是否启用槽位抽取与实体改写。 */
         public boolean isEnabled() {
             return enabled;
         }
 
+        /** 设置是否启用实体改写。 */
         public void setEnabled(boolean enabled) {
             this.enabled = enabled;
         }
@@ -77,131 +79,163 @@ public class IntentProperties {
         /** 是否优先使用结构化输出（jsonSchema）；模型不支持时自动回退普通调用。 */
         private boolean structuredOutput = true;
 
+        /** 返回分类器实现选择。 */
         public String getImpl() {
             return impl;
         }
 
+        /** 设置分类器实现选择。 */
         public void setImpl(String impl) {
             this.impl = impl;
         }
 
+        /** 返回决策模型逻辑 id。 */
         public String getModelId() {
             return modelId;
         }
 
+        /** 设置决策模型逻辑 id。 */
         public void setModelId(String modelId) {
             this.modelId = modelId;
         }
 
+        /** 返回模型调用超时（毫秒）。 */
         public long getTimeoutMillis() {
             return timeoutMillis;
         }
 
+        /** 设置模型调用超时（毫秒）。 */
         public void setTimeoutMillis(long timeoutMillis) {
             this.timeoutMillis = timeoutMillis;
         }
 
+        /** 返回单次判定最大生成 token。 */
         public int getMaxTokens() {
             return maxTokens;
         }
 
+        /** 设置单次判定最大生成 token。 */
         public void setMaxTokens(int maxTokens) {
             this.maxTokens = maxTokens;
         }
 
+        /** 是否优先使用结构化输出。 */
         public boolean isStructuredOutput() {
             return structuredOutput;
         }
 
+        /** 设置是否优先使用结构化输出。 */
         public void setStructuredOutput(boolean structuredOutput) {
             this.structuredOutput = structuredOutput;
         }
     }
 
+    /** 意图引擎总开关。 */
     public boolean isEnabled() {
         return enabled;
     }
 
+    /** 设置意图引擎总开关。 */
     public void setEnabled(boolean enabled) {
         this.enabled = enabled;
     }
 
+    /** 返回管线策略（keyword | llm | auto）。 */
     public String getStrategy() {
         return strategy;
     }
 
+    /** 设置管线策略。 */
     public void setStrategy(String strategy) {
         this.strategy = strategy;
     }
 
+    /** 返回默认兜底 Agent id。 */
     public String getDefaultAgentId() {
         return defaultAgentId;
     }
 
+    /** 设置默认兜底 Agent id。 */
     public void setDefaultAgentId(String defaultAgentId) {
         this.defaultAgentId = defaultAgentId;
     }
 
+    /** 返回模型判定置信度阈值。 */
     public double getMinConfidence() {
         return minConfidence;
     }
 
+    /** 设置模型判定置信度阈值。 */
     public void setMinConfidence(double minConfidence) {
         this.minConfidence = minConfidence;
     }
 
+    /** 返回候选上限。 */
     public int getMaxCandidates() {
         return maxCandidates;
     }
 
+    /** 设置候选上限。 */
     public void setMaxCandidates(int maxCandidates) {
         this.maxCandidates = maxCandidates;
     }
 
+    /** 返回分类输入文本长度上限。 */
     public int getMaxInputChars() {
         return maxInputChars;
     }
 
+    /** 设置分类输入文本长度上限。 */
     public void setMaxInputChars(int maxInputChars) {
         this.maxInputChars = maxInputChars;
     }
 
+    /** 返回关键词规则（标签 → 触发关键词列表）。 */
     public Map<String, List<String>> getRules() {
         return rules;
     }
 
+    /** 设置关键词规则。 */
     public void setRules(Map<String, List<String>> rules) {
         this.rules = rules;
     }
 
+    /** 返回显式目标映射（标签 → 目标 Agent）。 */
     public Map<String, String> getTargets() {
         return targets;
     }
 
+    /** 设置显式目标映射。 */
     public void setTargets(Map<String, String> targets) {
         this.targets = targets;
     }
 
+    /** 返回实体槽位正则（槽位名 → 正则）。 */
     public Map<String, String> getSlots() {
         return slots;
     }
 
+    /** 设置实体槽位正则。 */
     public void setSlots(Map<String, String> slots) {
         this.slots = slots;
     }
 
+    /** 返回实体改写配置。 */
     public Rewrite getRewrite() {
         return rewrite;
     }
 
+    /** 设置实体改写配置。 */
     public void setRewrite(Rewrite rewrite) {
         this.rewrite = rewrite;
     }
 
+    /** 返回分类器配置。 */
     public Classifier getClassifier() {
         return classifier;
     }
 
+    /** 设置分类器配置。 */
     public void setClassifier(Classifier classifier) {
         this.classifier = classifier;
     }

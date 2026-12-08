@@ -10,6 +10,7 @@ import org.springframework.core.type.AnnotatedTypeMetadata;
  */
 public class LocalSandboxCondition implements Condition {
 
+    /** Spring 条件判定：Docker 沙箱未激活时启用本机子进程沙箱。 */
     @Override
     public boolean matches(ConditionContext context, AnnotatedTypeMetadata metadata) {
         return !DockerSandboxCondition.dockerActive(context);

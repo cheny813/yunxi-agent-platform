@@ -23,6 +23,7 @@ import org.springframework.stereotype.Component;
 @RequiredArgsConstructor
 public class UsageProfileAggregator {
 
+    /** 技能使用事件存储（单一真相源）。 */
     private final SkillUseEventStore store;
 
     /**

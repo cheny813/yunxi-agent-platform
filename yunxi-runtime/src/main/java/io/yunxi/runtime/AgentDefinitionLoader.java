@@ -32,25 +32,44 @@ import org.springframework.core.io.support.ResourcePatternResolver;
  *   <li>内容一致时零写入——多实例滚动重启若每个实例都发布一次全量快照，会反复触发配置中心监听与
  *       热加载，形成无意义的重建风暴。</li>
  * </ul>
- * 只在配置中心<b>缺失</b>该 agentId 时导入；存在但不属于发布包管辖的 agentId 一律不动（当前无生产写入方，
- * 该约束确保管理端经配置中心写入的定义不会被覆盖）；同名冲突以发布包为准（见 {@code docs/guide/07-development.md}）。
+ * 只在配置中心<b>缺失</b>该 agentId 时导入；存在但不属于发布包管辖的 agentId 一律不动
+ * （在线创建定义走独立存储类别与 {@code runtime:} 命名空间，发布包覆盖语义物理上触及不到，
+ * 见 {@link RuntimeAgentCatalog}）；同名冲突以发布包为准（见 {@code docs/guide/07-development.md}）。
  *
  * <p>加载后的定义存于 {@link ConfigCenter}（全平台统一 Agent 定义真相源，支持运行时热加载与多实例共享），
  * 由应用平面 {@code AgentProvisioner}（依赖本组件以确保先加载）在启动期桥接为运行时装配并注册进框架协议层 registry。</p>
  */
 public class AgentDefinitionLoader {
 
+    /** 日志器，记录定义扫描/解析成功与各类跳过原因。 */
     private static final Logger log = Logger.getLogger(AgentDefinitionLoader.class.getName());
+    /** 定义文件扫描位置：classpath 下 agent-definitions 目录（含子目录）的全部 yml 文件。 */
     private static final String LOCATION = "classpath*:agent-definitions/**/*.yml";
 
+    /** 配置中心，作为加载后定义的全平台真相源。 */
     private final ConfigCenter configCenter;
+    /** AgentSpec 结构校验器，校验 identity.agentId / identity.name 必填。 */
     private final AgentSpecValidator specValidator;
+    /** 定义解析/校验失败的处理口径：skip（默认，跳过并记严重日志）或 fail-fast（启动失败）。 */
+    private final String parseFailureMode;
+    /** 失败口径常量：跳过失败定义，平台照常启动。 */
+    public static final String MODE_SKIP = "skip";
+    /** 失败口径常量：任一解析/校验失败即阻断启动。 */
+    public static final String MODE_FAIL_FAST = "fail-fast";
 
+    /** 基于配置中心与定义校验器构造加载器，失败口径默认 skip（保持历史行为）。 */
     public AgentDefinitionLoader(ConfigCenter configCenter, AgentSpecValidator specValidator) {
-        this.configCenter = configCenter;
-        this.specValidator = specValidator;
+        this(configCenter, specValidator, MODE_SKIP);
     }
 
+    /** 注入失败口径构造加载器；非 skip / fail-fast 的取值按 fail-fast 处理（fail-closed）。 */
+    public AgentDefinitionLoader(ConfigCenter configCenter, AgentSpecValidator specValidator, String parseFailureMode) {
+        this.configCenter = configCenter;
+        this.specValidator = specValidator;
+        this.parseFailureMode = parseFailureMode == null ? MODE_SKIP : parseFailureMode;
+    }
+
+    /** 启动期入口：扫描定义文件、严格解析与校验、全局唯一性门禁后同步到配置中心。 */
     @PostConstruct
     public void load() {
         ResourcePatternResolver resolver = new PathMatchingResourcePatternResolver();
@@ -58,7 +77,7 @@ public class AgentDefinitionLoader {
         try {
             resources = resolver.getResources(LOCATION);
         } catch (IOException e) {
-            log.severe("扫描 AgentSpec 失败: " + e.getMessage());
+            onParseFailure("扫描 AgentSpec", e.getMessage());
             return;
         }
         List<AgentSpec> loaded = new ArrayList<>();
@@ -74,12 +93,12 @@ public class AgentDefinitionLoader {
                 }
                 AgentSpec.ValidationResult result = specValidator.validate(spec);
                 if (!result.valid()) {
-                    log.severe("跳过 AgentSpec " + label + ": " + String.join("; ", result.errors()));
+                    onParseFailure("跳过 AgentSpec " + label, String.join("; ", result.errors()));
                     continue;
                 }
                 loaded.add(spec);
             } catch (Exception e) {
-                log.severe("解析 AgentSpec 失败 " + label + ": " + e.getMessage());
+                onParseFailure("解析 AgentSpec 失败 " + label, e.getMessage());
             }
         }
         // 全局唯一性先于任何写入校验：避免"边加载边写"时校验失败导致配置中心被部分污染。
@@ -87,6 +106,19 @@ public class AgentDefinitionLoader {
         for (AgentSpec spec : loaded) {
             syncToConfigCenter(spec);
         }
+    }
+
+    /**
+     * 按配置的失败口径处理解析/校验失败：skip 记严重日志并继续，fail-fast 抛异常阻断启动。
+     * 未知口径按 fail-fast 处理（fail-closed），避免配置拼写错误静默降级为跳过。
+     */
+    private void onParseFailure(String label, String detail) {
+        String message = label + ": " + detail;
+        if (MODE_SKIP.equals(parseFailureMode)) {
+            log.severe(message);
+            return;
+        }
+        throw new IllegalStateException("AgentSpec 定义加载失败（parse-failure-mode=" + parseFailureMode + "）: " + message);
     }
 
     /**
@@ -115,14 +147,32 @@ public class AgentDefinitionLoader {
         }
     }
 
-    /** 返回配置中心已登记的全部 AgentSpec（定义平面运行时真相源）。 */
+    /**
+     * 返回配置中心已登记的全部 AgentSpec（定义平面运行时真相源）。
+     *
+     * <p>两个来源合并：发布包定义（{@code agent_spec} 类别）与在线创建定义（{@code runtime_agent}
+     * 类别中 PUBLISHED 状态；DRAFT / ARCHIVED 不进入装配）。在线定义读取失败时 fail-open：
+     * 记 WARN 后只返回发布包部分——在线定义不可用不得拖垮发布包 Agent 的装配。</p>
+     */
     public Collection<AgentSpec> loadAllSpecs() {
-        return configCenter.listAgentSpecs();
+        Collection<AgentSpec> published = configCenter.listAgentSpecs();
+        List<AgentSpec> all = new ArrayList<>(published);
+        try {
+            for (io.yunxi.definition.RuntimeAgentDefinition runtime : configCenter.listRuntimeAgents()) {
+                if (runtime.status() == io.yunxi.definition.RuntimeAgentDefinition.Status.PUBLISHED) {
+                    all.add(runtime.spec());
+                }
+            }
+        } catch (RuntimeException e) {
+            log.warning("读取在线创建定义失败，fail-open 仅装配发布包定义: " + e.getMessage());
+        }
+        return List.copyOf(all);
     }
 
     /**
      * 按 agentId 精确读取单个 AgentSpec（定义平面运行时真相源）。
      * 供跨实例事件驱动的单 Agent 重建使用：只重布目标 Agent，不做全量 loadAllSpecs。
+     * 先查发布包定义（裸名），再查在线定义（{@code runtime:} 命名空间，仅 PUBLISHED）。
      *
      * @return 存在的定义；不存在返回 Optional.empty()
      */
@@ -130,7 +180,12 @@ public class AgentDefinitionLoader {
         if (agentId == null || agentId.isBlank()) {
             return java.util.Optional.empty();
         }
-        return java.util.Optional.ofNullable(configCenter.getAgentSpec(agentId));
+        if (configCenter.containsAgentSpec(agentId)) {
+            return java.util.Optional.of(configCenter.getAgentSpec(agentId));
+        }
+        return configCenter.findRuntimeAgent(agentId)
+                .filter(d -> d.status() == io.yunxi.definition.RuntimeAgentDefinition.Status.PUBLISHED)
+                .map(io.yunxi.definition.RuntimeAgentDefinition::spec);
     }
 
     /**
@@ -155,6 +210,7 @@ public class AgentDefinitionLoader {
         log.info("发布时定义已变更，按发布包覆盖配置中心同名定义（以代码为准）: " + agentId);
     }
 
+    /** 取资源的安全显示名：优先文件名，取不到时退回资源描述，仅用于日志。 */
     private static String safeName(Resource resource) {
         try {
             String filename = resource.getFilename();

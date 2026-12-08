@@ -23,16 +23,21 @@ import reactor.core.publisher.Mono;
  */
 public class ReconnectingMcpClientWrapper extends McpClientWrapper {
 
+    /** 重连/降级警告的日志入口。 */
     private static final Logger log = LoggerFactory.getLogger(ReconnectingMcpClientWrapper.class);
 
+    /** 真实客户端工厂：每次（重）建连时调用一次，由上层提供以隔离 McpClientBuilder 真连行为。 */
     private final Supplier<McpClientWrapper> clientSupplier;
+    /** 当前底层真实客户端；volatile 保证重建后对其他线程可见，null 表示尚未建连或已被重置。 */
     private volatile McpClientWrapper delegate;
 
+    /** 以客户端名与重建用 supplier 构造；真实建连延迟到首次调用。 */
     public ReconnectingMcpClientWrapper(String name, Supplier<McpClientWrapper> clientSupplier) {
         super(name);
         this.clientSupplier = clientSupplier;
     }
 
+    /** 惰性建连：delegate 为 null 时同步调用 supplier 构建并初始化，避免并发重复建连。 */
     private McpClientWrapper ensureDelegate() {
         McpClientWrapper d = delegate;
         if (d == null) {
@@ -49,6 +54,7 @@ public class ReconnectingMcpClientWrapper extends McpClientWrapper {
         return d;
     }
 
+    /** 关闭旧连接并置空 delegate，下次调用重新建连；关闭失败被忽略，不影响重建。 */
     private void rebuild() {
         synchronized (this) {
             if (delegate != null) {
@@ -62,6 +68,7 @@ public class ReconnectingMcpClientWrapper extends McpClientWrapper {
         }
     }
 
+    /** 判定异常（含 cause 链）是否为连接类错误：按类型或错误消息关键词匹配，是则触发重建。 */
     private static boolean isConnectionError(Throwable t) {
         Throwable cur = t;
         while (cur != null) {
@@ -108,6 +115,7 @@ public class ReconnectingMcpClientWrapper extends McpClientWrapper {
         }
     }
 
+    /** 惰性建连；目标不可达时 WARN 降级为空完成信号，不阻断工具注册。 */
     @Override
     public Mono<Void> initialize() {
         try {
@@ -123,6 +131,7 @@ public class ReconnectingMcpClientWrapper extends McpClientWrapper {
         return Mono.empty();
     }
 
+    /** 工具列举：连接类失败降级为空工具集，非连接异常原样抛出。 */
     @Override
     public Mono<List<McpSchema.Tool>> listTools() {
         return Mono.defer(() -> {
@@ -141,17 +150,20 @@ public class ReconnectingMcpClientWrapper extends McpClientWrapper {
         });
     }
 
+    /** 工具调用（无 meta）：连接类失败时重建连接并重试一次。 */
     @Override
     public Mono<McpSchema.CallToolResult> callTool(String toolName, Map<String, Object> arguments) {
         return callToolResilient(() -> ensureDelegate().callTool(toolName, arguments));
     }
 
+    /** 工具调用（带 meta）：连接类失败时重建连接并重试一次。 */
     @Override
     public Mono<McpSchema.CallToolResult> callTool(
             String toolName, Map<String, Object> arguments, Map<String, Object> meta) {
         return callToolResilient(() -> ensureDelegate().callTool(toolName, arguments, meta));
     }
 
+    /** 工具调用韧性包装：连接类错误触发一次「重建 + 重试」，非连接错误透传。 */
     private Mono<McpSchema.CallToolResult> callToolResilient(
             Supplier<Mono<McpSchema.CallToolResult>> op) {
         return Mono.defer(op)
@@ -161,12 +173,14 @@ public class ReconnectingMcpClientWrapper extends McpClientWrapper {
                 }));
     }
 
+    /** 缓存工具查询：尚未建连时返回 null。 */
     @Override
     public McpSchema.Tool getCachedTool(String toolName) {
         McpClientWrapper d = delegate;
         return d != null ? d.getCachedTool(toolName) : null;
     }
 
+    /** meta 透传开关：同时作用于当前底层连接与父类状态。 */
     @Override
     public void setPropagateMeta(boolean propagateMeta) {
         McpClientWrapper d = delegate;
@@ -176,6 +190,7 @@ public class ReconnectingMcpClientWrapper extends McpClientWrapper {
         super.setPropagateMeta(propagateMeta);
     }
 
+    /** 关闭底层连接并置空 delegate；关闭失败忽略。 */
     @Override
     public void close() {
         synchronized (this) {

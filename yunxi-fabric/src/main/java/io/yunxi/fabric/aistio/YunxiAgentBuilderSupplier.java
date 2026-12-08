@@ -27,9 +27,13 @@ import io.agentscope.harness.agent.bus.MessageBus;
 @Component
 public class YunxiAgentBuilderSupplier implements Supplier<HarnessAgent.Builder> {
 
+    /** 分布式运行时配置（提供分布式存储）。 */
     private final DistributedRuntimeConfig distributedRuntimeConfig;
+    /** 唯一的 MCP 服务器定义与客户端来源。 */
     private final McpDirectory mcpDirectory;
+    /** 挂到 Agent 上的横切中间件列表。 */
     private final List<MiddlewareBase> middlewares;
+    /** 注册 MUSE 元工具到工具箱。 */
     private final List<MuseToolRegistrar> museToolRegistrars;
 
     /**

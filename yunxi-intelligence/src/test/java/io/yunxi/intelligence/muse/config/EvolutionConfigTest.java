@@ -18,7 +18,6 @@ class EvolutionConfigTest {
         assertTrue(c.isEnabled(), "MUSE 默认开启（开箱即用），需显式设 false 关闭");
         assertEquals(0.85, c.getPruner().getSimilarityThreshold());
         assertEquals(1, c.getPruner().getMinUsage());
-        assertEquals(200, c.getPruner().getMaxSkills());
 
         EvolutionConfig.ProfileAware pa = c.getPruner().getProfileAware();
         assertTrue(pa.isEnabled(), "画像判据默认开启");

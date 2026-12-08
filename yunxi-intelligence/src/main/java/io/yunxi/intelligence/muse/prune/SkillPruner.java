@@ -17,7 +17,7 @@ public interface SkillPruner {
      * <p>供剪枝决策使用，包含技能名、使用次数、可选正文（为 null 时跳过相似度合并）
      * 以及可选的使用者画像聚合特征（为 null 时跳过画像驱动判据）。</p>
      *
-     * <p>JSON 反序列化兼容两种字段名：{@code usageCount}（驼峰）与 {@code usage_count}
+     * <p>JSON 反序列化接受两种字段名：{@code usageCount}（驼峰）与 {@code usage_count}
      * （下划线，工具文档与外部调用方使用的形状）。未知字段忽略，便于调用方传入扩展信息。</p>
      */
     @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
@@ -35,14 +35,17 @@ public interface SkillPruner {
          */
         private UsageProfile usageProfile;
 
+        /** 无参构造（供 JSON 反序列化）。 */
         public SkillMeta() {}
 
+        /** 构造不含画像的元信息。 */
         public SkillMeta(String name, int usageCount, String content) {
             this.name = name;
             this.usageCount = usageCount;
             this.content = content;
         }
 
+        /** 构造含画像的元信息。 */
         public SkillMeta(String name, int usageCount, String content, UsageProfile usageProfile) {
             this.name = name;
             this.usageCount = usageCount;
@@ -50,13 +53,21 @@ public interface SkillPruner {
             this.usageProfile = usageProfile;
         }
 
+        /** 返回技能名。 */
         public String getName() { return name; }
+        /** 设置技能名。 */
         public void setName(String name) { this.name = name; }
+        /** 返回累计调用次数。 */
         public int getUsageCount() { return usageCount; }
+        /** 设置累计调用次数。 */
         public void setUsageCount(int usageCount) { this.usageCount = usageCount; }
+        /** 返回技能正文。 */
         public String getContent() { return content; }
+        /** 设置技能正文。 */
         public void setContent(String content) { this.content = content; }
+        /** 返回使用者画像聚合特征。 */
         public UsageProfile getUsageProfile() { return usageProfile; }
+        /** 设置使用者画像聚合特征。 */
         public void setUsageProfile(UsageProfile usageProfile) { this.usageProfile = usageProfile; }
     }
 
@@ -86,19 +97,26 @@ public interface SkillPruner {
      * 剪枝/合并决策结果，包含目标技能名、处置动作、原因和（当动作为 MERGE 时的）合并目标。
      */
     class PruneDecision {
+        /** 目标技能名。 */
         private String name;
+        /** 处置动作。 */
         private Action action;
+        /** 决策原因（人类可读）。 */
         private String reason;
-        private String mergeWith; // 当 action=MERGE 时指向被合并的目标技能
+        /** 当 action=MERGE 时指向被合并的目标技能。 */
+        private String mergeWith;
 
+        /** 无参构造（供 JSON 反序列化）。 */
         public PruneDecision() {}
 
+        /** 构造不含合并目标的决策。 */
         public PruneDecision(String name, Action action, String reason) {
             this.name = name;
             this.action = action;
             this.reason = reason;
         }
 
+        /** 构造含合并目标的决策。 */
         public PruneDecision(String name, Action action, String reason, String mergeWith) {
             this.name = name;
             this.action = action;
@@ -106,13 +124,21 @@ public interface SkillPruner {
             this.mergeWith = mergeWith;
         }
 
+        /** 返回目标技能名。 */
         public String getName() { return name; }
+        /** 设置目标技能名。 */
         public void setName(String name) { this.name = name; }
+        /** 返回处置动作。 */
         public Action getAction() { return action; }
+        /** 设置处置动作。 */
         public void setAction(Action action) { this.action = action; }
+        /** 返回决策原因。 */
         public String getReason() { return reason; }
+        /** 设置决策原因。 */
         public void setReason(String reason) { this.reason = reason; }
+        /** 返回合并目标技能名。 */
         public String getMergeWith() { return mergeWith; }
+        /** 设置合并目标技能名。 */
         public void setMergeWith(String mergeWith) { this.mergeWith = mergeWith; }
     }
 }

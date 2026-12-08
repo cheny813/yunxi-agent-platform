@@ -67,6 +67,7 @@ public class IntentDecider {
         return new IntentDecision(fallback, Outcome.FALLBACK);
     }
 
+    /** 取标签；标签为 null 或空白时返回 unknown 占位标签。 */
     private String labelOf(IntentResolution r) {
         return r.label() == null || r.label().isBlank() ? IntentResolution.UNKNOWN_LABEL : r.label();
     }

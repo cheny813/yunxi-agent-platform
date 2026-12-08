@@ -16,11 +16,11 @@ import io.yunxi.runtime.AgentCommand;
 import io.yunxi.runtime.AgentLookup;
 import io.yunxi.runtime.ExecutionFacade;
 import io.yunxi.runtime.Json;
+import io.yunxi.runtime.IngressGate;
+import io.yunxi.runtime.ProtocolEnvelope;
 import io.yunxi.runtime.ProtocolUserIdResolver;
-import io.yunxi.runtime.TenantAgentAllocationService;
-import io.yunxi.definition.TenantStatus;
+import io.yunxi.runtime.tenant.InvocationContext;
 import io.yunxi.runtime.tenant.TenantConfig;
-import io.yunxi.runtime.tenant.TenantContext;
 import io.yunxi.runtime.tenant.TenantLifecycleService;
 import io.yunxi.runtime.tenant.TenantResolver;
 import io.yunxi.ingress.ShardForwarder;
@@ -65,27 +65,43 @@ import reactor.core.publisher.Mono;
  * <p>保留 extends ChatCompletionsController 仅用于维持 @ConditionalOnMissingBean 拦截框架默认 bean，
  * 避免两个控制器同时映射同一路径；所有执行逻辑均在下方重写，不再调用父类。</p>
  *
- * <p>租户授权：本入口不走 IngressGateway，需自行经 TenantResolver 解析租户并绑定 TenantContext，
- * 再交由执行门面在 findAgent 之前统一 assertAllowed；buildCommand 在 agentLookup 解析前也预校验一次。</p>
+ * <p>租户授权：本入口不走 IngressGateway，需自行经 TenantResolver 解析租户并做同步准入；
+ * Filter 产出的完整身份随 command.invocation 下沉内核，由执行入口绑定订阅链，
+ * 再交由 TenantAccessMiddleware 做纵深兜底；buildCommand 在 agentLookup 解析前也预校验一次。</p>
  */
 @RestController
 public class YunxiChatCompletionsController extends ChatCompletionsController {
 
+    /** OpenAI 兼容入口路径（可通过 agentscope.chat-completions.base-path 覆盖）。 */
     private static final String BASE_PATH = "${agentscope.chat-completions.base-path:/v1/chat/completions}";
 
+    /** 流式静默期心跳间隔：每 15 秒下发一条 SSE 注释帧（低于常见网关 60s 空闲超时）。 */
+    private static final java.time.Duration KEEPALIVE_INTERVAL = java.time.Duration.ofSeconds(15);
+
+    /** 平台统一执行门面：复用 web 入口的执行语义。 */
     private final ExecutionFacade executionFacade;
+    /** Agent 查找接口：校验 model 对应 Agent 是否存在。 */
     private final AgentLookup agentLookup;
+    /** 框架消息转换器：OpenAI 消息 → 框架 Msg。 */
     private final ChatMessageConverter messageConverter;
+    /** 框架响应构建器：构建 OpenAI 响应与错误响应。 */
     private final ChatCompletionsResponseBuilder responseBuilder;
+    /** 身份归一解析器：认证主体名 -> X-Yunxi-User。 */
     private final ProtocolUserIdResolver userIdResolver;
-    private final TenantAgentAllocationService allocation;
+    /** 租户解析器：从入站头解析 tenantId。 */
     private final TenantResolver tenantResolver;
+    /** 租户配置：提供默认租户回落。 */
     private final TenantConfig tenantConfig;
+    /** 租户生命周期服务：租户/应用准入检查。 */
     private final TenantLifecycleService tenantLifecycleService;
+    /** 统一准入闸门：Agent 分配白名单校验。 */
+    private final IngressGate ingressGate;
+    /** JSON 序列化器：请求序列化转发与 chunk 转 SSE。 */
     private final ObjectMapper objectMapper = Json.objectMapper();
+    /** 分片转发器提供者：分片关闭时不可用，本地兜底。 */
     private final ObjectProvider<ShardForwarder> shardForwarder;
 
-    /** 注入执行门面 / Agent 查找 / 消息转换 / 响应构建 / 身份解析 / 租户分配与解析，并透传父类以拦截框架默认 bean。 */
+    /** 注入执行门面 / Agent 查找 / 消息转换 / 响应构建 / 身份解析与租户解析，并透传父类以拦截框架默认 bean。 */
     public YunxiChatCompletionsController(
             ObjectProvider<ReActAgent> agentProvider,
             ChatMessageConverter messageConverter,
@@ -95,10 +111,10 @@ public class YunxiChatCompletionsController extends ChatCompletionsController {
             ExecutionFacade executionFacade,
             AgentLookup agentLookup,
             ProtocolUserIdResolver userIdResolver,
-            TenantAgentAllocationService allocation,
             TenantResolver tenantResolver,
             TenantConfig tenantConfig,
             TenantLifecycleService tenantLifecycleService,
+            IngressGate ingressGate,
             ObjectProvider<ShardForwarder> shardForwarder) {
         super(agentProvider, messageConverter, responseBuilder, streamingService, toolConverter);
         this.messageConverter = messageConverter;
@@ -106,10 +122,10 @@ public class YunxiChatCompletionsController extends ChatCompletionsController {
         this.executionFacade = executionFacade;
         this.agentLookup = agentLookup;
         this.userIdResolver = userIdResolver;
-        this.allocation = allocation;
         this.tenantResolver = tenantResolver;
         this.tenantConfig = tenantConfig;
         this.tenantLifecycleService = tenantLifecycleService;
+        this.ingressGate = ingressGate;
         this.shardForwarder = shardForwarder;
     }
 
@@ -118,30 +134,37 @@ public class YunxiChatCompletionsController extends ChatCompletionsController {
     @Override
     public Object createCompletion(@Valid @RequestBody ChatCompletionsRequest request) {
         // 分片转发：non-owned agent（model）直接转发至 owner；fail-open 无 forwarder 时本地处理。
-        // 本轮仅非流式转发（流式经 stream 端点，留待后续 task）。
+        // 当前仅非流式转发（流式经 stream 端点）。
         ResponseEntity<String> forwarded = tryForward(request);
         if (forwarded != null) {
             return forwarded;
         }
         String tenant = resolveTenant();
-        TenantStatus status = TenantContext.status();
+        requireAccess(tenant, request.getModel());
         if (Boolean.TRUE.equals(request.getStream())) {
             return ResponseEntity.ok()
                     .header("Content-Type", MediaType.TEXT_EVENT_STREAM_VALUE)
-                    .body(TenantContext.withTenant(createCompletionStream(request), tenant, status));
+                    .body(createCompletionStream(request));
         }
         String requestId = UUID.randomUUID().toString();
         AgentCommand command = buildCommand(request, resolveUserId(), sessionHeader());
-        // 绑定租户到 TenantContext：执行门面延迟到订阅后读取 current() 做 assertAllowed。
-        return TenantContext.withTenant(
-                executionFacade.execute(command)
+        // 身份随 command.invocation 下沉内核：门面执行入口统一绑定订阅链，协议侧不再包裹 TenantContext。
+        return executionFacade.execute(command)
                         .filter(e -> e instanceof AgentResultEvent)
                         .next()
                         .map(e -> responseBuilder.buildResponse(
                                 request, ((AgentResultEvent) e).getResult(), requestId))
-                        .onErrorResume(error -> Mono.just(
-                                responseBuilder.buildErrorResponse(request, error, requestId))),
-                tenant, status);
+                        .onErrorResume(error -> {
+                            // 授权 / 准入拒绝必须穿透为 HTTP 状态（404 NO_AGENT / 423 LOCKED），
+                            // 不能被吞成 200 错误体——这是 fail-closed 的对外语义。
+                            if (error instanceof io.yunxi.runtime.NoSuchAgentException
+                                    || error instanceof io.yunxi.runtime.tenant.TenantNotServiceableException
+                                    || error instanceof io.yunxi.runtime.tenant.ApplicationNotServiceableException) {
+                                return Mono.error(error);
+                            }
+                            return Mono.just(
+                                    responseBuilder.buildErrorResponse(request, error, requestId));
+                        });
     }
 
     @PostMapping(value = BASE_PATH, consumes = MediaType.APPLICATION_JSON_VALUE,
@@ -150,29 +173,53 @@ public class YunxiChatCompletionsController extends ChatCompletionsController {
     @Override
     public Flux<ServerSentEvent<String>> createCompletionStream(@Valid @RequestBody ChatCompletionsRequest request) {
         String tenant = resolveTenant();
-        TenantStatus status = TenantContext.status();
+        requireAccess(tenant, request.getModel());
         String requestId = UUID.randomUUID().toString();
         if (Boolean.FALSE.equals(request.getStream())) {
-            return TenantContext.withTenant(Flux.error(new IllegalArgumentException(
-                    "Non-streaming requests (stream=false) should use the non-streaming endpoint")), tenant, status);
+            return Flux.error(new IllegalArgumentException(
+                    "Non-streaming requests (stream=false) should use the non-streaming endpoint"));
         }
         ChatCompletionsEventMapper mapper =
                 new ChatCompletionsEventMapper(requestId, request.getModel(), responseBuilder);
-        return TenantContext.withTenant(
+        // 静默期心跳保活：推理/工具执行期间可能长时间无 chunk 下发，中间层或客户端会把无字节的
+        // SSE 连接当成死连接掐断。按固定间隔下发 SSE 注释帧（OpenAI 兼容客户端按标准忽略注释行）；
+        // chunk 流终止（完成/出错/被取消）时经 terminated 信号停止心跳。
+        reactor.core.publisher.Sinks.Empty<Object> terminated = reactor.core.publisher.Sinks.empty();
+        Flux<ServerSentEvent<String>> chunks =
                 mapper.toChunks(executionFacade.execute(buildCommand(request, resolveUserId(), sessionHeader())))
                         .map(this::toSse)
-                        .concatWith(Mono.just(doneSse()))
-                        .onErrorResume(error -> Flux.just(toSse(
-                                ChatCompletionsChunk.textChunk(requestId, request.getModel(),
-                                        "Error: " + (error.getMessage() != null ? error.getMessage() : "unknown"))))),
-                tenant, status);
+                        .doOnComplete(() -> terminated.tryEmitEmpty())
+                        .doOnError(terminated::tryEmitError)
+                        .doOnCancel(() -> terminated
+                                .tryEmitError(new java.util.concurrent.CancellationException("client disconnected")));
+        Flux<ServerSentEvent<String>> keepalive = Flux.interval(KEEPALIVE_INTERVAL)
+                .takeUntilOther(terminated.asMono())
+                .map(tick -> ServerSentEvent.<String>builder().comment("keepalive").build());
+        return chunks.mergeWith(keepalive)
+                .concatWith(Mono.just(doneSse()))
+                .onErrorResume(error -> Flux.just(toSse(
+                        ChatCompletionsChunk.textChunk(requestId, request.getModel(),
+                                "Error: " + (error.getMessage() != null ? error.getMessage() : "unknown")))));
+    }
+
+    /**
+     * 在建立响应流之前做同步准入：拒绝抛协议无关异常，由全局 handler 映射 404/423。
+     * 流式请求因此不会被吞成 200 错误 chunk，A2A / AG-UI 同款调用同一 IngressGate。
+     */
+    private void requireAccess(String tenant, String agentId) {
+        var identity = io.yunxi.runtime.tenant.InvocationContext.current();
+        String appId = identity != null ? identity.appId() : null;
+        ingressGate.require(tenant, appId, agentId);
     }
 
     /** 把 ChatCompletionsRequest 翻译为 AgentCommand：校验 agentId 存在、推导会话 id、转换消息列表。 */
     private AgentCommand buildCommand(ChatCompletionsRequest request, String userId, String sessionHeader) {
         String agentId = request.getModel();
-        // 租户授权优先于 agent 存在性检查：越权请求应在 agentLookup 解析前被 TenantAgentAllocationService 拒绝。
-        allocation.assertAllowed(resolveTenant(), agentId);
+        // model 即 agentId，缺失属客户端参数错误（400）；放行会穿透到框架注册表并对 null 键抛 NPE 升格 500。
+        if (agentId == null || agentId.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "model must not be blank");
+        }
+        // 租户越权拦截已收敛到协议无关 TenantAccessMiddleware（onAgent 单闸门）。
         if (agentLookup.get(agentId) == null) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "agent not found for model: " + agentId);
         }
@@ -184,11 +231,19 @@ public class YunxiChatCompletionsController extends ChatCompletionsController {
         List<Msg> messages = messageConverter.convertMessages(request.getMessages());
         return new AgentCommand(
                 agentId, null, userId, sessionId, messages,
-                Map.of(), null, Map.of(), null, null, null);
+                Map.of(), null, Map.of(), null, null, null, InvocationContext.current(), null,
+                new ProtocolEnvelope("chat-completions", null));
     }
 
-    /** 从安全主体与请求头 {@code X-Yunxi-User} 解析当前 userId。 */
+    /** 解析当前 userId：优先取 {@link UserIdCaptureFilter} 暂存的身份 SPI 验签结果，无则回退传统归一。 */
     private String resolveUserId() {
+        var attrs = RequestContextHolder.getRequestAttributes();
+        if (attrs instanceof org.springframework.web.context.request.ServletRequestAttributes servletAttrs) {
+            Object captured = servletAttrs.getRequest().getAttribute(UserIdCaptureFilter.USER_ID_ATTR);
+            if (captured instanceof String userId && !userId.isBlank()) {
+                return userId;
+            }
+        }
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
         return userIdResolver.resolve(auth, headerValue("X-Yunxi-User"));
     }
@@ -204,10 +259,12 @@ public class YunxiChatCompletionsController extends ChatCompletionsController {
         if (tenant == null) {
             tenant = tenantConfig.defaultTenant();
         }
-        tenantLifecycleService.admit(tenant); // fail-closed：SUSPENDED/ARCHIVED 抛异常
+        InvocationContext invocation = InvocationContext.current();
+        tenantLifecycleService.admit(tenant, invocation == null ? null : invocation.appId()); // fail-closed：SUSPENDED/ARCHIVED 租户与应用抛异常
         return tenant;
     }
 
+    /** 收集当前请求全部头为单值 Map（非 web 上下文返回空 Map）。 */
     private Map<String, String> requestHeaders() {
         Map<String, String> headers = new HashMap<>();
         var attrs = RequestContextHolder.getRequestAttributes();

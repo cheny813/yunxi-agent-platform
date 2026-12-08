@@ -102,6 +102,7 @@ public class EvalReport {
         return report;
     }
 
+    /** 返回最后一行非空文本；null 或全空时返回空串。 */
     private static String lastNonBlankLine(String s) {
         if (s == null || s.isBlank()) return "";
         String[] lines = s.split("\\r?\\n");
@@ -111,6 +112,7 @@ public class EvalReport {
         return "";
     }
 
+    /** 从汇总行中解析 key（如 " passed"）前面的整数；无匹配或空数字时返回 0。 */
     private static int countIn(String line, String key) {
         int idx = line.indexOf(key);
         if (idx < 0) return 0;
@@ -123,6 +125,7 @@ public class EvalReport {
         return num.length() == 0 ? 0 : Integer.parseInt(num.toString());
     }
 
+    /** 截断文本到 max 字符并追加省略标记；null 视为空串。 */
     private static String truncate(String s, int max) {
         if (s == null) return "";
         return s.length() <= max ? s : s.substring(0, max) + "...(truncated)";

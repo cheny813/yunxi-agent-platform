@@ -137,7 +137,7 @@ mcp:
   servers:
     - nutrition-mcp
 
-# 工具箱裁剪：营养师是纯业务 Agent，按职责关闭两类工具。
+# 工具箱裁剪：营养师是纯业务 Agent，按职责关闭三类工具。
 #
 # 1) 框架工作区默认工具：read_file / write_file / list_files / grep_files / glob_files / execute。
 #    这些是 AgentScope-Java 在构建每个 Agent 时自动装备的框架默认工具，与 yunxi 业务无关；营养师
@@ -148,7 +148,15 @@ mcp:
 #    提示词已明确「禁止加载技能、知识已内置」，故此处同样 deny 使其无法加载技能。请勿把它当成
 #    通用默认工具照搬到需要技能的 Agent 上——那会破坏对方的技能加载。
 #
-# 两类均在 AgentConfigurer 翻译为框架 ToolsConfig.deny，于 HarnessAgent 构建期移除。
+# 3) 框架子代理协调工具：agent_spawn / agent_send / agent_list。框架默认给每个带模型的 Agent
+#    注册子代理协调工具（Subagents/DynamicSubagents 中间件），但本 Agent 的 permission 白名单
+#    并未放行它们，运行期调用只会被拒（DENIED），模型还会反复空转重试。既然职责上就不开放
+#    子代理派生，这里直接于构建期移除——模型看不到这些工具，不再产生注定被拒的调用轮次。
+#    若未来该 Agent 需要子代理能力：把这三个名字从本清单移除，并在 permission.allowedTools
+#    放行、经 subagents 段声明可派生的子代理定义。
+#
+# 两/三类均在 AgentConfigurer 翻译为框架 ToolsConfig.deny，于 HarnessAgent 构建期移除
+# （框架 ToolFilter 对平台级工具保留 allow 豁免、但显式 deny 仍然生效，见框架 HarnessPlatformTools 契约）。
 toolkit:
   deniedToolNames:
     - read_file
@@ -158,6 +166,9 @@ toolkit:
     - glob_files
     - execute
     - load_skill_through_path
+    - agent_spawn
+    - agent_send
+    - agent_list
 
 # 界面生成能力（per-Agent 声明）：启用后装配点注入 catalog 驱动的提示词片段，模型可在
 # 回复中输出 <a2ui-json> 界面载荷，经 SSE a2ui-message 事件下发前端渲染（配餐卡片界面）。

@@ -16,11 +16,15 @@ yunxi:
     max-candidates: 8               # 进入分类的候选上限
     max-input-chars: 2000           # 送入分类模型的文本长度上限（字符）
 
-    # 本地决策模型：model-id 须为带 provider 前缀的完整模型 id（ModelResolver/ModelRegistry 按 provider:model 全名解析，
-    # 不存在"逻辑名 -> defaults"的映射兜底；配裸逻辑名会解析失败并 WARN + 降级关键词级）。
-    # classifier.impl: jev 为可选增强（复用框架 JEV 契约，需 JEV_API_KEY；默认 local，无数据外发）。
+    # 意图 LLM 分类通道（impl 二选一）：
+    #   jev   —— 复用框架 JEV 闭集契约（候选卡片即选项 + unknown 兜底），经共享 SystemOne 判定客户端
+    #            直连商业决策模型 decision-model（见 jev.yml，judge-mode=remote-systemone 时装配）；
+    #            无共享客户端时回落框架默认 Key（TYPESAFE_API_KEY / JEV_API_KEY），再回落 local；
+    #   local —— 经 chat 契约用本地占位决策模型（model-id 须支持 chat/completions）。
+    # local 路径的 model-id 须为带 provider 前缀的完整模型 id（ModelResolver/ModelRegistry 按
+    # provider:model 全名解析，不存在"逻辑名 -> defaults"的映射兜底；配裸逻辑名会解析失败并 WARN + 降级关键词级）。
     classifier:
-      impl: local
+      impl: jev
       model-id: ollama:tev1:0.8b
       timeout-millis: 3000
       max-tokens: 512

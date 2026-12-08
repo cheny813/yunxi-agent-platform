@@ -4,16 +4,16 @@
 
 ## API 设计原则
 
-平台对外暴露 REST 风格的 HTTP 端点，统一以 `/api` 为前缀、使用标准 HTTP 方法（GET/POST/PUT/DELETE）与状态码，接口按资源语义组织（会话、轨迹、MCP 服务器等）。下文按功能分组列出端点；完整契约以各模块实际 Controller 为准。
+平台对外暴露 REST 风格的 HTTP 端点：数据面以 `/api`、`/v1` 为前缀，管理面以 `/v1/admin` 为前缀，使用标准 HTTP 方法（GET/POST/PUT/DELETE）与状态码，接口按资源语义组织（会话、轨迹、MCP 服务器等）。下文按功能分组列出端点；完整契约以各模块实际 Controller 为准。
 
 ---
 
 ## 认证方式
 
-平台 web 协议以请求头传递身份：`X-User-Id` 标识用户，`Authorization: Bearer <jwt>` 用于 A2A 跨服务 JWT 鉴权。IM 渠道的身份由框架 Channel 验签后在 `RuntimeContext` 注入（见 [16.8 IM 渠道网关](./16-ingress-gateway.md)）。应用层安全模型（端点放行、角色约束）见 [06. 配置指南 · 安全配置](./06-configuration.md#安全配置)。
+平台身份由 `yunxi.identity.mode` 决定：`dev` 模式以请求头传递（`X-Yunxi-User` / `X-Tenant-Id` / `X-Yunxi-App-Id`）；`jwt` 模式下 `Authorization: Bearer <jwt>` 经 JWKS 验签后，**验签结果覆写入站裸头**（tenant / user / app 三头统一遮蔽伪造值）——攻击者持合法 JWT 伪造 `X-Tenant-Id` 越权切换租户或冒用他人身份的路径被堵死。已通过平台认证的请求若验签失败直接 401，不回退裸头（IM 渠道回调端点无认证上下文，真实性由框架回调验签保证，不受此闸门影响）。入口 `UserIdCaptureFilter` 验签成功后绑定完整 `InvocationContext`（tenant/user/app/trace）到 Reactor 上下文，全链路（含内容安全判定与审计）读到同一份身份事实。IM 渠道的身份由框架 Channel 验签后在 `RuntimeContext` 注入（见 [16.8 IM 渠道网关](./16-ingress-gateway.md)）。应用层安全模型（端点放行、角色约束）见 [06. 配置指南 · 安全配置](./06-configuration.md#安全配置)。
 
 ```http
-X-User-Id: your-user-id
+X-Yunxi-User: your-user-id
 ```
 
 ```http
@@ -28,7 +28,7 @@ Authorization: Bearer your-jwt-token
 
 统一入口：`POST /api/conversations`（非流式，一次性返回 `ConversationResponse`）；流式专用入口：`POST /api/conversations/stream`（SSE，事件以 `event: agent-event` 命名事件下发）。
 
-> **端点范围说明**：`yunxi-ingress` 当前仅由 `ConversationController` 暴露这两个端点。下方「会话管理」「Agent 中断控制」「MCP 动态注册」等端点表描述的是其他模块 Controller 提供的附加能力（分属 capability / yunxi-app 等），**不**在 `ConversationController` 内，使用前请对照实际 Controller 校验路径与字段；「推理轨迹」一节仅为设计态，当前无对应端点。
+> **端点范围说明**：`yunxi-ingress` 当前仅由 `ConversationController` 暴露这两个端点。下方「会话管理」「Agent 中断控制」「MCP 动态注册」等端点表描述的是其他模块 Controller 提供的附加能力（分属 capability / yunxi-app 等），**不**在 `ConversationController` 内，使用前请对照实际 Controller 校验路径与字段；「推理轨迹」由管理端 `/v1/admin/traces` 提供查询端点，不属于 `ConversationController`。
 
 ### 发送消息（同步）
 
@@ -37,7 +37,7 @@ Authorization: Bearer your-jwt-token
 ```http
 POST /api/conversations
 Content-Type: application/json
-X-User-Id: user001
+X-Yunxi-User: user001
 
 {
   "agentId": "example-assistant",
@@ -53,7 +53,7 @@ X-User-Id: user001
 |------|------|------|------|
 | `agentId` | string | 是 | Agent 唯一标识（对应 AgentSpec 的 `identity.agentId`，如 `example-assistant`） |
 | `text` | string | 是 | 用户消息文本 |
-| `userId` | string | 否 | 用户标识（建议填写，用于身份与多轮隔离；经 `X-User-Id` 头或字段传入均可） |
+| `userId` | string | 否 | 用户标识（建议填写，用于身份与多轮隔离；经 `X-Yunxi-User` 头或字段传入均可） |
 | `sessionId` | string | 否 | 会话 ID，缺省由框架自动创建新会话 |
 | `protocol` | string | 否 | 协议类型，默认 `web`（web / a2a / agui / chat-completions 共用同一请求类型） |
 | `context` | object | 否 | 附加上下文（Map，透传给运行时） |
@@ -77,7 +77,7 @@ X-User-Id: user001
 ```http
 POST /api/conversations/stream
 Content-Type: application/json
-X-User-Id: user001
+X-Yunxi-User: user001
 
 {
   "agentId": "example-assistant",
@@ -158,7 +158,7 @@ Agent 调用需人工确认的工具时（由 Agent 配置的 `extensions.hitl.t
 ```http
 POST /api/conversations/stream
 Content-Type: application/json
-X-User-Id: user001
+X-Yunxi-User: user001
 
 {
   "agentId": "example-assistant",
@@ -211,11 +211,18 @@ X-User-Id: user001
 | GET | `/api/conversations/agent/{name}/status` | 查询 Agent 执行状态 |
 | POST | `/api/conversations/agent/{name}/resume` | 恢复 Agent（清除中断状态；框架采用协作式中断、执行会自动继续，此端点兼容保留） |
 
-### 推理轨迹（Trace，设计态未接线）
+### 推理轨迹（Trace）
 
-`yunxi-observability` 目前只提供轨迹的**数据模型与存储接口**：`TraceRecord`（`traceId` / `userId` / `sessionId` / `createdAt` / `spans`）、`TraceStore`、`InMemoryTraceStore`，由 `RuntimeConfiguration` 暴露为 bean；但**运行时尚未向 `TraceStore` 写入**，仓库内也**没有轨迹查询 / 回放 HTTP 端点**（无 `/api/traces` 控制器，框架 starter 亦不提供）。SSE / AG-UI 两条输出直接由框架 Agent 事件流产生，不经过轨迹库。
+`yunxi-observability` 提供轨迹的**数据模型与存储接口**：`TraceRecord`（`traceId` / `userId` / `sessionId` / `createdAt` / `spans`）、`TraceStore`；存储实现按部署形态装配——standalone 的 `InMemoryTraceStore` 与 cluster 的 `RedisTraceStore`。框架 `OtelTracingMiddleware` 产生 span，平台自有 OpenTelemetry SDK + `TraceStoreSpanProcessor` 把一次 Agent 轮次的 `invoke_agent` / `chat` / `execute_tool` span 聚合写入 `TraceStore`（默认开启，`yunxi.trace.ingest.enabled=false` 可关闭）。
 
-> 规划中的 `GET/DELETE /api/traces*` 与 AG-UI 回放（含跨实例实时增量）尚未实现，落地前请勿按本节调用。运行时可观测请见 [14. 可观测](./14-observability.md)。
+管理端只读查询入口（tenantId 必填，不提供跨租户无过滤全量查询）：
+
+```http
+GET /v1/admin/traces?tenantId=<tenant>&userId=&sessionId=&from=&to=&offset=0&limit=50
+GET /v1/admin/traces/<traceId>?tenantId=<tenant>   # 归属不匹配返回 404
+```
+
+SSE / AG-UI 输出仍由框架 Agent 事件流直接产生，不经过轨迹库；轨迹用于事后查询与排障，不提供回放 / 续跑。详见 [14. 可观测](./14-observability.md)。
 
 ### 健康检查
 
@@ -234,7 +241,7 @@ GET /actuator/health
 }
 ```
 
-> 健康检查的核心组件为 `redis`（`spring.data.redis.*`，Spring Boot 3.x 的绑定前缀）：Redis 不可用时聚合状态变为 `DOWN`（HTTP 503）。平台默认不连接 MySQL，故通常不含 `db` 组件；库号由 `REDIS_DATABASE` 环境变量控制。若 `redis` 组件报 `NOAUTH`，说明连接未带上密码——先确认配置前缀是否为 `spring.data.redis`（写成旧的 `spring.redis` 会被静默忽略，表现为「配置看着全对但健康检查 503」）。
+> 健康检查的核心组件为 `redis`（`spring.data.redis.*`，Spring Boot 3.x 的绑定前缀）与 `db`（ConfigCenter 的 MySQL）：任一不可用时聚合状态变为 `DOWN`（HTTP 503）。Redis 库号由 `REDIS_DATABASE` 环境变量控制。若 `redis` 组件报 `NOAUTH`，说明连接未带上密码——先确认配置前缀是否为 `spring.data.redis`（写成旧的 `spring.redis` 会被静默忽略，表现为「配置看着全对但健康检查 503」）。
 
 ---
 
@@ -244,7 +251,7 @@ GET /actuator/health
 
 ### 注册机制
 
-Agent 启动时由 `AgentConfigurer` 经 `McpDirectory` 读取 MCP 服务器配置段（见 `yunxi-config/src/main/resources/config/mcp.yml` 的 `yunxi.mcp.static-servers`），使用框架原生 `McpClientBuilder` 以 SSE / stdio / Streamable HTTP 三种传输方式连接服务器，随后通过 `Toolkit.registration().mcpClient(...).group(name).apply()` 把工具按服务器名分组注册进各 Agent。启用/停用由 `enabled` 开关控制（可配环境变量覆盖）。
+Agent 启动时由 `AgentConfigurer` 经 `McpDirectory` 读取 MCP 服务器配置（`yunxi-config/src/main/resources/config/mcp.yml` 的 `yunxi.mcp.nacos.static-servers` 仅在 Nacos 快照为空时作首次引导种子，之后以 Nacos 全量快照为唯一真相源），使用框架原生 `McpClientBuilder` 以 SSE / stdio / Streamable HTTP 三种传输方式连接服务器，随后通过 `Toolkit.registration().mcpClient(...).group(name).apply()` 把工具按服务器名分组注册进各 Agent。单个服务的启用/停用由目录条目的 `enabled` 控制（动态注册接口写入 Nacos 快照）。
 
 ### 配置示例（SSE 模式）
 
@@ -284,9 +291,9 @@ yunxi:
 - 每个 MCP 服务器作为目录条目持久化到 Nacos `dataId`（默认 `yunxi.mcp-servers.json`，`group` 默认 `YUNXI_MCP_GROUP`），进程重启后目录不丢失；
 - 通过 Nacos Naming 进行服务发现与健康探测，注册实例在协调服务名 `yunxi-mcp-coordinator` 下广播，便于多实例感知；
 - 目标服务器不可达时，该服务器仅 WARN 降级并在下次调用时自动重连，**不会**阻塞 HTTP 请求或抛 500；
-- Nacos 未启用时自动退化为本地内存目录（单实例、重启即清空）。
+- Nacos 是必备底座，不可达或读写失败即启动失败，不存在本地内存降级路径。
 
-> 说明：动态注册的服务器与静态 `yunxi.mcp.static-servers` 段共享同一套 `Toolkit` 注册逻辑，工具同样按服务器名分组、由 Agent 在对话中自主调用。所有接口位于 `/api/mcp/servers`，受平台统一安全模型保护（见 [06. 配置指南 · 安全配置](./06-configuration.md#安全配置)）。
+> 说明：动态注册的服务器与首次引导种子共享同一套 `Toolkit` 注册逻辑，工具同样按服务器名分组、由 Agent 在对话中自主调用。所有写操作先更新内存目录、再以 CAS 发布完整快照回 Nacos；Nacos 不可达即启动失败。所有接口位于 `/api/mcp/servers`，受平台统一安全模型保护（见 [06. 配置指南 · 安全配置](./06-configuration.md#安全配置)）。
 
 **列出当前目录**
 
@@ -320,7 +327,7 @@ GET /api/mcp/servers
 | `env` | string | 环境变量（JSON） |
 | `timeout` | string | 连接超时（毫秒） |
 | `enabled` | boolean | 是否注入 Toolkit |
-| `status` | string | 健康状态：`UP` / `DOWN`（Naming 健康探测）或 `local`（Nacos 未启用降级） |
+| `status` | string | 健康状态：`UP` / `DOWN`（由目录探活得出，无本地降级态） |
 
 **注册（或更新）一个服务器**
 
@@ -377,6 +384,58 @@ DELETE /api/mcp/servers?name={name}
 
 ---
 
+## 在线创建 Agent（管理端）
+
+管理员从发布包定义模板派生在线 Agent 的受控管线：派生（DRAFT）→ 发布（门禁校验 + 版本固化）→ 回滚 / 摘除。能力段（权限 / 工具箱 / MCP / 沙箱 / 技能 / 子代理等）全部原样继承模板且**不接受任何 override**（结构上不可扩权）；可覆盖的只有展示名与职责描述，技能仅允许在模板白名单内裁剪。全部接口位于 `/v1/admin/runtime-agents`，受平台统一认证保护；全部操作发 `runtime_agent.*` 审计事件。
+
+安全不变量（派生与发布门禁各跑一次，违反即拒绝且不产生写入）：
+
+1. 权限模板（`permission`）必须显式声明；
+2. 工具白名单与黑名单不得交叉；
+3. MCP 订阅只引用已注册服务器（服务在派生后被注销的，下次发布 / 回滚被拒绝）；
+4. `execute` 放行须绑定真实沙箱；
+5. 管线启动须共享存储 + 审计齐备（缺一拒绝启动）。
+
+**从模板派生草稿**
+
+```http
+POST /v1/admin/runtime-agents/derive
+Content-Type: application/json
+
+{
+  "templateAgentId": "example-assistant",
+  "tenantId": "tenant-a",
+  "localName": "order-helper",
+  "displayName": "订单助手",
+  "description": "面向租户 A 的订单查询助手",
+  "skills": ["s1"],
+  "createdBy": "admin-1"
+}
+```
+
+| 字段 | 必填 | 说明 |
+|------|------|------|
+| `templateAgentId` | 是 | 发布包模板 agentId（不得引用在线定义） |
+| `tenantId` | 是 | 所属租户 |
+| `localName` | 是 | 在线命名空间内的名字，最终 agentId 为 `runtime:<tenantId>:<localName>` |
+| `displayName` / `description` | 否 | 展示名 / 职责描述覆盖（缺省继承模板） |
+| `skills` | 否 | 技能白名单裁剪（仅模板为白名单模式时允许，且必须是模板子集） |
+| `createdBy` | 是 | 创建者统一身份（审计追溯） |
+
+**发布 / 回滚 / 摘除**
+
+```http
+POST /v1/admin/runtime-agents/{agentId}/publish        # DRAFT -> PUBLISHED，版本置 1，固化历史行
+POST /v1/admin/runtime-agents/{agentId}/rollback/{vN}  # 回滚到历史版本（历史只追加、不改写）
+DELETE /v1/admin/runtime-agents/{agentId}              # 摘除（head 与全部版本历史一并删除）
+GET  /v1/admin/runtime-agents                          # 全部在线定义
+GET  /v1/admin/runtime-agents/{agentId}/versions       # 版本历史（按版本号升序）
+```
+
+发布 / 回滚请求体为可选 `{"operator": "...", "note": "..."}`。发布与本实例即时重建（单 Agent 精确重建）；其余实例经配置中心广播失效达成最终一致。
+
+**读侧与灰度**：仅 `PUBLISHED` 状态的定义进入装配；DRAFT 不进装配，ARCHIVED / 摘除随下次全量装配移除。灰度分发复用既有租户 → Agent 分配：在线定义不进入分配即对该租户不可见，进入即放量。在线定义读取失败 fail-open（只装配发布包定义，不拖垮既有 Agent）。
+
 ## 错误码
 
 ### HTTP 状态码
@@ -413,7 +472,7 @@ const AgentClient = require('yunxi-agent-client');
 
 // 创建客户端
 const client = new AgentClient('http://localhost:40001', {
-    defaultUserId: 'user001',   // 默认用户 ID（对应 X-User-Id 请求头）
+    defaultUserId: 'user001',   // 默认用户 ID（对应 X-Yunxi-User 请求头）
     defaultAgentName: 'general-assistant'
 });
 

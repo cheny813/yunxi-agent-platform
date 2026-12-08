@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="io.yunxi.app.observability.JevDecisionMapper">
+
+    <insert id="insert">
+        INSERT INTO yunxi_jev_decision (
+            trace_id, tenant_id, app_id, user_id, agent_id, agent_version, stage, decision,
+            hazard_or_metric, scores, reason, judge_model, latency_ms, created_at
+        ) VALUES (
+            #{row.traceId}, #{row.tenantId}, #{row.appId}, #{row.userId},
+            #{row.agentId}, #{row.agentVersion},
+            #{row.stage}, #{row.decision}, #{row.hazardOrMetric},
+            #{row.scoresJson}, #{row.reason}, #{row.judgeModel},
+            #{row.latencyMs}, #{row.createdAt}
+        )
+    </insert>
+
+</mapper>

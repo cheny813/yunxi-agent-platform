@@ -21,17 +21,13 @@ import java.util.concurrent.Semaphore;
  */
 public class InMemoryDistributedRuntimeConfig implements DistributedRuntimeConfig {
 
+    /** 进程内共享的会话轮次闸门，保证同会话串行化（作用域限于单 JVM）。 */
     private static final SessionTurnGate IN_PROCESS_GATE = new LocalSessionTurnGate();
 
-    /** 统一文件存储后端（外部注入；null 时回退进程内 InMemoryBaseStore 供兼容）。 */
+    /** 统一文件存储后端（外部注入；null 时回退进程内 InMemoryBaseStore）。 */
     private final BaseStore fileBaseStore;
 
-    /** 默认构造器：兼容既有调用方，使用进程内内存存储。 */
-    public InMemoryDistributedRuntimeConfig() {
-        this(null);
-    }
-
-    /** 生产构造器：所有文件功能共用外部统一 BaseStore（一处配置 yunxi.file-storage.*）。 */
+    /** 所有文件功能共用外部统一 BaseStore（一处配置 yunxi.file-storage.*）；null 时回退进程内存储。 */
     public InMemoryDistributedRuntimeConfig(BaseStore fileBaseStore) {
         this.fileBaseStore = fileBaseStore;
     }
@@ -55,7 +51,7 @@ public class InMemoryDistributedRuntimeConfig implements DistributedRuntimeConfi
         return IN_PROCESS_GATE;
     }
 
-    /** 文件存储后端统一由一处配置注入；未注入时回退进程内 InMemoryBaseStore（兼容）。 */
+    /** 文件存储后端统一由一处配置注入；未注入时回退进程内 InMemoryBaseStore。 */
     @Override
     public BaseStore sharedChunkStore() {
         return fileBaseStore != null ? fileBaseStore : new InMemoryBaseStore();

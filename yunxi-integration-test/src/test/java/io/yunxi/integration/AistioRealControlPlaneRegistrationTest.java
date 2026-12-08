@@ -67,7 +67,7 @@ class AistioRealControlPlaneRegistrationTest {
         props.setInstanceKey("it-" + UUID.randomUUID());
 
         YunxiAgentBuilderSupplier builderSupplier = new YunxiAgentBuilderSupplier(
-                new InMemoryDistributedRuntimeConfig(), new InMemoryMcpDirectory(), List.of(), List.of());
+                new InMemoryDistributedRuntimeConfig(null), new InMemoryMcpDirectory(), List.of(), List.of());
 
         AistioConnector connector = new AistioConnector(props, builderSupplier, new MockEnvironment());
 

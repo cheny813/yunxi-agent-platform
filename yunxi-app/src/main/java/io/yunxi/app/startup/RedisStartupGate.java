@@ -15,13 +15,19 @@ import org.springframework.data.redis.core.StringRedisTemplate;
  */
 public class RedisStartupGate implements StartupGate {
 
+    /** 日志器：记录 Redis 协调失败与释放失败的告警。 */
     private static final Logger log = LoggerFactory.getLogger(RedisStartupGate.class);
 
+    /** Redis 模板提供者：按需获取，未配置时 fail-open 放行。 */
     private final ObjectProvider<StringRedisTemplate> redisTemplateProvider;
+    /** 分布式 leader 锁的 Redis key。 */
     private final String lockKey;
+    /** 允许的并发 leader 数；小于等于 1 时退化为 SETNX 单 leader。 */
     private final int allowConcurrentLeaders;
+    /** leader 锁 TTL：防止实例崩溃后锁永久不释放。 */
     private final Duration ttl;
 
+    /** 基于 Redis 模板提供者、锁键、并发上限与 TTL 构造启动闸门。 */
     public RedisStartupGate(
             ObjectProvider<StringRedisTemplate> redisTemplateProvider,
             String lockKey,
@@ -33,6 +39,7 @@ public class RedisStartupGate implements StartupGate {
         this.ttl = ttl;
     }
 
+    /** 尝试抢 leader 锁：SETNX 成功放行；Redis 不可用或并发 leader>1 时 fail-open 放行。 */
     @Override
     public boolean tryAcquire() {
         StringRedisTemplate redis = redisTemplateProvider.getIfAvailable();
@@ -53,6 +60,7 @@ public class RedisStartupGate implements StartupGate {
         }
     }
 
+    /** 删除 leader 锁；Redis 不可用时跳过，删除失败由 TTL 兜底过期。 */
     @Override
     public void release() {
         StringRedisTemplate redis = redisTemplateProvider.getIfAvailable();

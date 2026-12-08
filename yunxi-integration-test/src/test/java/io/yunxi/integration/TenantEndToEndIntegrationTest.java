@@ -79,7 +79,7 @@ class TenantEndToEndIntegrationTest {
     @Test
     @DisplayName("跨租户会话状态隔离：租户 A 保存的会话对租户 B 不可见（保存/读取/存在性/列举全隔离）")
     void tenantScopedStateInvisibleAcrossTenants() {
-        TenantContext.set("tenant-a");
+        TenantContext.set("tenant-a", io.yunxi.definition.TenantStatus.ACTIVE);
         states.save(USER_ID, SESSION_ID, STATE_KEY, new ToolkitState(List.of("group-a")));
         assertTrue(states.exists(USER_ID, SESSION_ID), "tenant A must see its own session");
         assertEquals(List.of("group-a"),
@@ -87,7 +87,7 @@ class TenantEndToEndIntegrationTest {
         assertEquals(Set.of(SESSION_ID), states.listSessionIds(USER_ID),
                 "tenant A must list its own session");
 
-        TenantContext.set("tenant-b");
+        TenantContext.set("tenant-b", io.yunxi.definition.TenantStatus.ACTIVE);
         assertFalse(states.exists(USER_ID, SESSION_ID),
                 "tenant B must not see tenant A's session");
         assertTrue(states.get(USER_ID, SESSION_ID, STATE_KEY, ToolkitState.class).isEmpty(),
@@ -99,15 +99,15 @@ class TenantEndToEndIntegrationTest {
     @Test
     @DisplayName("匿名会话同样按租户隔离：userId=null 时各自归入本租户命名空间")
     void anonymousSessionsAreTenantScoped() {
-        TenantContext.set("tenant-a");
+        TenantContext.set("tenant-a", io.yunxi.definition.TenantStatus.ACTIVE);
         states.save(null, SESSION_ID, STATE_KEY, new ToolkitState(List.of("anon-a")));
         assertTrue(states.exists(null, SESSION_ID), "tenant A must see its own anonymous session");
 
-        TenantContext.set("tenant-b");
+        TenantContext.set("tenant-b", io.yunxi.definition.TenantStatus.ACTIVE);
         assertFalse(states.exists(null, SESSION_ID),
                 "tenant B must not see tenant A's anonymous session");
 
-        TenantContext.set("tenant-a");
+        TenantContext.set("tenant-a", io.yunxi.definition.TenantStatus.ACTIVE);
         assertTrue(states.exists(null, SESSION_ID), "tenant A's anonymous session must remain intact");
     }
 

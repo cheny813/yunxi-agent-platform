@@ -26,23 +26,28 @@ import org.springframework.stereotype.Component;
 @ConditionalOnBean(DocumentChunkStore.class)
 public class RagRetrieveTool {
 
+    /** 日志器，记录集合白名单拒绝与检索失败告警。 */
     private static final Logger log = LoggerFactory.getLogger(RagRetrieveTool.class);
 
+    /** 文档分块存储，执行实际检索。 */
     private final DocumentChunkStore store;
+    /** 默认返回条数，从配置注入（缺省 5）。 */
     @Value("${yunxi.rag.default-top-k:5}")
     private int defaultTopK = 5;
+    /** RAG 配置，提供集合白名单。 */
     private final RagProperties ragProperties;
 
-    public RagRetrieveTool(DocumentChunkStore store) {
-        this(store, null);
-    }
-
+    /** 注入存储与配置的构造器。 */
     @Autowired
     public RagRetrieveTool(DocumentChunkStore store, RagProperties ragProperties) {
         this.store = Objects.requireNonNull(store, "DocumentChunkStore 未装配，RAG 检索工具不可用");
-        this.ragProperties = ragProperties;
+        this.ragProperties = Objects.requireNonNull(ragProperties, "RagProperties 未装配，集合白名单无法校验");
     }
 
+    /**
+     * RAG 检索工具入口：按 collection / query / topK 从知识库取分块，结果由工具框架序列化为字符串回传模型。
+     * collection 与 query 必填；topK 缺省 5；runtimeContext 由框架注入，非模型参数。
+     */
     @Tool(name = "rag_retrieve",
             description = "从企业/个人知识库检索与 query 相关的文档分块。collection 为知识库集合名；"
                     + "query 为检索问句；top_k 为返回条数（缺省 5）。返回按相关性排序的分块正文列表。"
@@ -56,7 +61,7 @@ public class RagRetrieveTool {
         Objects.requireNonNull(collection, "collection 不可为空");
         Objects.requireNonNull(query, "query 不可为空");
         // 平台级 RAG 集合白名单（简单版权限回读）：非空时仅允许访问清单内集合，拒绝其余，防越权读未授权知识库。
-        List<String> allowed = (ragProperties != null) ? ragProperties.getAllowedCollections() : null;
+        List<String> allowed = ragProperties.getAllowedCollections();
         if (allowed != null && !allowed.isEmpty() && !allowed.contains(collection)) {
             log.warn("[RAG] rag_retrieve 被拒：集合 {} 不在平台 RAG 白名单 {} 内", collection, allowed);
             return "⛔ 无权访问知识库集合「" + collection + "」：该集合不在本平台 RAG 允许访问清单内。请仅检索已授权的集合。";

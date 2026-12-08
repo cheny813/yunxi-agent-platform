@@ -27,11 +27,12 @@ public class YunxiXxlJobScheduler implements YunxiAgentScheduler {
     /** 共用执行体：真实执行时从 ConfigCenter 重新解析最新定义。 */
     private final ScheduledJobExecutor executor;
 
-    /** 兼容构造器：单实例/测试场景使用进程内请求存储。 */
+    /** 单实例构造：使用进程内请求存储，供 standalone 装配使用。 */
     public YunxiXxlJobScheduler(ScheduledJobExecutor executor) {
         this(executor, new InMemoryScheduledRequestStore());
     }
 
+    /** 按执行体和请求存储构造调度后端（集群/单机由注入的存储形态区分）。 */
     public YunxiXxlJobScheduler(ScheduledJobExecutor executor, ScheduledRequestStore requests) {
         this.executor = executor;
         this.requests = requests;
@@ -94,6 +95,7 @@ public class YunxiXxlJobScheduler implements YunxiAgentScheduler {
         requests.clear();
     }
 
+    /** 返回调度后端标识（yunxi-xxl-job）。 */
     @Override
     public String getSchedulerType() {
         return "yunxi-xxl-job";

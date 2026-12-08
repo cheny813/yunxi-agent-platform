@@ -41,74 +41,92 @@ public class ModelEntry {
     /** 最大输出 token（纯选型元数据，可选）；缺省空。 */
     private Integer maxOutputTokens;
 
+    /** 获取框架 Provider 标识。 */
     public String getProvider() {
         return provider;
     }
 
+    /** 设置框架 Provider 标识（须与已注册 Provider 的 providerId 一致）。 */
     public void setProvider(String provider) {
         this.provider = provider;
     }
 
+    /** 获取模型名。 */
     public String getModel() {
         return model;
     }
 
+    /** 设置模型名。 */
     public void setModel(String model) {
         this.model = model;
     }
 
+    /** 获取承载 API Key 的环境变量名。 */
     public String getApiKeyEnv() {
         return apiKeyEnv;
     }
 
+    /** 设置承载 API Key 的环境变量名（本地模型可为空）。 */
     public void setApiKeyEnv(String apiKeyEnv) {
         this.apiKeyEnv = apiKeyEnv;
     }
 
+    /** 获取用途分类（llm / decision / embedding）。 */
     public String getType() {
         return type;
     }
 
+    /** 设置用途分类。 */
     public void setType(String type) {
         this.type = type;
     }
 
+    /** 获取成本档（cheap / standard / premium）。 */
     public String getCostTier() {
         return costTier;
     }
 
+    /** 设置成本档。 */
     public void setCostTier(String costTier) {
         this.costTier = costTier;
     }
 
+    /** 获取能力强项列表。 */
     public List<String> getStrengths() {
         return strengths;
     }
 
+    /** 设置能力强项列表。 */
     public void setStrengths(List<String> strengths) {
         this.strengths = strengths;
     }
 
+    /** 获取总上下文窗口 token 数（空表示未知）。 */
     public Integer getContextWindow() {
         return contextWindow;
     }
 
+    /** 设置总上下文窗口 token 数。 */
     public void setContextWindow(Integer contextWindow) {
         this.contextWindow = contextWindow;
     }
 
+    /** 获取延迟档（low / medium / high）。 */
     public String getLatencyTier() {
         return latencyTier;
     }
 
+    /** 设置延迟档。 */
     public void setLatencyTier(String latencyTier) {
         this.latencyTier = latencyTier;
     }
 
+    /** 获取最大输出 token 数。 */
     public Integer getMaxOutputTokens() {
         return maxOutputTokens;
     }
 
+    /** 设置最大输出 token 数。 */
     public void setMaxOutputTokens(Integer maxOutputTokens) {
         this.maxOutputTokens = maxOutputTokens;
     }

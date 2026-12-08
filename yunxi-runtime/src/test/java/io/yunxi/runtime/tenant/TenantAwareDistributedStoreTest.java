@@ -45,7 +45,7 @@ class TenantAwareDistributedStoreTest {
                 .build();
 
         TenantAwareDistributedStore store = new TenantAwareDistributedStore(delegate, new TenantConfig(true, "default"), meter);
-        TenantContext.set("t1");
+        TenantContext.set("t1", io.yunxi.definition.TenantStatus.ACTIVE);
 
         store.agentStateStore().save("alice", "s1", "k", (State) null);
         verify(state).save(eq("t1:alice"), eq("s1"), eq("k"), nullable(State.class));
@@ -65,7 +65,7 @@ class TenantAwareDistributedStoreTest {
                 .build();
 
         TenantAwareDistributedStore store = new TenantAwareDistributedStore(delegate, new TenantConfig(false, "default"), meter);
-        TenantContext.set("t1");
+        TenantContext.set("t1", io.yunxi.definition.TenantStatus.ACTIVE);
 
         store.agentStateStore().save("alice", "s1", "k", (State) null);
         verify(state).save(eq("alice"), eq("s1"), eq("k"), nullable(State.class));

@@ -23,6 +23,7 @@ public class DockerSandboxCondition implements Condition {
         return context.getEnvironment().acceptsProfiles(Profiles.of("muse-docker"));
     }
 
+    /** Spring 条件判定：委托 dockerActive。 */
     @Override
     public boolean matches(ConditionContext context, AnnotatedTypeMetadata metadata) {
         return dockerActive(context);

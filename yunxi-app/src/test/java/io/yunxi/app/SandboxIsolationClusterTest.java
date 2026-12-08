@@ -21,6 +21,11 @@ import org.springframework.test.context.TestPropertySource;
         "yunxi.security.user-name=admin",
         "yunxi.security.user-password=test-secret",
         "yunxi.cluster.mode=cluster",
+        // 集群形态守卫拒绝 dev 身份（启动期 fail-closed），测试用 jwt 形态占位配置。
+        "yunxi.identity.mode=jwt",
+        "yunxi.identity.jwt-issuer=https://test.local",
+        "yunxi.identity.jwt-audience=test-audience",
+        "yunxi.identity.jwt-jwks-url=http://localhost:1/jwks.json",
         "yunxi.file-storage.backend=s3",
         "yunxi.file-storage.bucket=test-bucket",
         "yunxi.file-storage.endpoint=http://localhost:9000",

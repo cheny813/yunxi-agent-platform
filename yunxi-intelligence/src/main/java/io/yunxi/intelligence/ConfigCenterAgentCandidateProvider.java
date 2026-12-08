@@ -16,14 +16,18 @@ import java.util.Set;
  */
 public class ConfigCenterAgentCandidateProvider implements AgentCandidateProvider {
 
+    /** Agent 定义唯一真相源，每次调用读取当前快照。 */
     private final ConfigCenter configCenter;
+    /** 租户分配服务，用于把候选收窄到该租户允许集合。 */
     private final TenantAgentAllocationService allocationService;
 
+    /** 构造候选提供者。 */
     public ConfigCenterAgentCandidateProvider(ConfigCenter configCenter, TenantAgentAllocationService allocationService) {
         this.configCenter = configCenter;
         this.allocationService = allocationService;
     }
 
+    /** 读取当前目录快照并按租户允许集合过滤、按上限截断。 */
     @Override
     public List<AgentCandidate> candidates(String tenantId, int limit) {
         int effectiveLimit = limit <= 0 ? Integer.MAX_VALUE : limit;

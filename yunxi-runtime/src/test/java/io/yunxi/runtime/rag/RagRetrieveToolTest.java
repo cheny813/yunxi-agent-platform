@@ -17,7 +17,7 @@ class RagRetrieveToolTest {
 
     @BeforeEach
     void bindTenant() {
-        TenantContext.set(TEST_TENANT);
+        TenantContext.set(TEST_TENANT, io.yunxi.definition.TenantStatus.ACTIVE);
     }
 
     @AfterEach
@@ -53,7 +53,7 @@ class RagRetrieveToolTest {
                 return List.of();
             }
         };
-        RagRetrieveTool tool = new RagRetrieveTool(fake);
+        RagRetrieveTool tool = new RagRetrieveTool(fake, new RagProperties());
         RuntimeContext ctx = RuntimeContext.builder().userId("u-real").build();
         String result = tool.retrieve("kb", "问题", null, ctx);
         assertTrue(result.contains("答案一"));
@@ -84,7 +84,7 @@ class RagRetrieveToolTest {
                 return List.of();
             }
         };
-        RagRetrieveTool tool = new RagRetrieveTool(fake);
+        RagRetrieveTool tool = new RagRetrieveTool(fake, new RagProperties());
         String result = tool.retrieve("kb", "问题", 3, null);
         assertTrue(result.contains("未检索到"));
     }

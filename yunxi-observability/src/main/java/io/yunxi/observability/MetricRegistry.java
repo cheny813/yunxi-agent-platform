@@ -10,4 +10,11 @@ public interface MetricRegistry {
 
     /** 记录指定名称的仪表盘瞬时值（覆盖同名旧值）。 */
     void recordGauge(String name, double value);
+
+    /**
+     * 一次性读取全部计数器与仪表读数，返回不可变快照。
+     *
+     * <p>指标均为平台级聚合值（不含租户明细），无需按租户过滤；管理端面板只读此快照。</p>
+     */
+    MetricSnapshot snapshot();
 }

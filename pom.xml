@@ -94,6 +94,7 @@
             <!-- OpenTelemetry：钉在 1.61.0（高于 Spring Boot 3.5.13 管理的 1.49.0），与 AgentScope-Java 链路一致。 -->
             <dependency><groupId>io.opentelemetry</groupId><artifactId>opentelemetry-api</artifactId><version>1.61.0</version></dependency>
             <dependency><groupId>io.opentelemetry</groupId><artifactId>opentelemetry-context</artifactId><version>1.61.0</version></dependency>
+            <dependency><groupId>io.opentelemetry</groupId><artifactId>opentelemetry-sdk</artifactId><version>1.61.0</version></dependency>
             <!-- 韧性：熔断 / 限流原语（Spring Boot 父 BOM 不管理 resilience4j）。 -->
             <dependency><groupId>io.github.resilience4j</groupId><artifactId>resilience4j-circuitbreaker</artifactId><version>2.2.0</version></dependency>
             <dependency><groupId>io.github.resilience4j</groupId><artifactId>resilience4j-ratelimiter</artifactId><version>2.2.0</version></dependency>
@@ -108,15 +109,22 @@
             <!-- OpenAI 兼容 provider：框架原生 OpenAIModelProvider，承载只提供 OpenAI 兼容端点的
                  模型（经 OPENAI_BASE_URL / OPENAI_API_KEY 注入），与 dashscope 原生端点互补。 -->
             <dependency><groupId>io.agentscope</groupId><artifactId>agentscope-extensions-model-openai</artifactId><version>${agentscope.version}</version></dependency>
+            <!-- JEV 判定扩展：Guardrail / TraceEval 的框架原生判定内核；
+                 本仓只用 JevJudge 的可注入 caller 构造器接本地模型，不引 TypeSafe 商业 API。 -->
+            <dependency><groupId>io.agentscope</groupId><artifactId>agentscope-extensions-jev</artifactId><version>${agentscope.version}</version></dependency>
             <!-- IM 渠道旧版扩展：与 BOM 的 dingtalk（2.1.0-BETA1）跨版本共存，统一锁定为 2.0.4。 -->
             <dependency><groupId>io.agentscope</groupId><artifactId>agentscope-extensions-channel-wecom</artifactId><version>${agentscope-channel-legacy.version}</version></dependency>
             <dependency><groupId>io.agentscope</groupId><artifactId>agentscope-extensions-channel-feishu</artifactId><version>${agentscope-channel-legacy.version}</version></dependency>
             <dependency><groupId>io.agentscope</groupId><artifactId>agentscope-extensions-channel-github</artifactId><version>${agentscope-channel-legacy.version}</version></dependency>
             <dependency><groupId>io.agentscope</groupId><artifactId>agentscope-extensions-channel-gitlab</artifactId><version>${agentscope-channel-legacy.version}</version></dependency>
             <dependency><groupId>io.agentscope</groupId><artifactId>agentscope-extensions-channel-weixin</artifactId><version>${agentscope-channel-legacy.version}</version></dependency>
-            <!-- XXL-JOB 触发通道与 Quartz JDBC 连接池（父 BOM 均不管理，统一在此锁定）。 -->
-            <dependency><groupId>com.xuxueli</groupId><artifactId>xxl-job-core</artifactId><version>3.3.2</version></dependency>
-            <dependency><groupId>com.mchange</groupId><artifactId>c3p0</artifactId><version>0.9.5.4</version></dependency>
+        <!-- XXL-JOB 触发通道与 Quartz JDBC 连接池（父 BOM 均不管理，统一在此锁定）。 -->
+        <dependency><groupId>com.xuxueli</groupId><artifactId>xxl-job-core</artifactId><version>3.3.2</version></dependency>
+        <dependency><groupId>com.mchange</groupId><artifactId>c3p0</artifactId><version>0.9.5.4</version></dependency>
+        <!-- MyBatis：持久化 SQL 统一由 mapper XML 承载，替代散落在 Java 中的 JDBC 字符串。
+             版本显式锁定（Spring Boot 3.5.x 不管理 mybatis 版本）；只引核心，不引 starter——
+             各 DAO 复用各自既有 DataSource，保持数据源拓扑不变。 -->
+        <dependency><groupId>org.mybatis</groupId><artifactId>mybatis</artifactId><version>3.5.19</version></dependency>
         </dependencies>
     </dependencyManagement>
 

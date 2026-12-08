@@ -38,17 +38,24 @@ import java.util.List;
 @ConditionalOnBean(EmbeddingClient.class)
 public class MilvusVectorIndex implements VectorIndex {
 
+    /** 日志器，记录索引就绪、初始化失败与关闭异常。 */
     private static final Logger log = LoggerFactory.getLogger(MilvusVectorIndex.class);
 
+    /** RAG 配置，提供 Milvus 连接与集合参数。 */
     private final RagProperties properties;
+    /** Milvus 客户端，初始化失败时为 null。 */
     private MilvusClientV2 client;
+    /** 实际使用的集合名。 */
     private String collectionName;
+    /** 健康标志：true 表示 Milvus 已连接且集合就绪；false 时检索/写入抛明确异常。 */
     private volatile boolean healthy = false;
 
+    /** 基于 RAG 配置构造向量索引。 */
     public MilvusVectorIndex(RagProperties properties) {
         this.properties = properties;
     }
 
+    /** 初始化：连接 Milvus、确保集合与索引存在并加载；失败时标记不健康但不阻断启动。 */
     @PostConstruct
     public void init() {
         RagProperties.Milvus m = properties.getMilvus();
@@ -77,6 +84,7 @@ public class MilvusVectorIndex implements VectorIndex {
         return healthy;
     }
 
+    /** 确保集合与向量索引存在并已加载；不存在则按 schema 创建（含 tenant 字段）。 */
     private void ensureCollection(int dimension) {
         boolean exists = client.hasCollection(HasCollectionReq.builder()
                 .collectionName(collectionName)
@@ -111,6 +119,7 @@ public class MilvusVectorIndex implements VectorIndex {
         client.loadCollection(LoadCollectionReq.builder().collectionName(collectionName).build());
     }
 
+    /** 写入/覆盖一条向量记录（含 tenant/collection/user_id 过滤字段）。 */
     @Override
     public void upsert(String id, String tenant, String collection, String userId, float[] vector) {
         ensureHealthy();
@@ -128,6 +137,7 @@ public class MilvusVectorIndex implements VectorIndex {
                 .build());
     }
 
+    /** 按 tenant/collection/user_id 过滤做余弦最近邻检索，返回 chunk id（按相似度降序）。 */
     @Override
     public List<String> search(String tenant, String collection, String userId, float[] query, int topK) {
         ensureHealthy();
@@ -154,6 +164,7 @@ public class MilvusVectorIndex implements VectorIndex {
         return ids;
     }
 
+    /** 按主键删除一条向量记录。 */
     @Override
     public void delete(String id) {
         ensureHealthy();
@@ -163,6 +174,7 @@ public class MilvusVectorIndex implements VectorIndex {
                 .build());
     }
 
+    /** 容器销毁时关闭 Milvus 客户端（20 秒超时）；关闭异常只记 WARN。 */
     @PreDestroy
     public void close() {
         if (client != null) {
@@ -174,6 +186,7 @@ public class MilvusVectorIndex implements VectorIndex {
         }
     }
 
+    /** 写操作前置校验：索引不健康时抛明确异常（不静默降级）。 */
     private void ensureHealthy() {
         if (!healthy || client == null) {
             throw new IllegalStateException(
@@ -181,6 +194,7 @@ public class MilvusVectorIndex implements VectorIndex {
         }
     }
 
+    /** 把 float 数组转为 Gson JsonArray（Milvus 请求体所需形态）。 */
     private com.google.gson.JsonArray floatArrayToGson(float[] v) {
         com.google.gson.JsonArray arr = new com.google.gson.JsonArray();
         for (float f : v) {

@@ -20,9 +20,12 @@ import org.springframework.core.type.AnnotatedTypeMetadata;
  */
 public class MuseUsageEnabledCondition implements Condition {
 
+    /** 遥测启用开关属性名，显式设置时优先决定结果。 */
     public static final String USAGE_PROPERTY = "yunxi.muse.usage.enabled";
+    /** 技能 JDBC 仓库开关属性名，遥测开关未显式设置时跟随此值。 */
     public static final String SKILL_JDBC_PROPERTY = "yunxi.skill.jdbc.enabled";
 
+    /** 按三态语义判定是否启用遥测：显式 usage 值优先，否则跟随 JDBC 技能仓库开关。 */
     @Override
     public boolean matches(ConditionContext context, AnnotatedTypeMetadata metadata) {
         String usage = context.getEnvironment().getProperty(USAGE_PROPERTY);

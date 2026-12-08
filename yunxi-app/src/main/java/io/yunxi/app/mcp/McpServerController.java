@@ -20,8 +20,10 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/mcp/servers")
 public class McpServerController {
 
+    /** MCP 注册协调源：内存权威目录 + Nacos 全量快照的唯一出入口。 */
     private final NacosMcpRegistrationSource source;
 
+    /** 注入 MCP 注册协调源构造 REST 控制器。 */
     public McpServerController(NacosMcpRegistrationSource source) {
         this.source = source;
     }

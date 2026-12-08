@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -21,6 +22,7 @@ import io.yunxi.intelligence.IntentRequest;
 import io.yunxi.intelligence.IntentResolution;
 import io.yunxi.runtime.AgentCommand;
 import io.yunxi.runtime.ExecutionFacade;
+import io.yunxi.runtime.IngressGate;
 import io.yunxi.runtime.Settle;
 import io.yunxi.config.InMemoryConfigCenter;
 import io.yunxi.definition.Tenant;
@@ -42,6 +44,7 @@ class IngressGatewayTest {
     private final ExecutionFacade facade = mock(ExecutionFacade.class);
     private final IntentEngine intent = mock(IntentEngine.class);
     private final TenantLifecycleService lifecycle = mock(TenantLifecycleService.class);
+    private final IngressGate gate = mock(IngressGate.class);
 
     {
         when(lifecycle.admit(any())).thenReturn(TenantStatus.ACTIVE);
@@ -65,7 +68,7 @@ class IngressGatewayTest {
         ConversationResponse resp = mock(ConversationResponse.class);
         when(web.toResponse(settle, "hi")).thenReturn(resp);
 
-        IngressGateway gw = new IngressGateway(facade, List.of(web), intent, lifecycle);
+        IngressGateway gw = new IngressGateway(facade, List.of(web), intent, lifecycle, gate);
         ConversationRequest req = new ConversationRequest("web", "agentX", "u", "s", "hello");
         ConversationResponse r = gw.complete(req).block();
 
@@ -92,7 +95,7 @@ class IngressGatewayTest {
         ConversationResponse resp = new ConversationResponse();
         when(web.toResponse(any(), eq("reply"))).thenReturn(resp);
 
-        IngressGateway gw = new IngressGateway(facade, List.of(web), intent, lifecycle);
+        IngressGateway gw = new IngressGateway(facade, List.of(web), intent, lifecycle, gate);
         ConversationRequest req = new ConversationRequest("web", "", "u", "s", "hello");
         req.setTenantId("t9");
         ConversationResponse r = gw.complete(req).block();
@@ -106,12 +109,14 @@ class IngressGatewayTest {
         verify(web).toCommand(cap.capture());
         ConversationRequest resolved = cap.getValue();
         assertEquals("inferred", resolved.getAgentId());
-        // 意图解析结果以 yunxi.intent.* 键写入上下文，随命令透传执行链路。
-        assertEquals("chat", resolved.getContext().get("yunxi.intent.label"));
-        assertEquals(0.92d, resolved.getContext().get("yunxi.intent.confidence"));
-        assertEquals("LLM", resolved.getContext().get("yunxi.intent.source"));
-        assertEquals("改写后的查询", resolved.getContext().get("yunxi.intent.rewrittenQuery"));
-        assertEquals(java.util.Map.of("orderId", "A123456"), resolved.getContext().get("yunxi.intent.entities"));
+        // 意图解析结果以结构化 AgentRouting 承载，不再写 yunxi.intent.* 字符串键。
+        io.yunxi.runtime.AgentRouting routing = resolved.getRouting();
+        assertNotNull(routing);
+        assertEquals("chat", routing.label());
+        assertEquals(0.92d, routing.confidence());
+        assertEquals("LLM", routing.source());
+        assertEquals(java.util.Map.of("orderId", "A123456"), routing.entities());
+        assertTrue(resolved.getContext().isEmpty(), "路由元数据不得再污染业务 context");
     }
 
     @Test
@@ -127,16 +132,17 @@ class IngressGatewayTest {
         ConversationResponse resp = new ConversationResponse();
         when(web.toResponse(any(), eq("reply"))).thenReturn(resp);
 
-        IngressGateway gw = new IngressGateway(facade, List.of(web), intent, lifecycle);
+        IngressGateway gw = new IngressGateway(facade, List.of(web), intent, lifecycle, gate);
         ConversationRequest req = new ConversationRequest("web", "", "u", "s", "hello");
         gw.complete(req).block();
 
         ArgumentCaptor<ConversationRequest> cap = ArgumentCaptor.forClass(ConversationRequest.class);
         verify(web).toCommand(cap.capture());
-        // 引擎未给出可路由目标时不回填 agentId，但意图元数据仍入上下文供观测。
+        // 引擎未给出可路由目标时不回填 agentId，但意图元数据仍以结构化路由承载供观测。
         assertTrue(cap.getValue().getAgentId() == null || cap.getValue().getAgentId().isBlank());
-        assertEquals("unknown", cap.getValue().getContext().get("yunxi.intent.label"));
-        assertEquals("FALLBACK", cap.getValue().getContext().get("yunxi.intent.source"));
+        assertNotNull(cap.getValue().getRouting());
+        assertEquals("unknown", cap.getValue().getRouting().label());
+        assertEquals("FALLBACK", cap.getValue().getRouting().source());
     }
 
     @Test
@@ -150,7 +156,7 @@ class IngressGatewayTest {
         ConversationResponse resp = new ConversationResponse();
         when(web.toResponse(any(), eq(""))).thenReturn(resp);
 
-        IngressGateway gw = new IngressGateway(facade, List.of(web), intent, lifecycle);
+        IngressGateway gw = new IngressGateway(facade, List.of(web), intent, lifecycle, gate);
         ConversationRequest req = new ConversationRequest("web", "agentX", "u", "s", "hello");
         ConversationResponse r = gw.complete(req).block();
 
@@ -173,7 +179,7 @@ class IngressGatewayTest {
         ConversationResponse resp = new ConversationResponse();
         when(web.toResponse(any(), eq("fallback"))).thenReturn(resp);
 
-        IngressGateway gw = new IngressGateway(facade, List.of(web), intent, lifecycle);
+        IngressGateway gw = new IngressGateway(facade, List.of(web), intent, lifecycle, gate);
         ConversationRequest req = new ConversationRequest("web", "agentX", "u", "s", "hello");
         ConversationResponse r = gw.complete(req).block();
 
@@ -189,7 +195,7 @@ class IngressGatewayTest {
         AgentEvent ev = mock(AgentEvent.class);
         when(facade.execute(cmd)).thenReturn(Flux.just(ev));
 
-        IngressGateway gw = new IngressGateway(facade, List.of(web), intent, lifecycle);
+        IngressGateway gw = new IngressGateway(facade, List.of(web), intent, lifecycle, gate);
         ConversationRequest req = new ConversationRequest("web", "agentX", "u", "s", "hello");
         List<AgentEvent> events = gw.stream(req).collectList().block();
 
@@ -202,7 +208,7 @@ class IngressGatewayTest {
         ProtocolAdapter web = mock(ProtocolAdapter.class);
         when(web.supports("unknown")).thenReturn(false);
 
-        IngressGateway gw = new IngressGateway(facade, List.of(web), intent, lifecycle);
+        IngressGateway gw = new IngressGateway(facade, List.of(web), intent, lifecycle, gate);
         ConversationRequest req = new ConversationRequest("unknown", "agentX", "u", "s", "hello");
 
         // resolveAdapter 在同步阶段抛，不在响应式链内。
@@ -216,7 +222,7 @@ class IngressGatewayTest {
         InMemoryConfigCenter cc = new InMemoryConfigCenter();
         cc.registerTenant(Tenant.active("s1", "S").withStatus(TenantStatus.SUSPENDED));
         IngressGateway gw = new IngressGateway(facade, List.of(webAdapter()), intent,
-                new TenantLifecycleService(cc));
+                new TenantLifecycleService(cc), gate);
         ConversationRequest req = new ConversationRequest("web", "agentX", "u", "s", "hello");
         req.setTenantId("s1");
 
@@ -228,7 +234,7 @@ class IngressGatewayTest {
         InMemoryConfigCenter cc = new InMemoryConfigCenter();
         cc.registerTenant(Tenant.active("s2", "S").withStatus(TenantStatus.SUSPENDED));
         IngressGateway gw = new IngressGateway(facade, List.of(webAdapter()), intent,
-                new TenantLifecycleService(cc));
+                new TenantLifecycleService(cc), gate);
         ConversationRequest req = new ConversationRequest("web", "", "u", "s", "血糖偏高怎么吃");
         req.setTenantId("s2");
 
@@ -243,7 +249,7 @@ class IngressGatewayTest {
         cc.registerTenant(Tenant.active("a1", "A"));
         when(facade.execute(any())).thenReturn(Flux.empty());
         IngressGateway gw = new IngressGateway(facade, List.of(webAdapter()), intent,
-                new TenantLifecycleService(cc));
+                new TenantLifecycleService(cc), gate);
         ConversationRequest req = new ConversationRequest("web", "agentX", "u", "s", "hello");
         req.setTenantId("a1");
 

@@ -25,9 +25,13 @@ import org.springframework.data.redis.core.StringRedisTemplate;
  */
 public class RedisDistributedRuntimeConfig implements DistributedRuntimeConfig {
 
+    /** 组合式分布式存储：agentStateStore=RedisAgentStateStore，baseStore=外部注入。 */
     private final DistributedStore distributedStore;
+    /** 跨实例会话轮次闸门：多副本同会话串行化。 */
     private final SessionTurnGate sessionTurnGate;
+    /** 文件存储后端（工作区/MEMORY/RAG/技能），由外部统一注入、不依赖 Redis。 */
     private final BaseStore sharedChunkStore;
+    /** 基于全局 Lettuce 的跨实例沙箱执行守卫（防 last-write-wins）。 */
     private final RedisSandboxExecutionGuard sandboxGuard;
 
     /**

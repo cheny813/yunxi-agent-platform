@@ -14,9 +14,11 @@ import org.springframework.beans.factory.annotation.Autowired;
  */
 public class YunxiScheduledJob implements Job {
 
+    /** 由 Spring 注入的调度执行体（Job 实例经 YunxiSpringBeanJobFactory 创建）。 */
     @Autowired
     private ScheduledJobExecutor executor;
 
+    /** 从 JobDataMap 回读请求并委托执行体；失败包装为 JobExecutionException。 */
     @Override
     public void execute(JobExecutionContext context) throws JobExecutionException {
         JobDataMap data = context.getJobDetail().getJobDataMap();

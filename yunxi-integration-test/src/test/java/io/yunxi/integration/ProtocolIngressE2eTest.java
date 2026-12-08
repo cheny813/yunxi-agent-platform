@@ -2,6 +2,7 @@ package io.yunxi.integration;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -61,6 +62,20 @@ class ProtocolIngressE2eTest {
 
     @Autowired
     private ConfigCenter configCenter;
+
+    @Autowired
+    private javax.sql.DataSource dataSource;
+
+    /** 配置写与变更日志同事务；集成测试的 MySQL 库须具备该表。 */
+    @BeforeEach
+    void ensureChangeLogTable() throws Exception {
+        try (java.sql.Connection c = dataSource.getConnection(); java.sql.Statement st = c.createStatement()) {
+            st.execute("CREATE TABLE IF NOT EXISTS yunxi_config_change_log ("
+                    + "seq BIGINT AUTO_INCREMENT PRIMARY KEY, kind VARCHAR(64) NOT NULL, "
+                    + "item_id VARCHAR(255) NOT NULL, op VARCHAR(16) NOT NULL, ts VARCHAR(64) NOT NULL, "
+                    + "KEY idx_kind_seq (kind, seq))");
+        }
+    }
 
     private String baseUrl() {
         return "http://localhost:" + port;
@@ -287,8 +302,9 @@ class ProtocolIngressE2eTest {
     }
 
     // ---- 四协议授权否定 / 肯定测试（集成层，确定性，无需真实大模型）----
-    // 生产路径：四协议入口解析租户后经 TenantAgentAllocationService.assertAllowed 拦截越权请求（404 NO_AGENT）。
-    // 以下经 ConfigCenter Bean 注入同一语义的租户分配，断言 Chat Completions / A2A 入口在集成上下文真实触发该闸门。
+    // 生产路径：协议入口解析租户并绑定订阅链身份，执行期由 TenantAccessMiddleware 统一拦截越权（404 NO_AGENT）；
+    // A2A AgentCard 发现端点不执行 Agent，仍由入口 assertAllowed 拦截。
+    // 以下经 ConfigCenter Bean 注入同一语义的租户分配，断言集成上下文真实触发该闸门。
 
     @Test
     @DisplayName("四协议授权：test-tenant 分配 []（allow-none）时，经 Chat Completions 请求 example-assistant → 404 NO_AGENT")
@@ -305,6 +321,25 @@ class ProtocolIngressE2eTest {
                 baseUrl() + "/v1/chat/completions",
                 HttpMethod.POST, new HttpEntity<>(body, headers), String.class);
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+    }
+
+    @Test
+    @DisplayName("流式授权前置：stream=true 越权 → HTTP 404（不是 200 + SSE 错误 chunk）")
+    void chatCompletionsStream_tenantAllocationDeniesBeforeStream() {
+        configCenter.registerTenantAllocation(
+                new TenantAgentAllocation(Map.of("test-tenant", Set.of()), Set.of()));
+        HttpHeaders headers = authHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setAccept(java.util.List.of(MediaType.TEXT_EVENT_STREAM));
+        headers.set("X-Tenant-Id", "test-tenant");
+        String body = "{\"model\":\"example-assistant\","
+                + "\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true}";
+        ResponseEntity<String> resp = rest.exchange(
+                baseUrl() + "/v1/chat/completions",
+                HttpMethod.POST, new HttpEntity<>(body, headers), String.class);
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        // 关键：越权在流建立前被拒绝，响应体不可能是 SSE chunk。
+        assertThat(resp.getBody() == null || !resp.getBody().contains("data:")).isTrue();
     }
 
     @Test

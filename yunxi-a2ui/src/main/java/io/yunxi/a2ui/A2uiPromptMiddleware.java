@@ -24,6 +24,7 @@ public class A2uiPromptMiddleware implements MiddlewareBase {
     /** A2UI 协议说明文本（由 a2ui4j 生成，构造期一次性注入）。 */
     private final String a2uiPrompt;
 
+    /** 构造期注入 a2ui4j 生成的协议说明文本；可为 null/空白，此时中间件不追加任何内容。 */
     public A2uiPromptMiddleware(String a2uiPrompt) {
         this.a2uiPrompt = a2uiPrompt;
     }

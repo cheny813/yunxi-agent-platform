@@ -9,6 +9,7 @@ import java.util.List;
  */
 public class RuleBasedFineRankingScorer implements FineRankingScorer {
 
+    /** 恒等实现：原样返回规则式候选，不做二次排序。 */
     @Override
     public List<String> rank(String agentId, TaskSignals signals, List<String> ruleBasedCandidates) {
         return ruleBasedCandidates;

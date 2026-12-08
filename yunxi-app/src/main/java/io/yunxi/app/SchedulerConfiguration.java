@@ -29,8 +29,10 @@ import org.springframework.context.annotation.Configuration;
 @EnableConfigurationProperties(SchedulerProperties.class)
 public class SchedulerConfiguration {
 
+    /** 调度装配告警日志入口。 */
     private static final Logger log = LoggerFactory.getLogger(SchedulerConfiguration.class);
 
+    /** XXL-JOB handler 注册名（admin 侧据此路由到本执行器）。 */
     public static final String XXL_JOB_HANDLER = "yunxiScheduledJob";
 
     /**
@@ -39,6 +41,7 @@ public class SchedulerConfiguration {
      */
     static final String CLUSTER_NAME = "yunxi-scheduler-cluster";
 
+    /** 提供可由 Spring 注入平台 Bean 的 Quartz Job 工厂。 */
     @Bean
     public YunxiSpringBeanJobFactory yunxiSpringBeanJobFactory() {
         return new YunxiSpringBeanJobFactory();
@@ -55,6 +58,7 @@ public class SchedulerConfiguration {
         return new InMemoryScheduledRequestStore();
     }
 
+    /** 按后端配置装配调度器：xxl-job 走 XXL 后端，否则 Quartz；集群误配 ram 则 fail-fast。 */
     @Bean(destroyMethod = "shutdown")
     public YunxiAgentScheduler agentScheduler(
             SchedulerProperties properties,
@@ -80,6 +84,7 @@ public class SchedulerConfiguration {
                 createQuartzScheduler(properties, jobFactory), executor, schedulerId);
     }
 
+    /** 提供启动时按 Agent 定义装载调度任务的引导器。 */
     @Bean
     public AgentSchedulerBootstrapper agentSchedulerBootstrapper(
             AgentDefinitionLoader agentDefinitionLoader, YunxiAgentScheduler scheduler) {
@@ -96,6 +101,7 @@ public class SchedulerConfiguration {
         executor.setAppname(properties.getXxlAppname());
         executor.setPort(properties.getXxlPort());
         XxlJobExecutor.registryJobHandler(XXL_JOB_HANDLER, new IJobHandler() {
+            /** 从 XXL 上下文取 jobParam 作为 agentId，委托 XXL 调度后端触发。 */
             @Override
             public void execute() {
                 XxlJobContext context = XxlJobContext.getXxlJobContext();
@@ -127,6 +133,7 @@ public class SchedulerConfiguration {
                 : configuredId;
     }
 
+    /** 按配置构造并启动 Quartz 调度器：store=jdbc 走 JDBC JobStore，否则 RAMJobStore。 */
     private static org.quartz.Scheduler createQuartzScheduler(
             SchedulerProperties properties,
             YunxiSpringBeanJobFactory jobFactory) throws SchedulerException {

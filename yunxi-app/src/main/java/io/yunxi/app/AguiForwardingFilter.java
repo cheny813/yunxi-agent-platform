@@ -37,16 +37,21 @@ import org.springframework.web.filter.GenericFilterBean;
  */
 public class AguiForwardingFilter extends GenericFilterBean {
 
+    /** 转发失败告警日志入口。 */
     private static final Logger log = LoggerFactory.getLogger(AguiForwardingFilter.class);
 
+    /** 分片路由提供者：分片关闭时无 bean，本地兜底。 */
     private final ObjectProvider<AgentForwardingRouter> forwardingRouterProvider;
+    /** AG-UI 框架属性：提供 pathPrefix / agentIdHeader / defaultAgentId。 */
     private final AguiProperties props;
 
+    /** 注入分片路由提供者与 AG-UI 属性构造过滤器。 */
     public AguiForwardingFilter(ObjectProvider<AgentForwardingRouter> forwardingRouterProvider, AguiProperties props) {
         this.forwardingRouterProvider = forwardingRouterProvider;
         this.props = props;
     }
 
+    /** 仅对 AG-UI run 端点尝试跨实例转发：non-owned 透传 owner 的 SSE，其余交框架本地处理。 */
     @Override
     public void doFilter(ServletRequest req, ServletResponse res, FilterChain chain)
             throws IOException, ServletException {
@@ -87,11 +92,13 @@ public class AguiForwardingFilter extends GenericFilterBean {
         }
     }
 
+    /** 判断相对路径是否为 AG-UI run 端点（/run 或 /run/{agentId}）。 */
     private boolean isAguiRunPath(String path) {
         String prefix = props.getPathPrefix();
         return path.equals(prefix + "/run") || path.startsWith(prefix + "/run/");
     }
 
+    /** 解析 agentId：enablePathRouting 时优先 path，否则 header，均未命中回落 defaultAgentId。 */
     private String resolveAgentId(HttpServletRequest request, String path) {
         String headerAgentId = request.getHeader(props.getAgentIdHeader());
         String pathAgentId = extractPathAgentId(path);
@@ -104,6 +111,7 @@ public class AguiForwardingFilter extends GenericFilterBean {
         return props.getDefaultAgentId();
     }
 
+    /** 从 /run/{agentId} 路径中截取 agentId；不匹配返回 null。 */
     private String extractPathAgentId(String path) {
         String prefix = props.getPathPrefix();
         String marker = prefix + "/run/";
@@ -113,6 +121,7 @@ public class AguiForwardingFilter extends GenericFilterBean {
         return null;
     }
 
+    /** 去掉 contextPath 前缀，返回相对路径。 */
     private String relativePath(HttpServletRequest request) {
         String uri = request.getRequestURI();
         String contextPath = request.getContextPath();
@@ -122,6 +131,7 @@ public class AguiForwardingFilter extends GenericFilterBean {
         return uri;
     }
 
+    /** 以 UTF-8 读取请求体为字符串（仅转发时惰性调用）。 */
     private String readBody(InputStream in) throws IOException {
         ByteArrayOutputStream bos = new ByteArrayOutputStream();
         byte[] buf = new byte[4096];
@@ -132,6 +142,7 @@ public class AguiForwardingFilter extends GenericFilterBean {
         return bos.toString(StandardCharsets.UTF_8);
     }
 
+    /** 收集全部入站头为 Spring HttpHeaders，供转发透传。 */
     private HttpHeaders toHttpHeaders(HttpServletRequest request) {
         HttpHeaders headers = new HttpHeaders();
         Enumeration<String> names = request.getHeaderNames();

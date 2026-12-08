@@ -32,7 +32,7 @@ class TenantAwareAgentStateStoreTest {
 
     @Test
     void save_recordsWriteForCurrentTenant() {
-        TenantContext.set("t1");
+        TenantContext.set("t1", io.yunxi.definition.TenantStatus.ACTIVE);
         AgentStateStore store = new TenantAwareAgentStateStore(new NoopAgentStateStore(), enabledConfig(), meter);
         store.save("u1", "s1", "k1", (State) null);
         assertThat(meter.writes).containsExactly("t1");
@@ -40,7 +40,7 @@ class TenantAwareAgentStateStoreTest {
 
     @Test
     void saveList_recordsWrite() {
-        TenantContext.set("t1");
+        TenantContext.set("t1", io.yunxi.definition.TenantStatus.ACTIVE);
         AgentStateStore store = new TenantAwareAgentStateStore(new NoopAgentStateStore(), enabledConfig(), meter);
         store.save("u1", "s1", "k1", List.of());
         assertThat(meter.writes).containsExactly("t1");
@@ -48,7 +48,7 @@ class TenantAwareAgentStateStoreTest {
 
     @Test
     void saveIfVersion_recordsWriteOnActualWrite() {
-        TenantContext.set("t1");
+        TenantContext.set("t1", io.yunxi.definition.TenantStatus.ACTIVE);
         AgentStateStore store = new TenantAwareAgentStateStore(new NoopAgentStateStore(), enabledConfig(), meter);
         store.saveIfVersion("u1", "s1", "k1", null, 1L);
         assertThat(meter.writes).containsExactly("t1");
@@ -56,7 +56,7 @@ class TenantAwareAgentStateStoreTest {
 
     @Test
     void delete_recordsDeleteForCurrentTenant() {
-        TenantContext.set("t1");
+        TenantContext.set("t1", io.yunxi.definition.TenantStatus.ACTIVE);
         AgentStateStore store = new TenantAwareAgentStateStore(new NoopAgentStateStore(), enabledConfig(), meter);
         store.delete("u1", "s1");
         assertThat(meter.deletes).containsExactly("t1");
@@ -64,7 +64,7 @@ class TenantAwareAgentStateStoreTest {
 
     @Test
     void deleteByKey_recordsDelete() {
-        TenantContext.set("t1");
+        TenantContext.set("t1", io.yunxi.definition.TenantStatus.ACTIVE);
         AgentStateStore store = new TenantAwareAgentStateStore(new NoopAgentStateStore(), enabledConfig(), meter);
         store.delete("u1", "s1", "k1");
         assertThat(meter.deletes).containsExactly("t1");
@@ -82,7 +82,7 @@ class TenantAwareAgentStateStoreTest {
 
     @Test
     void missingMeter_doesNotThrow() {
-        TenantContext.set("t1");
+        TenantContext.set("t1", io.yunxi.definition.TenantStatus.ACTIVE);
         AgentStateStore store = new TenantAwareAgentStateStore(new NoopAgentStateStore(), enabledConfig(), null);
         store.save("u1", "s1", "k1", (State) null);
         store.delete("u1", "s1");

@@ -28,11 +28,15 @@ import org.springframework.stereotype.Component;
 @Component
 public class CrossInstanceTurnGateGuardian implements ApplicationRunner {
 
+    /** 跨实例互斥告警日志入口。 */
     private static final Logger log = LoggerFactory.getLogger(CrossInstanceTurnGateGuardian.class);
 
+    /** 分布式运行时配置：以其 sessionTurnGate 判定是否已建立跨实例互斥。 */
     private final DistributedRuntimeConfig distributedRuntimeConfig;
+    /** 是否强制：true 时缺跨实例互斥直接拒绝启动，false 仅告警。 */
     private final boolean crossInstanceEnforced;
 
+    /** 注入分布式运行时配置与强制开关构造护栏。 */
     public CrossInstanceTurnGateGuardian(
             DistributedRuntimeConfig distributedRuntimeConfig,
             @Value("${yunxi.distributed.cross-instance.enforced:false}") boolean crossInstanceEnforced) {
@@ -40,6 +44,7 @@ public class CrossInstanceTurnGateGuardian implements ApplicationRunner {
         this.crossInstanceEnforced = crossInstanceEnforced;
     }
 
+    /** 启动后检查 sessionTurnGate 是否跨实例：仅进程内闸门时告警或按 enforced 拒绝启动。 */
     @Override
     public void run(ApplicationArguments args) {
         if (!(distributedRuntimeConfig.sessionTurnGate() instanceof LocalSessionTurnGate)) {

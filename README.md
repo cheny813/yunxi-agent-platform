@@ -22,6 +22,7 @@ yunxi Agent Platform 是一个**企业级多智能体协作平台**，构建于�
 
 - [核心特性](#核心特性)
 - [快速开始](#快速开始)
+- [管理控制台（yunxi-admin-web）](#管理控制台yunxi-admin-web可选)
 - [启用 aistio 管控面](#启用-aistio-管控面)
 - [架构概览](#架构概览)
 - [模块概览](#模块概览)
@@ -38,25 +39,27 @@ yunxi Agent Platform 是一个**企业级多智能体协作平台**，构建于�
 | **意图路由（缺省 agentId 时）** | 四段式意图管线：归一化/槽位抽取 → 候选收窄（`ConfigCenter` 目录 ∩ 租户允许集合，单候选短路）→ 本地决策模型闭集分类（`temperature=0` + jsonSchema 结构化输出 + 超时容错）→ 决策融合（越权拒绝 / 置信度阈值 / 三级降级）。解析结果（标签 / 实体 / 改写文本）以 `yunxi.intent.*` 上下文随命令透传执行链路；分类卡片支持 `AgentSpec.intent.hint` 显式声明（缺省自动派生），判定器可选 `classifier.impl=jev` 云端增强（默认 `local`，无数据外发）；`strategy=keyword` 可一键回滚为纯关键词路由。详见 [15. 意图引擎](docs/guide/15-intent-engine.md) |
 | **多 Agent 编排** | 编排模式（`supervisor` / `workflow` / `pipeline` / `routing` / `handoffs`）的运行时执行统一委托 aistio 控制面，yunxi 不自持编排运行时；声明型 `workflow` 的导出图在 aistio 执行，不产生 yunxi 侧运行时实例 |
 | **统一执行引擎** | `yunxi-runtime` 的统一执行门面（`ExecutionFacade`）负责 web / A2A 自有协议的调用编排（意图识别、RAG、记忆构建、权限快照、实体注入、指标、阶段状态、审计），经框架 `Agent.streamEvents` 接缝衔接；协议无关的横切（内容安全 / 画像 / 追踪 / 记忆压缩）实现为 AgentScope-Java Middleware 对所有协议统一生效，详见 [17. 统一执行引擎](docs/guide/17-execution-engine.md) |
-| **可观测与轨迹模型** | 链路追踪用 AgentScope-Java **框架原生** `OtelTracingMiddleware`（含 span 父子链与 Reactor 上下文传播），OTLP 上报 Collector → Jaeger；平台计数指标独立为 `InvocationMetricsMiddleware` 经 `MetricRegistry` 汇出。轨迹 `TraceRecord`/`TraceStore` 有 `InMemoryTraceStore`（开发）与 `RedisTraceStore`（cluster 条件装配）两实现，审计同理有 `RedisAuditSink`，详见 [14. 可观测](docs/guide/14-observability.md) |
-| **集群与多租户** | 生产按集群部署（`yunxi.cluster.mode=cluster`）：限流/熔断计数经 Redis 跨实例累加、租户配额与会话闸门走 Redis、审计与轨迹走 Redis；MCP 恢复经跨实例事件总线广播让所有实例同步重建 Agent；RAG 分块 namespace 含 tenant 做物理隔离。
-| **水平扩展（分片路由）** | `yunxi.cluster.mode=cluster` 时自动开启分片，按 `consistentHash(agentId)` 在 Nacos 实例环上选出 owner 实例：每实例只布建 owned Agent，其余请求经 HTTP 转发至 owner；AG-UI SSE 由 HTTP 边界过滤器原字节透传转发（不破坏流式语义），归属表缺失或 owner 不可达时 fail-open 本地兜底；standalone 形态全量布建，无独立 shard 开关 |
-| **AgentScope 深度集成** | 复用 AgentScope-Java 的 `Model`/`Toolkit`/`Middleware`/`DistributedStore` 体系 |
-| **MCP 协议** | 完整支持 Model Context Protocol；MCP 服务定义位于独立的 [`yunxi-mcp-servers`](https://gitcode.com/chenyao813/yunxi-mcp-servers) 仓库（30+ 个服务模块，按需选用），由平台 `yunxi-config/src/main/resources/config/mcp.yml` 按名声明接入——当前仅声明 `nutrition-mcp` 与 `text2sql-mcp`，且两者均 `enabled: false`（不启用时平台仍可正常启动对话）；支持运行期动态注册（Nacos 持久化、目标不可达自动重连） |
+| **可观测与轨迹模型** | 链路追踪用 AgentScope-Java **框架原生** `OtelTracingMiddleware` 产生 span；平台以自有 OpenTelemetry SDK + `TraceStoreSpanProcessor` 把 `invoke_agent` / `chat` / `execute_tool` span 聚合落入 `TraceRecord`/`TraceStore`，经 `GET /v1/admin/traces`（tenantId 必填）查询。平台计数指标独立为 `InvocationMetricsMiddleware` 经 `MetricRegistry` 汇出，可选 OTLP 指标导出；详见 [14. 可观测](docs/guide/14-observability.md) |
+| **集群与多租户** | 生产按集群部署（`yunxi.cluster.mode=cluster`）：限流/熔断计数经 Redis 跨实例累加、租户配额与会话闸门走 Redis、审计与轨迹走 Redis；应用凭证经 MySQL + Redis 版本栅栏实现跨实例即时生效（撤销后其他实例下次验签即拒绝，不等广播）；MCP 恢复经跨实例事件总线广播让所有实例同步重建 Agent；RAG 分块 namespace 含 tenant 做物理隔离。Redis 与 Nacos 为必备基础设施：凭证版本栅栏强制 Redis、MCP 目录强制 Nacos，standalone 与 cluster 同一条路径。
+| **水平扩展（分片路由）** | `yunxi.cluster.mode=cluster` 时自动开启分片，按 `consistentHash(agentId)` 在 Nacos 实例环上选出 owner 实例：哈希环只纳入健康、启用且权重大于 0 的实例，并按实例权重分配虚拟节点（异构实例按能力分担负载）；每实例只布建 owned Agent，其余请求经 HTTP 转发至 owner；AG-UI SSE 由 HTTP 边界过滤器原字节透传转发（不破坏流式语义），归属表缺失或 owner 不可达时 fail-open 本地兜底；standalone 形态全量布建，无独立 shard 开关 |
+| **AgentScope 深度集成** | 复用 AgentScope-Java 的 `Model`/`Toolkit`/`Middleware`/`DistributedStore` 体系（[官方文档](https://java.agentscope.io/v2/zh/docs)） |
+| **MCP 协议** | 完整支持 Model Context Protocol；MCP 服务定义位于独立的 [`yunxi-mcp-servers`](https://gitcode.com/chenyao813/yunxi-mcp-servers) 仓库（30+ 个服务模块，按需选用），由平台 `yunxi-config/src/main/resources/config/mcp.yml` 按名声明接入——当前仅声明 `nutrition-mcp` 与 `text2sql-mcp`，且两者均 `enabled: false`（不启用时平台仍可正常启动对话）；**MCP 目录以 Nacos 全量快照为唯一真相源，Nacos 不可达即启动失败**，`static-servers` 仅在快照为空时作首次引导种子；支持运行期动态注册（Nacos 快照持久化、CAS 发布避免并发覆盖、目标不可达自动重连） |
 | **文件存储（集群统一）** | 所有文件类共享功能（Agent 工作区 / MEMORY.md / RAG 分块 / MUSE 技能正文）由**唯一配置** `yunxi.file-storage.backend=local\|s3\|cos` 决定后端，共用**一个** `BaseStore` bean：local=进程内（仅开发），s3=华为 OBS/RustFS/MinIO，cos=腾讯 COS（S3 兼容端点）。会话状态/锁/计数仍走 Redis，与文件存储职责分离 |
 | **技能系统** | 技能由框架原生 `AgentSkillRepository` 托管（yunxi 不自建技能仓库）；内置技能经 `AgentConfigurer` 用 `ClasspathSkillRepository("builtin-skills")` 从 jar **零复制**加载（框架 Layer2）；`BuiltinSkillLoader` 在启动时（`yunxi.muse.builtin-copy-on-start`，默认 `true`）仅把内置技能的 `tests/` 物化到 `.agentscope/workspace/skills/` 供 MUSE 评估器执行；MUSE 自进化正文经统一 `BaseStore`（`yunxi.file-storage.backend`）读写——cluster 下走 S3/OBS/COS 共享，local 仅开发，详见 [10. 技能系统](docs/guide/10-skills.md) |
 | **技能自进化（MUSE）** | 沙箱评估 → LLM 修补 → 剪枝合并闭环；剪枝判据含**使用者广度**维度（只读用户画像，区分「多人各用一次」与「单人高频」，避免误杀小众领域核心技能） |
 | **流式事件** | `Model.stream()` 与 `Agent.streamEvents()` 双通道，均按 `AgentEventType` 过滤 |
 | **任务清单（TodoList）** | Agent 维护结构化步骤清单（复用框架原生 `todo_write` 工具），状态随会话持久化、可断点续跑；进度经 `agent-event` 透传框架事件、由前端从 `TOOL_RESULT_TEXT_DELTA` 解析 `{content, status, priority}` 实时渲染，详见 [09. API 参考](docs/guide/09-api-reference.md#任务清单透出机制) |
 | **人机确认（HITL）** | 危险工具执行前经 `REQUIRE_USER_CONFIRM` 事件请求确认，未配置 HITL 的 Agent 则直接降级为拒绝 |
-| **安全与可观测** | 代码执行 fail-closed（启动期断言：未绑定真实沙箱后端则禁止放行 `execute`）+ AgentScope-Java 原生沙箱（Docker）隔离执行、OpenTelemetry 全链路追踪、标准 Actuator 健康检查 |
+| **安全与可观测** | 代码执行 fail-closed（启动期断言：未绑定真实沙箱后端则禁止放行 `execute`）+ AgentScope-Java 原生沙箱（Docker）隔离执行、OpenTelemetry span + 平台轨迹桥接与查询、标准 Actuator 健康检查 |
 | **多通道** | web / A2A / AG-UI / Chat Completions 四协议；IM 渠道：钉钉、企业微信、飞书、GitHub、GitLab、微信 iLink；外加编程式 ChatUi（双网关接入：四协议经 IngressGateway，IM 经 GatewayBootstrap→框架 HarnessGateway） |
 | **Text2SQL / A2A** | 自然语言查询数据库（经 `mcp-text2sql` MCP 服务，按需启用）；跨服务 Agent 协作与分布式编排，agent-ingress 统一聚合 A2A 入口 |
 | **Spring Boot 原生** | `SmartLifecycle` 有序启停，`prototype` 作用域，`@ConditionalOnClass` 按需加载，SPI 插件化扩展 |
 
 ## 快速开始
 
-有两项来自独立仓库，其中 a2ui4j 是**构建必需项**（`yunxi-app` 经 `yunxi-a2ui` 传递依赖它，且 `1.0.0-SNAPSHOT` 未发布到任何公共 Maven 仓库——Central / 阿里云 public 均 404；不克隆并 install 则 `mvn clean install` 在 `yunxi-a2ui` 模块解析依赖失败）：
+有两项来自独立仓库，其中 a2ui4j 是**构建必需项**（`yunxi-app` 经 `yunxi-a2ui` 传递依赖它，且 `1.0.0-SNAPSHOT` 未发布到任何公共 Maven 仓库——Central / 阿里云 public 均 404；不克隆并 install 则 `mvn clean install` 在 `yunxi-a2ui` 模块解析依赖失败）。
+
+> **为什么不发布 a2ui4j**：该库由独立仓库维护、当前为 `1.0.0-SNAPSHOT`；发布到 Maven Central 需先解决 GroupId `io.a2ui4j` 的域名权属（或改用 `io.github.*`）、补全 POM 的 `url` / `licenses` / `developers` / `scm` / `distributionManagement` 与 source / javadoc / GPG 签名配置，再将版本改为正式版并同步至公共镜像。在此之前，构建前置流程固定为「克隆 a2ui4j → 本地 `mvn install` → 再构建本仓库」，Docker 镜像构建同样需先把该 SNAPSHOT 装进构建环境的本地 Maven 仓库。
 
 - [`a2ui4j`](https://gitcode.com/chenyao813/a2ui4j) — **必选**，A2UI v1.0 协议库（`io.a2ui4j:a2ui4j-core` / `a2ui4j-catalog`，`1.0.0-SNAPSHOT`），克隆到任意目录后先执行 `mvn clean install -DskipTests` 安装到本地 Maven 仓库
 - [`yunxi-mcp-servers`](https://gitcode.com/chenyao813/yunxi-mcp-servers) — 可选，30+ 个 MCP 服务模块（Java 进程），需与本项目放在**同级目录**（脚本默认从此推导路径）；不启用时平台仍可正常启动与对话
@@ -87,7 +90,7 @@ git clone https://gitcode.com/chenyao813/yunxi-mcp-servers.git ../yunxi-mcp-serv
 docker compose -f deploy/infra/docker-compose.yml up -d
 ```
 
-拉起 9 个容器：MySQL 8.0（3306）、Redis 7（6379）、Milvus Standalone（19530）、MinIO（9000/9001）、etcd（2379）、Nacos 3.2.4（8848/8080/9848）、OTel Collector（4317/4318）、Jaeger UI（16686）、Attu UI（8000）。首次启动约需 30–60 秒，用 `docker compose -f deploy/infra/docker-compose.yml ps` 确认状态。
+拉起 9 个容器：MySQL 8.0（3306）、Redis 7（6379）、Milvus Standalone（19530）、MinIO（9000/9001）、etcd（2379）、Nacos 3.2.4（8848/8080/9848）、OTel Collector（4317/4318，可选指标接收）、Jaeger UI（16686，历史可视化组件）、Attu UI（8000）。首次启动约需 30–60 秒，用 `docker compose -f deploy/infra/docker-compose.yml ps` 确认状态。
 
 > 若 `up -d` 报容器名冲突（如 `Conflict. The container name "/yunxi-milvus-etcd" is already in use`），说明本机已存在同名容器。本平台基础设施容器统一以 `yunxi-` 前缀命名，冲突通常来自先前启动、尚未清理的实例。先用下方命令移除这些同名容器（仅删容器、不删数据卷），再重新 `up -d`：
 > ```powershell
@@ -96,7 +99,7 @@ docker compose -f deploy/infra/docker-compose.yml up -d
 
 ### 第三步：启动 MCP 服务（可选）
 
-MCP 服务来自独立的 [`yunxi-mcp-servers`](https://gitcode.com/chenyao813/yunxi-mcp-servers) 仓库，由 `yunxi-config/src/main/resources/config/mcp.yml` 统一配置。**不启用 MCP 时平台仍可正常启动与对话**，仅在聊天中实际调用到的工具（如营养评分依赖 `nutrition-mcp`）会不可用。若需启用，将 `mcp.yml` 中各服务 `enabled` 改为 `true` 并按该仓库说明拉起对应 Java 进程即可。
+MCP 服务来自独立的 [`yunxi-mcp-servers`](https://gitcode.com/chenyao813/yunxi-mcp-servers) 仓库，由 `yunxi-config/src/main/resources/config/mcp.yml` 统一配置。**MCP 目录以 Nacos 全量快照为唯一真相源，Nacos 不可达即启动失败**（第二步的基础设施已包含 Nacos）；`mcp.yml` 的 `static-servers` 只在快照为空时作首次引导种子，之后再改它不生效。不启用具体 MCP 服务（保持 `enabled: false`）时平台仍可正常启动与对话，仅在聊天中实际调用到对应工具时会不可用。若需启用，将 `mcp.yml` 中对应服务 `enabled` 改为 `true`（首次引导场景）或经 `POST /api/mcp/servers` 动态注册，并按该仓库说明拉起对应 Java 进程。
 
 ### 第四步：配置大模型（DashScope 密钥）
 
@@ -142,6 +145,49 @@ mvn spring-boot:run -pl yunxi-app
 > ```
 > 想在控制台直接看日志，改用 `.\start-yunxi.ps1 -Console`（前台运行，Ctrl+C 停止）。
 
+### 管理控制台（yunxi-admin-web，第三方接入前置）
+
+`yunxi-admin-web` 是平台**控制面 UI**（Vue 3 + Composition API + TypeScript + Vite + Element Plus）：应用注册 / 启停、第三方应用凭证创建 / 轮换 / 撤销、租户 / 身份 / 审计 / 轨迹 / 指标 / 系统状态。页面数据全部经 `/v1/admin/**` 认证 API，管理员角色校验在服务端（后端不托管页面，也不放行 `/admin/**`）。
+
+**方式一：模块脚本（安装依赖 → 类型检查 → 构建 → 本地预览，推荐）**
+
+```bash
+# Windows
+powershell -File yunxi-admin-web\start-web.ps1            # http://localhost:5174/admin/
+powershell -File yunxi-admin-web\start-web.ps1 -Port 5175 # 指定端口
+
+# Linux / macOS
+./yunxi-admin-web/start-web.sh             # http://localhost:5174/admin/
+./yunxi-admin-web/start-web.sh 5175        # 指定端口
+```
+
+构建产物在 `yunxi-admin-web/dist/`。生产用任意静态服务器 / 反向代理托管该目录（保持 `/admin/` 前缀），并把 `/v1`、`/actuator` 同源反代到后端（默认 `http://localhost:40001`）。
+
+**方式二：开发模式（Vite dev server，API 代理到后端）**
+
+```bash
+npm --prefix yunxi-admin-web install
+npm --prefix yunxi-admin-web run dev   # http://localhost:5174/admin/
+```
+
+**默认管理员凭据**：本地开发为 `admin` / `yunxi-dev-pass`（由 `start-yunxi.ps1` 注入到进程环境）。在页面登录框输入即可，凭据只保存在当前页面内存，刷新或退出即失效；生产必须替换该口令并通过 HTTPS 访问。管理员身份用 HTTP Basic（平台用户）或管理员 JWT；JWT 模式下若 `identity.admin-users` 为空，管理面完全不可达（fail-closed，这是设计不是故障）。凭证明文只在创建 / 轮换响应的对话框展示一次，前端不缓存不落日志；忘记 secret 走轮换（GRACE 窗口不中断服务）。页面清单与组件边界见 [`yunxi-admin-web/README.md`](yunxi-admin-web/README.md)。
+
+### 体验前端示例（yunxi-nutritionist-web，可选）
+
+`yunxi-nutritionist-web` 是基于 Vite 的**独立前端工程 + 自有 BFF**（后端 JAR 不含其页面），监听 `http://localhost:5173`，对应平台侧已定义的 `nutritionist` 业务 Agent。两种启动方式：
+
+1. **随后端一并拉起**（推荐）：`start-yunxi.ps1 -Web`，自动安装依赖并拉起 BFF dev server。
+2. **单独手动启动**：
+   ```bash
+   cd yunxi-nutritionist-web
+   npm install
+   npm run dev        # BFF + Vite middleware，http://localhost:5173
+   ```
+
+**前置条件**：后端（`yunxi-app`，端口 40001）必须先启动。浏览器只访问本工程的同源 BFF，由 BFF 注入应用凭证后把 `/api`、`/v1`、`/js` 转发到平台；凭证不下发浏览器，dev/prod 同链路。如需真实第三方身份，先在上文管理控制台注册应用并创建凭证，再配置 `YUNXI_APP_ID` / `YUNXI_APP_KEY_ID` / `YUNXI_APP_SECRET`；dev 未配置时回退 Basic 演示凭证。可用 `BACKEND_HOST` / `BACKEND_PORT` / `YUNXI_BACKEND_URL` 覆盖后端地址。
+
+生产形态：`npm run build` 后 `npm start`，BFF 托管 `dist/` 且缺少应用凭证直接启动失败。用 `http`（不是 `https`）本地访问 `http://localhost:5173`；不加 `-Web` 时 5173 连不上是预期。页面说明见 [`yunxi-nutritionist-web/README.md`](yunxi-nutritionist-web/README.md)，接入细节见 [20. 第三方应用接入](docs/guide/20-third-party-integration.md)。
+
 ### 发送第一条消息（Web 协议，非流式）
 
 > **Windows 必读**：PowerShell 会把 `-d '{...}'` 里开头的 `{` 当作脚本块解析并剥离，导致服务端收到 `protocol...` 而非 `{...}`、报 400 `JSON parse error`。因此**不要内联 JSON**，一律先把请求体写进文件再用 `-d @文件` 引用（该写法在 Linux/macOS 的 `curl` 上同样有效）。此外 PowerShell 里 `curl` 是 `Invoke-WebRequest` 别名，请改用 `curl.exe`；行尾续行用反引号 `` ` ``，Linux/macOS 改为反斜杠 `\`。
@@ -164,7 +210,7 @@ curl.exe -X POST http://localhost:40001/api/conversations `
 
 ### 验证四协议（逐步）
 
-平台统一入口网关聚合 web / A2A / AG-UI / Chat Completions 四协议，可用以下命令逐步验证（将 `你的口令` 替换为启动日志打印的 `YUNXI_SECURITY_USER_PASSWORD`）。
+平台统一入口网关聚合 web / A2A / AG-UI / Chat Completions 四协议。完成上面的简单对话后，再用以下命令逐步验证其余协议（将 `你的口令` 替换为启动日志打印的 `YUNXI_SECURITY_USER_PASSWORD`）。
 
 > **Windows 必读**：同上文，POST 带 JSON 的请求体一律先写文件再用 `-d @文件`，不要内联花括号（否则 PowerShell 剥离 `{` 报 400）。PowerShell 中 `curl` 是 `Invoke-WebRequest` 别名，改用 `curl.exe`；行尾续行用反引号 `` ` ``，Linux/macOS 改为反斜杠 `\`。
 
@@ -194,22 +240,6 @@ curl.exe -N -X POST http://localhost:40001/agui/run/example-assistant `
 
 四条协议均返回 Agent 真实回复即代表端到端打通。
 
-### 体验前端示例（yunxi-nutritionist-web，可选）
-
-`yunxi-nutritionist-web` 是基于 Vite 的**独立前端工程**（后端 JAR 不含其页面），监听 `http://localhost:5173`，对应平台侧已定义的 `nutritionist` 业务 Agent。两种启动方式：
-
-1. **随后端一并拉起**（推荐）：`start-yunxi.ps1 -Web`，自动安装依赖并拉起 vite dev server。
-2. **单独手动启动**：
-   ```bash
-   cd yunxi-nutritionist-web
-   npm install
-   npm run dev        # http://localhost:5173
-   ```
-
-**前置条件**：前端开发服务器通过 Vite 代理把 `/api`、`/v1` 转发到后端（默认 `localhost:40001`），因此**后端（`yunxi-app`，端口 40001）必须先启动**，否则页面能打开但对话/配置请求会失败。可用 `BACKEND_HOST` / `BACKEND_PORT` 环境变量覆盖后端地址。
-
-**访问注意**：用 `http`（不是 `https`）访问 `http://localhost:5173`；不加 `-Web` 时 5173 连不上是预期，不是后端故障。详细的页面说明见 [`yunxi-nutritionist-web/README.md`](yunxi-nutritionist-web/README.md)。
-
 ## 启用 aistio 管控面
 
 aistio 管控面提供 Web 控制台、Agent 注册接管与编排图执行能力，依赖 AgentScope-Java 2.1.0-BETA1，作为平台常规模块随默认构建一并纳入。
@@ -238,7 +268,7 @@ $env:YUNXI_AISTIO_INTERNAL_TOKEN = "compose-local-internal-token-at-least-32char
 
 重启后 Web 控制台由 aistio 提供（http://localhost:18081 或网关 http://localhost:18090），yunxi 经控制面 http://localhost:18081 注册并接管 Agent。控制台种子用户 `admin`/`admin` 首次启动自动注入。**生产环境务必替换默认 `internal-token`、控制台弱口令与数据库弱口令。**
 
-> 若启动 yunxi 时 MCP 服务尚未就绪，平台会记连接告警但**不会崩溃**，对应工具暂时不可用；将对应 MCP 服务拉起后调用工具会自动重连恢复，无需重启。
+> 若启动 yunxi 时**具体 MCP 服务进程**尚未就绪，平台记构建期告警（对应 Agent 登记待换装）但**不会崩溃**，工具暂时不可用；服务拉起后由恢复探测调度器触发重建，无需重启。注意这与 **Nacos 目录底座**不同：Nacos 不可达会让 MCP 目录初始化失败并阻止启动。
 
 ## 架构概览
 
@@ -262,8 +292,8 @@ $env:YUNXI_AISTIO_INTERNAL_TOKEN = "compose-local-internal-token-at-least-32char
 
 ┌──────────────────────────────────────────────────────────────┐
 │                    可观测 (Observability)                    │
-│  OTel Span (invoke_agent / chat / execute_tool) → Collector  │
-│  MetricRegistry · 结构化日志 · 轨迹模型 TraceRecord/TraceStore│
+│  OTel Span → TraceStoreSpanProcessor → TraceStore → admin    │
+│  MetricRegistry · 结构化日志 · /v1/admin/traces              │
 └───────────────────────────────▼──────────────────────────────┘
 
 ┌────────────────────────────────┐   ┌──────────────────────────────┐
@@ -285,7 +315,7 @@ $env:YUNXI_AISTIO_INTERNAL_TOKEN = "compose-local-internal-token-at-least-32char
 |------|------|----------|
 | **yunxi-definition** | 唯一契约平面：AgentSpec 记录、校验与编解码（YAML/JSON） | Jackson, Spring |
 | **yunxi-config** | 唯一配置中心：model / state / routing / observability，解析 AgentSpec → ResolvedConfig | Spring Cloud |
-| **yunxi-observability** | 轨迹 / 审计 / 度量存储接口 + 内存实现 | OpenTelemetry |
+| **yunxi-observability** | 轨迹 / 审计 / 度量存储接口 + standalone 内存实现（cluster Redis 后端在 `yunxi-app`） | OpenTelemetry, Redis |
 | **yunxi-capability** | 唯一 MCP 注册路径（McpDirectory）、技能注册表、模型路由策略 | AgentScope-Java |
 | **yunxi-runtime** | 唯一装配点（AgentConfigurer）、统一执行门面（ExecutionFacade）、运行时上下文富化、主备模型提供器 | Spring Boot, agentscope-harness |
 | **yunxi-ingress** | 统一接入网关：聚合 web / A2A / AG-UI / Chat Completions 四协议 | Spring Boot Web, AgentScope-Java 协议 Starter |
@@ -294,7 +324,8 @@ $env:YUNXI_AISTIO_INTERNAL_TOKEN = "compose-local-internal-token-at-least-32char
 | **yunxi-a2ui** | A2UI 生成式 UI 协议适配层：把 a2ui4j catalog prompt 经框架原生扩展点注入 Agent，解析并校验模型响应中的 A2UI 块后分发给宿主；默认关闭、显式启用 | a2ui4j, agentscope-core |
 | **yunxi-app** | 启动入口：整合所有平面（端口 40001） | Spring Boot |
 | **yunxi-integration-test** | 集成测试 | JUnit, Testcontainers |
-| **yunxi-nutritionist-web** | 参考业务前端模块（营养师业务），对应平台 nutritionist Agent，演示如何基于平台 API 构建 Web 应用 | Vite |
+| **yunxi-nutritionist-web** | 非 Maven 独立工程：参考业务前端 + 自有 Node BFF，对应平台 nutritionist Agent，演示浏览器不持密的第三方接入 | Vite, Node BFF |
+| **yunxi-admin-web** | 管理控制台（控制面 UI）：应用注册 / 凭证管理 / 系统状态，独立前端部署（前后端分离，不随后端 jar 分发） | Vue 3, Vite, Element Plus |
 
 ## 详细文档
 
@@ -321,6 +352,7 @@ $env:YUNXI_AISTIO_INTERNAL_TOKEN = "compose-local-internal-token-at-least-32char
 | [17. 统一执行引擎](docs/guide/17-execution-engine.md) | 架构师、开发者 |
 | [18. Text2SQL 业务 Agent](docs/guide/18-text2sql-assistant.md) | 开发者 |
 | [19. 端口规划](docs/guide/19-端口规划.md) | 运维工程师、开发者 |
+| [20. 第三方应用接入](docs/guide/20-third-party-integration.md) | 第三方应用开发者、平台管理员 |
 | [常见问题](docs/guide/faq.md) | 所有读者 |
 
 [📖 查看完整文档](docs/guide/README.md)
@@ -349,6 +381,7 @@ yunxi 采用 **Agent 优先** 的目录布局，遵循 AgentScope-Java 框架约
 ## 运维平面（admin）
 
 - **admin 运维平面已接入**：yunxi 已集成 `agentscope-admin-spring-boot-starter`（2.1.0-BETA1 基线远程已发布可用 jar）。`AgentProvisioner` 在布建期把 HarnessAgent 注册进框架 `AgentRegistry`（沿用单一真相源），经 `config/agentscope.yml` 的 `agentscope.admin.enabled=true` 开启，`observability.yml` 暴露 `agentscope-agents` 等只读盘点端点，`SecurityConfig` 对所有非 health 端点要求认证。注意：框架 admin inventory 为全局视角（yunxi agent 定义为 tenant-agnostic）；yunxi 在产品平面额外提供 per-tenant 列示端点 `GET /v1/admin/tenants/{tenantId}/agents`（受全局认证保护），仅返回该租户被授权的 Agent，可与框架全局盘点并存。写操作默认经框架 WriteGuard 门禁（`writeEnabled=false`）。四协议（web / A2A / AG-UI / Chat Completions）与 aistio 管控面集成不受影响。
+- **控制面 UI**：应用注册 / 第三方应用凭证 / 租户 / 身份 / 审计 / 轨迹 / 指标 / 系统状态的可视化管理入口为 `yunxi-admin-web` 管理控制台（构建与启动见上文「管理控制台」章节）。
 
 ## 许可证
 
@@ -356,5 +389,5 @@ yunxi 采用 **Agent 优先** 的目录布局，遵循 AgentScope-Java 框架约
 
 ## 致谢
 
-- [AgentScope-Java](https://github.com/agentscope-ai/agentscope-java) — 多 Agent 框架（yunxi 的底层运行时）
+- [AgentScope-Java](https://github.com/agentscope-ai/agentscope-java) — 多 Agent 框架（yunxi 的底层运行时）；[官方文档](https://java.agentscope.io/v2/zh/docs)
 - [Spring AI](https://spring.io/projects/spring-ai) — 大模型接入抽象（经 AgentScope-Java 模型扩展传递引入）

@@ -18,6 +18,11 @@ class ObservabilityBackendWiringTest {
     @Nested
     @SpringBootTest(properties = {
             "yunxi.cluster.mode=cluster",
+            // 集群形态守卫拒绝 dev 身份（启动期 fail-closed），测试用 jwt 形态占位配置。
+            "yunxi.identity.mode=jwt",
+            "yunxi.identity.jwt-issuer=https://test.local",
+            "yunxi.identity.jwt-audience=test-audience",
+            "yunxi.identity.jwt-jwks-url=http://localhost:1/jwks.json",
             "yunxi.file-storage.backend=s3",
             "yunxi.file-storage.bucket=test-bucket",
             "yunxi.file-storage.endpoint=http://localhost:9000",
@@ -35,8 +40,14 @@ class ObservabilityBackendWiringTest {
 
         @Test
         void usesRedisBackends() {
-            assertTrue(auditSink instanceof RedisAuditSink, "cluster 审计须为 Redis 实现");
-            assertTrue(traceStore instanceof RedisTraceStore, "cluster 轨迹须为 Redis 实现");
+            // 审计 sink 由 TenantEnrichingAuditSink 统一包装注入租户维度，真实后端在 delegate。
+            assertTrue(auditSink instanceof TenantEnrichingAuditSink
+                            && ((TenantEnrichingAuditSink) auditSink).delegate() instanceof RedisAuditSink,
+                    "cluster 审计后端须为 Redis 实现");
+            // 轨迹 store 由 TenantEnrichingTraceStore 统一包装注入租户维度，真实后端在 delegate。
+            assertTrue(traceStore instanceof TenantEnrichingTraceStore
+                            && ((TenantEnrichingTraceStore) traceStore).delegate() instanceof RedisTraceStore,
+                    "cluster 轨迹后端须为 Redis 实现");
         }
     }
 
@@ -54,8 +65,12 @@ class ObservabilityBackendWiringTest {
 
         @Test
         void usesInMemoryBackends() {
-            assertTrue(auditSink.getClass().getName().contains("InMemory"), "standalone 审计须为内存实现");
-            assertTrue(traceStore.getClass().getName().contains("InMemory"), "standalone 轨迹须为内存实现");
+            assertTrue(auditSink instanceof TenantEnrichingAuditSink
+                            && ((TenantEnrichingAuditSink) auditSink).delegate().getClass().getName().contains("InMemory"),
+                    "standalone 审计后端须为内存实现");
+            assertTrue(traceStore instanceof TenantEnrichingTraceStore
+                            && ((TenantEnrichingTraceStore) traceStore).delegate().getClass().getName().contains("InMemory"),
+                    "standalone 轨迹后端须为内存实现");
         }
     }
 }

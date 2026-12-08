@@ -31,12 +31,18 @@ import org.springframework.stereotype.Component;
 @ConditionalOnProperty(name = "yunxi.aistio.enabled", havingValue = "true")
 public class AistioConnector {
 
+    /** aistio 委托过程的日志入口。 */
     private static final Logger log = Logger.getLogger(AistioConnector.class.getName());
 
+    /** yunxi 侧 aistio 连接配置。 */
     private final AistioIntegrationProperties props;
+    /** 控制面 REST 客户端（承载注册/心跳与内部令牌）。 */
     private final ControlPlaneHttpClient controlPlaneHttp;
+    /** 协作客户端（包装控制面 HTTP，供任务启动器使用）。 */
     private final CollaborationClient collaborationClient;
+    /** 工作区 Agent 底座构建器（按次新建）。 */
     private final Supplier<HarnessAgent.Builder> builderSupplier;
+    /** Spring 环境：读取应用名、端口与 HOSTNAME 以解析实例键。 */
     private final Environment environment;
 
     /** 注入 aistio 配置与构建器底座；并按配置构造控制面 HTTP 客户端与协作客户端。 */

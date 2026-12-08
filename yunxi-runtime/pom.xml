@@ -58,10 +58,21 @@
             <groupId>io.agentscope</groupId>
             <artifactId>agentscope-harness</artifactId>
         </dependency>
+        <!-- JEV 判定内核：JevJudge 的可注入 caller 构造器接本地模型，
+             不引 TypeSafe API；版本由父 pom dependencyManagement 锁定为 agentscope.version。 -->
+        <dependency>
+            <groupId>io.agentscope</groupId>
+            <artifactId>agentscope-extensions-jev</artifactId>
+        </dependency>
         <!-- 定义加载：classpath:agent-definitions/**/*.yml 反序列化为 AgentDefinition（含编排门禁校验）。 -->
         <dependency>
             <groupId>com.fasterxml.jackson.dataformat</groupId>
             <artifactId>jackson-dataformat-yaml</artifactId>
+        </dependency>
+        <!-- MyBatis 核心：技能使用事件 DAO 的 SQL 由 mapper XML 承载（不引 starter，保持数据源拓扑）。 -->
+        <dependency>
+            <groupId>org.mybatis</groupId>
+            <artifactId>mybatis</artifactId>
         </dependency>
         <!-- 可观测：链路追踪埋点（OTel span 上下文 + 指标），复用 AgentScope-Java 同版本，避免双份链路真相。 -->
         <dependency>

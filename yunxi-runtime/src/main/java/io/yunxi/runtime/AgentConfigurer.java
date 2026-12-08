@@ -85,6 +85,7 @@ import org.springframework.context.ApplicationEventPublisher;
  */
 public class AgentConfigurer {
 
+    /** 日志器，记录装配期各步骤的关键决策与降级告警。 */
     private static final Logger log = LoggerFactory.getLogger(AgentConfigurer.class);
 
     /**
@@ -104,19 +105,33 @@ public class AgentConfigurer {
     private static final Set<String> DEFAULT_TOOLKIT_DENY = Set.of(
             "execute", "write_file", "edit_file", "list_files", "grep_files", "glob_files");
 
+    /** 配置中心，把 AgentSpec 解析为 ResolvedConfig 并提供定义真相源。 */
     private final ConfigCenter configCenter;
+    /** MCP 目录，唯一的 MCP 服务器注册真相源，按名解析并构建客户端。 */
     private final McpDirectory mcpDirectory;
+    /** 模型路由策略，按 agentId 解析出主模型与回退模型列表。 */
     private final ModelRoutingPolicy routingPolicy;
+    /** 模型工厂，按 modelId 解析出存活的框架 Model 实例。 */
     private final ModelFactory modelFactory;
+    /** 分布式运行时后端契约，提供共享存储、轮次闸门与沙箱并发守卫。 */
     private final DistributedRuntimeConfig distributedRuntimeConfig;
+    /** AgentSpec 校验器，装配前做结构校验。 */
     private final AgentSpecValidator specValidator;
+    /** 协议无关中间件列表，装配期统一挂载到每个 Agent。 */
     private final List<MiddlewareBase> middlewares;
+    /** MUSE 自进化元工具注册器列表，实现在可选模块，未启用时为空。 */
     private final List<MuseToolRegistrar> museToolRegistrars;
+    /** RAG 知识库检索工具注册器列表，未启用时为空。 */
     private final List<RagToolRegistrar> ragToolRegistrars;
+    /** 应用事件发布器，装配完成后发布 {@link AgentBuiltEvent}。 */
     private final ApplicationEventPublisher eventPublisher;
+    /** 构建期贡献点列表，供产品平面在 build 前注入横切中间件。 */
     private final List<AgentBuildContributor> buildContributors;
+    /** 会话工具组注册表，登记每个 Agent 装载时激活的 MCP 工具组。 */
     private final SessionToolGroupRegistry sessionToolGroupRegistry;
+    /** 权限模板解析器，把定义平面权限声明翻译为框架 PermissionContext。 */
     private final PermissionTemplateResolver permissionTemplateResolver;
+    /** 平台记忆策略配置，翻译为框架的压缩与留存配置。 */
     private final MemoryProperties memoryProperties;
     /** 内建技能落地目录（yunxi.muse.builtin-export-dir）；覆盖默认值时需对齐框架 Layer 4 技能目录（运维覆盖到非默认 <root>/skills 场景）。 */
     private final String builtinExportDir;
@@ -164,13 +179,26 @@ public class AgentConfigurer {
     /**
      * 任务清单（todo_write）全局开关（{@code yunxi.agent.taskList.enabled}，默认 false）。
      * 与 per-Agent 的 {@code plan.taskList} 构成双通道，二者 OR 生效；后者为 true 即覆盖本全局关。
-     * 默认关契合平台最小权限姿态，对未声明 plan 的既有 Agent 零回归。
+     * 默认关契合平台最小权限姿态；未声明 plan 时任务清单关闭。
      */
     @Value("${yunxi.agent.taskList.enabled:false}")
     private boolean taskListEnabled;
 
+    /**
+     * 技能动态加载开关（{@code yunxi.skill.dynamic.enabled}，默认 true）。
+     * 默认开启沿用框架原生动态技能加载（per-call 重建技能视图）；关闭时经框架原生
+     * {@code HarnessAgent.Builder.disableDynamicSkills()} 冻结技能装载——技能仓库在构建期
+     * 快照为静态视图，不再逐调用重载，适用于技能集稳定、追求低读放大的部署形态。
+     * 冻结语义完全由框架承担，平台不自造缓存。用包装类型承载"未注入"态：非 Spring 环境
+     * （纯单元测试）字段为 null，与"默认开启"同义，不误触发冻结。
+     */
+    @Value("${yunxi.skill.dynamic.enabled:true}")
+    private Boolean dynamicSkillsEnabled;
+
+    /** 租户隔离配置，决定是否用 TenantAwareDistributedStore 包装分布式存储。 */
     private final TenantConfig tenantConfig;
 
+    /** 基于全部装配依赖构造装配器；核心依赖为 null 时抛 NPE，可选列表为 null 时按空列表处理。 */
     public AgentConfigurer(ConfigCenter configCenter,
                            McpDirectory mcpDirectory,
                            ModelRoutingPolicy routingPolicy,
@@ -205,10 +233,12 @@ public class AgentConfigurer {
         this.tenantConfig = Objects.requireNonNull(tenantConfig);
     }
 
-    /** 校验、装配并注册单个 Agent。注册进框架协议层 registry 由应用平面 {@code AgentProvisioner} 收口。 */
+    /** 声明式沙箱允许使用的后端类型集合，当前仅支持 {@code docker}；其余类型在装配期被拒绝。 */
     private static final Set<String> SUPPORTED_SANDBOX_BACKENDS = Set.of("docker");
+    /** 合法的沙箱隔离粒度集合：按会话 / 用户 / Agent / 全局隔离；缺省为 SESSION。 */
     private static final Set<String> SUPPORTED_ISOLATION_SCOPES =
             Set.of("SESSION", "USER", "AGENT", "GLOBAL");
+    /** 沙箱容器未显式声明镜像时使用的默认镜像。 */
     private static final String DEFAULT_SANDBOX_IMAGE = "ubuntu:22.04";
 
     /**
@@ -270,6 +300,7 @@ public class AgentConfigurer {
         return IsolationScope.valueOf(value);
     }
 
+    /** 校验、装配并注册单个 Agent；注册进框架协议层 registry 由应用平面 {@code AgentProvisioner} 收口。 */
     public HarnessAgent configure(AgentSpec spec) {
         return configureDetailed(spec).agent();
     }
@@ -311,7 +342,7 @@ public class AgentConfigurer {
                 .conflictPolicy(ConflictPolicy.FAIL);
 
         // 任务清单（todo_write）双通道开关：全局 yunxi.agent.taskList.enabled ∪ per-Agent plan.taskList，
-        // OR 生效。默认关（二者均 false），对未声明 plan 的既有 Agent 零回归；开启时经框架
+        // OR 生效。默认关（二者均 false），未声明 plan 的 Agent 任务清单关闭；开启时经框架
         // HarnessAgent.Builder.enableTaskList 注册 todo_write 工具与 TaskReminderMiddleware，
         // 不引入独立存储（框架内置内存态），不修改 AgentScope-Java 框架源码。
         boolean taskListEnabledPerAgent = spec.plan() != null && spec.plan().taskList();
@@ -400,6 +431,13 @@ public class AgentConfigurer {
             builder.skillFilter(skillPlan.filter());
         }
 
+        // 技能动态加载冻结：yunxi.skill.dynamic.enabled=false 时经框架原生
+        // HarnessAgent.Builder.disableDynamicSkills() 把技能仓库冻结为构建期快照（禁 per-call
+        // 动态加载），null/true 保持框架动态语义不变。
+        if (dynamicSkillsEnabled != null && !dynamicSkillsEnabled) {
+            builder.disableDynamicSkills();
+        }
+
         // 工作区技能目录对齐：运维覆盖 builtin-export-dir 到非默认 <root>/skills 时，重定向框架默认
         // 工作区根，使 Layer 4（WorkspaceSkillRepository，加载 ${root}/skills）与内建/MUSE 写目录对齐；默认
         // 配置（.agentscope/workspace/skills）框架已物理对齐，无需任何操作（零代码，无双加载）。
@@ -420,7 +458,7 @@ public class AgentConfigurer {
             log.warn("[agent] 内置技能 ClasspathSkillRepository 初始化失败，跳过零复制接线: {}", e.getMessage());
         }
         // 团队 / 策展只读技能仓库：从团队 Git 仓库零复制加载，落在 Layer 2。
-        // 鉴权复用系统级 git 配置（SSH 密钥 / HTTPS token 凭据助手 / token 内联 URL），默认关闭零回归。
+        // 鉴权复用系统级 git 配置（SSH 密钥 / HTTPS token 凭据助手 / token 内联 URL），默认关闭即不加载。
         GitSkillRepository gitRepo = gitSkillRepositoryProvider.getIfAvailable();
         if (gitRepo != null) {
             builder.skillRepository(gitRepo);
@@ -483,7 +521,7 @@ public class AgentConfigurer {
                     spec.identity().agentId(), equipped.size(), equipped);
         }
         // 权限清单死名审计：权限规则按字面匹配工具名，写错的名字不报错、那条规则静默地永不生效
-        // （存量模板曾把 memory 写进白名单，而框架记忆工具实名是 memory_search / memory_get / memory_save）。
+        // （例如把 memory 写进白名单，而框架记忆工具实名是 memory_search / memory_get / memory_save）。
         // 必须在 HarnessAgent 构建完成之后比对：todo_write（enableTaskList）与框架记忆工具等实名
         // 是构建期才注册进工具箱的，提前比对会把实名误报为死名。此处名单与 [工具箱审计] 同一终态口径。
         // 候选名用编辑距离最近实名（过远不猜），与 MCP 订阅缺名 WARN 同一取舍：告警不拒启，
@@ -509,7 +547,11 @@ public class AgentConfigurer {
     }
 
     /** Agent 实例与本轮构建期不可达的 MCP 服务器清单（实例换装的登记与恢复依据）。 */
-    public record ProvisionedAgent(HarnessAgent agent, List<String> failedMcpServers) {}
+    public record ProvisionedAgent(
+            /** 装配完成的 HarnessAgent 实例。 */
+            HarnessAgent agent,
+            /** 构建期不可达、工具未装载的 MCP 服务器名列表，供后续换装恢复。 */
+            List<String> failedMcpServers) {}
 
     /**
      * 把 {@link MemoryProperties} 的压缩策略翻译为 AgentScope-Java 的 {@link CompactionConfig}。
@@ -638,8 +680,15 @@ public class AgentConfigurer {
      * 使 Agent 定义只需声明订阅、无需在 allowedTools 里重复列 MCP 工具（装载与放行统一为单一来源）。
      * {@code failedMcpServers} 供实例换装：目标恢复可达后整体重建，避免重建整个应用。
      */
-    private record BuiltToolkit(Toolkit toolkit, List<String> mcpToolNames, List<String> failedMcpServers) {}
+    private record BuiltToolkit(
+            /** 已装载全部工具的 AgentScope 工具箱。 */
+            Toolkit toolkit,
+            /** 由 MCP 订阅装载进来的工具实名列表，用于自动派生权限放行。 */
+            List<String> mcpToolNames,
+            /** 构建期不可达、工具未装载的 MCP 服务器名列表，供实例换装。 */
+            List<String> failedMcpServers) {}
 
+    /** 构建工具箱：按声明装载 MCP 工具与 MUSE / RAG 元工具，收集 MCP 工具名与不可达服务器清单。 */
     private BuiltToolkit buildToolkit(AgentSpec spec) {
         Toolkit toolkit = new Toolkit();
         // 自动装载模式：取目录中全部 MCP 服务器；否则按本 Agent 声明的 mcp.servers 精确装载。
@@ -743,7 +792,11 @@ public class AgentConfigurer {
      * filter 非 null 表示应调用 builder.skillFilter(filter)；disableDefault 表示应调用
      * builder.disableDefaultWorkspaceSkills()；两者皆否表示不调（沿用框架默认全开）。
      */
-    record SkillSelectionPlan(SkillFilter filter, boolean disableDefault) {}
+    record SkillSelectionPlan(
+            /** 非 null 时交给 builder.skillFilter 的过滤器。 */
+            SkillFilter filter,
+            /** 为 true 时调用 builder.disableDefaultWorkspaceSkills 关闭默认工作区技能。 */
+            boolean disableDefault) {}
 
     /**
      * 把定义平面的技能边界（AgentSpec.SkillConfig）翻译为底层框架 SkillFilter 的判定结果。
@@ -754,8 +807,8 @@ public class AgentConfigurer {
      *
      * <p>判定矩阵（skillMode 缺省 null 时按 skills 是否为空兜底）：</p>
      * <ul>
-     *   <li>skill == null                  → 不调（框架默认 all，零回归）</li>
-     *   <li>mode == null && skills 空/null → disableDefault（空列表 = NONE，向后兼容）</li>
+     *   <li>skill == null                  → 不调（沿用框架默认 all）</li>
+     *   <li>mode == null && skills 空/null → disableDefault（空列表视为 NONE）</li>
      *   <li>mode == null && skills 非空    → except（默认 BLACKLIST，保飞轮；缺省兜底，因「杀飞轮」不可逆、优先级高于「多暴露噪音」）</li>
      *   <li>mode == ALL                    → 不调</li>
      *   <li>mode == NONE                   → disableDefault</li>
@@ -767,14 +820,14 @@ public class AgentConfigurer {
     SkillSelectionPlan resolveSkillSelection(AgentSpec spec) {
         AgentSpec.SkillConfig sc = spec.skill();
         if (sc == null) {
-            return new SkillSelectionPlan(null, false); // 未声明技能边界：沿用框架默认全开（零回归）
+            return new SkillSelectionPlan(null, false); // 未声明技能边界：沿用框架默认全开
         }
         SkillMode mode = sc.skillMode();
         List<String> names = sc.skills() == null ? List.of() : sc.skills();
         boolean museEnabled = !museToolRegistrars.isEmpty();
         if (mode == null) {
             if (names.isEmpty()) {
-                return new SkillSelectionPlan(null, true); // 空列表 = NONE（向后兼容）
+                return new SkillSelectionPlan(null, true); // 空列表视为 NONE
             }
             // 非空但未声明模式：安全兜底为 BLACKLIST（排除式），不可逆的「杀飞轮」优先于可逆的「多暴露噪音」。
             return new SkillSelectionPlan(SkillFilter.except(toSkillNameArray(names)), false);
@@ -795,6 +848,7 @@ public class AgentConfigurer {
         };
     }
 
+    /** 把技能名列表转为框架 SkillFilter 所需的字符串数组。 */
     private static String[] toSkillNameArray(List<String> names) {
         return names.toArray(new String[0]);
     }
@@ -805,7 +859,7 @@ public class AgentConfigurer {
      * <p>挂载的前提是「该 Agent 能加载动态技能」（含自己写出的技能），否则整套元工具没有消费场景：
      * 写类工具（evolve / prune）写出来自己用不了，只读评估工具 eval 对纯业务 Agent 只会诱发与业务
      * 工具名相近的幻觉调用（实证事故：白耗一整轮推理）。与技能边界同源判定：仅 {@code disableDefault}
-     * （NONE / 空列表向后兼容）场景整组不挂载，其余（ALL / BLACKLIST / 白名单降级 BLACKLIST）均可加载
+     * （NONE / 空列表视为 NONE）场景整组不挂载，其余（ALL / BLACKLIST / 白名单降级 BLACKLIST）均可加载
      * 动态技能，飞轮成立。</p>
      *
      * <p>这是整个 muse 工具组的<b>唯一</b>挂载闸门：不提供「只挂只读工具」的部分注册——同一横切关切
@@ -825,7 +879,7 @@ public class AgentConfigurer {
      * 解析「框架默认工作区根」以对齐 builtin-export-dir（运维覆盖到非默认 <root>/skills 场景）。
      *
      * <p>默认配置（.agentscope/workspace/skills）与框架 Layer 4 物理已对齐，返回 null（零代码）。仅当运维覆盖到
-     * 非默认目录 D 时才需对齐：框架 {@code HarnessAgent.Builder.workspace(Path)}（A-4 已证实）可重定向工作区根，
+     * 非默认目录 D 时才需对齐：框架 {@code HarnessAgent.Builder.workspace(Path)} 可重定向工作区根，
      * 但若 D 不以 /skills 结尾则无法对齐（Layer 4 固定取 ${root}/skills），此时仅告警、不阻断，运维按约定改回
      * '&lt;目录&gt;/skills' 形式即可。返回需设置的 workspace 根（绝对路径），无需重定向时返回 null。</p>
      */

@@ -8,6 +8,8 @@ package io.yunxi.runtime.skilluse;
  * read_skill），USE 对应显式技能调用工具（use_skill）。
  */
 public enum SkillUseEventType {
+    /** 查看：技能内容加载类工具（load_skill_through_path / read_skill）触发。 */
     VIEW,
+    /** 使用：显式技能调用工具（use_skill）触发。 */
     USE
 }

@@ -10,6 +10,7 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 @ResponseStatus(HttpStatus.NOT_FOUND)
 public class NoSuchAgentException extends RuntimeException {
 
+    /** 按 agent id 构造异常，消息中携带该 id 便于定位。 */
     public NoSuchAgentException(String agentId) {
         super("no such agent: " + agentId);
     }

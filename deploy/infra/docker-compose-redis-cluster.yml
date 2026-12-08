@@ -1,0 +1,184 @@
+# ============================================================
+# Redis Cluster 拓扑（生产/开源 Cluster 交付用，与单机版编排分离）
+# ============================================================
+# 6 节点：3 主 + 3 从（每主一从），满足 Redis Cluster 最小高可用要求。
+# 与 deploy/infra/docker-compose.yml（单节点，开发/测试）可并存，但必须用独立 project 名启动，
+# 否则同目录默认 project 会让两个编排争用同一 network / volume（单机版容器在线时 cluster 起不来）。
+#
+# 启动（务必带 -p；Windows Docker Desktop 须先把 REDIS_ANNOUNCE_IP 设为宿主局域网 IP，
+#   因为宿主机无法直连容器内网 IP，且 Redis 的 cluster-announce-ip 只接受 IP 字面量不接受 hostname）：
+#   $env:REDIS_ANNOUNCE_IP="192.168.x.x"    # 用 host.docker.internal 解析出的 IP
+#   docker compose -p yunxi-redis-cluster -f docker-compose-redis-cluster.yml up -d
+#   docker compose -p yunxi-redis-cluster -f docker-compose-redis-cluster.yml exec -T redis-node-0 \
+#     redis-cli -a redispass --cluster create \
+#     127.0.0.1:7000 127.0.0.1:7001 127.0.0.1:7002 \
+#     127.0.0.1:7003 127.0.0.1:7004 127.0.0.1:7005 \
+#     --cluster-replicas 1 --cluster-yes
+#
+# 关键：每个节点用 cluster-announce-ip=<宿主可达 IP> + cluster-announce-port=宿主端口，
+# 让节点向客户端宣告"宿主机可达"的地址。Redis Cluster 的 MOVED/ASK 重定向会把客户端导向
+# 节点宣告的地址；若用容器内网 IP（172.x），宿主机 JVM 收到 MOVED 后连不上（Windows Docker
+# Desktop 下宿主机无法直连容器内网 IP），数据操作超时。announce IP 需容器间也能经宿主端口互通。
+#
+# 平台接入（config/redis.yml 单一真相源，经 Spring Boot relaxed binding）：
+#   SPRING_DATA_REDIS_CLUSTER_NODES=127.0.0.1:7000,127.0.0.1:7001,127.0.0.1:7002
+#   REDIS_PASSWORD=redispass
+#   REDIS_DATABASE=0     # Redis Cluster 只支持 db0，非 0 启动期 fail-fast
+#
+# 注意：Redis Cluster 的 pub/sub 不跨节点广播。跨实例事件总线若用 Mode D（瞬态广播），
+# 需切到 Mode C（Stream 重放，RedisMessageBus 已实现）；详见 docs/yunxi-design/模块设计-集群能力.md。
+# ============================================================
+
+services:
+  redis-node-0: &redis-node
+    image: redis:7-alpine
+    container_name: yunxi-redis-7000
+    restart: unless-stopped
+    ports:
+      - "7000:6379"
+      - "17000:17000"
+    command:
+      [
+        "redis-server",
+        "--cluster-enabled", "yes",
+        "--cluster-config-file", "/data/nodes.conf",
+        "--cluster-node-timeout", "5000",
+        "--cluster-announce-ip", "${REDIS_ANNOUNCE_IP:-127.0.0.1}",
+        "--cluster-announce-port", "7000",
+        "--cluster-announce-bus-port", "17000",
+        "--appendonly", "yes",
+        "--requirepass", "redispass",
+        "--masterauth", "redispass",
+      ]
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "redispass", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    volumes:
+      - redis-cluster-0:/data
+    networks:
+      - yunxi-net
+
+  redis-node-1:
+    <<: *redis-node
+    container_name: yunxi-redis-7001
+    ports:
+      - "7001:6379"
+      - "17001:17001"
+    volumes:
+      - redis-cluster-1:/data
+    command:
+      [
+        "redis-server",
+        "--cluster-enabled", "yes",
+        "--cluster-config-file", "/data/nodes.conf",
+        "--cluster-node-timeout", "5000",
+        "--cluster-announce-ip", "${REDIS_ANNOUNCE_IP:-127.0.0.1}",
+        "--cluster-announce-port", "7001",
+        "--cluster-announce-bus-port", "17001",
+        "--appendonly", "yes",
+        "--requirepass", "redispass",
+        "--masterauth", "redispass",
+      ]
+
+  redis-node-2:
+    <<: *redis-node
+    container_name: yunxi-redis-7002
+    ports:
+      - "7002:6379"
+      - "17002:17002"
+    volumes:
+      - redis-cluster-2:/data
+    command:
+      [
+        "redis-server",
+        "--cluster-enabled", "yes",
+        "--cluster-config-file", "/data/nodes.conf",
+        "--cluster-node-timeout", "5000",
+        "--cluster-announce-ip", "${REDIS_ANNOUNCE_IP:-127.0.0.1}",
+        "--cluster-announce-port", "7002",
+        "--cluster-announce-bus-port", "17002",
+        "--appendonly", "yes",
+        "--requirepass", "redispass",
+        "--masterauth", "redispass",
+      ]
+
+  redis-node-3:
+    <<: *redis-node
+    container_name: yunxi-redis-7003
+    ports:
+      - "7003:6379"
+      - "17003:17003"
+    volumes:
+      - redis-cluster-3:/data
+    command:
+      [
+        "redis-server",
+        "--cluster-enabled", "yes",
+        "--cluster-config-file", "/data/nodes.conf",
+        "--cluster-node-timeout", "5000",
+        "--cluster-announce-ip", "${REDIS_ANNOUNCE_IP:-127.0.0.1}",
+        "--cluster-announce-port", "7003",
+        "--cluster-announce-bus-port", "17003",
+        "--appendonly", "yes",
+        "--requirepass", "redispass",
+        "--masterauth", "redispass",
+      ]
+
+  redis-node-4:
+    <<: *redis-node
+    container_name: yunxi-redis-7004
+    ports:
+      - "7004:6379"
+      - "17004:17004"
+    volumes:
+      - redis-cluster-4:/data
+    command:
+      [
+        "redis-server",
+        "--cluster-enabled", "yes",
+        "--cluster-config-file", "/data/nodes.conf",
+        "--cluster-node-timeout", "5000",
+        "--cluster-announce-ip", "${REDIS_ANNOUNCE_IP:-127.0.0.1}",
+        "--cluster-announce-port", "7004",
+        "--cluster-announce-bus-port", "17004",
+        "--appendonly", "yes",
+        "--requirepass", "redispass",
+        "--masterauth", "redispass",
+      ]
+
+  redis-node-5:
+    <<: *redis-node
+    container_name: yunxi-redis-7005
+    ports:
+      - "7005:6379"
+      - "17005:17005"
+    volumes:
+      - redis-cluster-5:/data
+    command:
+      [
+        "redis-server",
+        "--cluster-enabled", "yes",
+        "--cluster-config-file", "/data/nodes.conf",
+        "--cluster-node-timeout", "5000",
+        "--cluster-announce-ip", "${REDIS_ANNOUNCE_IP:-127.0.0.1}",
+        "--cluster-announce-port", "7005",
+        "--cluster-announce-bus-port", "17005",
+        "--appendonly", "yes",
+        "--requirepass", "redispass",
+        "--masterauth", "redispass",
+      ]
+
+volumes:
+  redis-cluster-0:
+  redis-cluster-1:
+  redis-cluster-2:
+  redis-cluster-3:
+  redis-cluster-4:
+  redis-cluster-5:
+
+networks:
+  yunxi-net:
+    name: yunxi-redis-cluster-net
+    driver: bridge

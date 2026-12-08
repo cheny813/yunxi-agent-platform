@@ -36,10 +36,22 @@ class ReactorWiringTest {
         props.setProperty("yunxi.models.catalog.test-llm.type", "llm");
         props.setProperty("yunxi.models.catalog.test-llm.cost-tier", "cheap");
         props.setProperty("yunxi.models.defaults.llm", "test-llm");
+        // 裸上下文不加载 application.properties，须显式指向测试库 MySQL（生产唯一真相源）。
+        props.setProperty("yunxi.config.backend", "mysql");
+        props.setProperty("yunxi.config.mysql.jdbc-url",
+                "jdbc:mysql://127.0.0.1:3306/yunxi_test_config?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai");
+        props.setProperty("yunxi.config.mysql.jdbc-user", "root");
+        props.setProperty("yunxi.config.mysql.jdbc-password", "root");
         ctx.getEnvironment().getPropertySources().addFirst(new PropertiesPropertySource("testCatalog", props));
         ctx.register(RuntimeConfiguration.class);
         // 裸上下文无框架 AG-UI starter 自动装配，手工补 AguiProperties（默认值即可满足过滤器注册）。
         ctx.registerBean(AguiProperties.class);
+        // 裸上下文无 Spring Boot Redis 自动装配，手工补 StringRedisTemplate（版本栅栏必备依赖）。
+        ctx.registerBean(org.springframework.data.redis.core.StringRedisTemplate.class,
+                () -> org.mockito.Mockito.mock(org.springframework.data.redis.core.StringRedisTemplate.class));
+        // 裸上下文无 app 模块的 RedisResilienceState，显式装配真实接口实现供中间件链使用。
+        ctx.registerBean(io.yunxi.runtime.middleware.ResilienceState.class,
+                () -> org.mockito.Mockito.mock(io.yunxi.runtime.middleware.ResilienceState.class));
         ctx.refresh();
         return ctx;
     }

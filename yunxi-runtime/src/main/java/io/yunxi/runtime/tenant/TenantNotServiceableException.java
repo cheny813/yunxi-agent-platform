@@ -8,19 +8,24 @@ import io.yunxi.definition.TenantStatus;
  */
 public class TenantNotServiceableException extends RuntimeException {
 
+    /** 被拒绝的租户标识。 */
     private final String tenantId;
+    /** 判定时观察到的租户状态，决定不可服务的原因。 */
     private final TenantStatus status;
 
+    /** 按租户标识与不可服务状态构造异常。 */
     public TenantNotServiceableException(String tenantId, TenantStatus status) {
         super("tenant '" + tenantId + "' is not serviceable (status=" + status + ")");
         this.tenantId = tenantId;
         this.status = status;
     }
 
+    /** 返回被拒绝的租户标识。 */
     public String getTenantId() {
         return tenantId;
     }
 
+    /** 返回判定时观察到的租户状态。 */
     public TenantStatus getStatus() {
         return status;
     }

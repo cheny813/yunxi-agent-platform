@@ -23,11 +23,16 @@ import reactor.core.publisher.Flux;
  */
 public class AutoModelProvider implements Model {
 
+    /** 所属 Agent 标识，传给选型策略以按 Agent 解析自动路由。 */
     private final String agentId;
+    /** 自动选型策略（能力平面，协议无关），负责按任务信号产出候选模型 id。 */
     private final ConfigurableModelRoutingPolicy policy;
+    /** 模型工厂，按 provider:model id 解析出存活的框架 {@link Model} 实例。 */
     private final ModelFactory modelFactory;
+    /** 候选池最大上下文窗口，作为压缩中间件判断触压的兜底值，构造时由策略计算得出。 */
     private final int representativeContextWindow;
 
+    /** 基于 Agent 标识、选型策略与模型工厂构造自动选型 provider。 */
     public AutoModelProvider(String agentId, ConfigurableModelRoutingPolicy policy, ModelFactory modelFactory) {
         this.agentId = agentId;
         this.policy = policy;
@@ -35,6 +40,7 @@ public class AutoModelProvider implements Model {
         this.representativeContextWindow = policy.maxCandidateContextWindow();
     }
 
+    /** 按任务信号动态选型并流式委托执行：主模型失败时依次回退到其余候选。 */
     @Override
     public Flux<ChatResponse> stream(List<Msg> messages, List<ToolSchema> tools, GenerateOptions options) {
         TaskSignals signals = TaskSignals.from(messages, tools, options);
@@ -61,6 +67,7 @@ public class AutoModelProvider implements Model {
                 .stream(messages, tools, options);
     }
 
+    /** 返回自动选型 provider 的逻辑名称，形如 {@code auto:<agentId>}。 */
     @Override
     public String getModelName() {
         return "auto:" + agentId;

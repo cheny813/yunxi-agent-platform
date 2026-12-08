@@ -26,8 +26,10 @@ import org.springframework.stereotype.Component;
 @Conditional(DockerSandboxCondition.class)
 public class DockerSandboxRunner implements SandboxRunner {
 
+    /** Docker 沙箱配置（镜像、禁网、内存/CPU 限额）。 */
     private final SandboxConfig cfg;
 
+    /** 构造 Docker 沙箱执行器。 */
     public DockerSandboxRunner(SandboxConfig cfg) {
         this.cfg = cfg;
     }

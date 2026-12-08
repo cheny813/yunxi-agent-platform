@@ -14,7 +14,7 @@ import io.agentscope.harness.agent.sandbox.SandboxExecutionGuard;
  */
 public interface DistributedRuntimeConfig {
 
-    /** Distributed store for agent state. May be {@code null} for a single-instance, non-persistent deployment. */
+    /** 返回 Agent 状态的分布式存储；单实例、非持久化部署下可为 {@code null}。 */
     DistributedStore distributedStore();
 
     /**

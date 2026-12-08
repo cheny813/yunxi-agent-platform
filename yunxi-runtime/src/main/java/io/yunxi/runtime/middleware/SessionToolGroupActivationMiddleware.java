@@ -27,10 +27,13 @@ import reactor.core.publisher.Flux;
  */
 public class SessionToolGroupActivationMiddleware implements MiddlewareBase {
 
+    /** 中间件顺序：50，位于指标计数（90）之内、A2UI prompt（20）之外。 */
     private static final int ORDER = 50;
 
+    /** 工具组登记处，提供各 Agent build 期装配的工具组名。 */
     private final SessionToolGroupRegistry registry;
 
+    /** 基于工具组登记处构造中间件。 */
     public SessionToolGroupActivationMiddleware(SessionToolGroupRegistry registry) {
         this.registry = registry;
     }
@@ -45,7 +48,7 @@ public class SessionToolGroupActivationMiddleware implements MiddlewareBase {
      * 调用入口的会话级工具组补齐：
      * ① 从本地配置镜像取该 Agent 的 build 期工具组（无配置则跳过）；
      * ② 取本次调用作用域的 AgentState（经 resolveAgentState 保证并发安全，不用 agent.getAgentState()）；
-     * ③ 以并集语义并入 toolContext 的激活组——只增不删，既有激活组（含框架 meta tool 管理的）不受影响。
+     * ③ 以并集语义并入 toolContext 的激活组——只增不删，已激活组（含框架 meta tool 管理的）不受影响。
      * 全程不碰共享 Toolkit 的可变标志，因此跨会话并发安全。
      */
     @Override

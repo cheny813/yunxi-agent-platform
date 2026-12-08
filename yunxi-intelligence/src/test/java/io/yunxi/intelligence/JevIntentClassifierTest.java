@@ -83,10 +83,19 @@ class JevIntentClassifierTest {
     }
 
     @Test
-    void nullClientDelegatesToFallback() {
-        JevIntentClassifier classifier = new JevIntentClassifier(null, fallback);
-        assertEquals(fallback.classify(null, null, null),
-                classifier.classify("hi", Map.of(), candidates));
+    void failureWarnIsThrottledAcrossRepeatedErrors() {
+        JevClient client = mock(JevClient.class);
+        when(client.systemOneBlocking(any())).thenThrow(new RuntimeException("network down"));
+        JevIntentClassifier classifier = new JevIntentClassifier(client, fallback);
+
+        assertEquals(false, classifier.hasWarnedJevFailure(), "首次失败前不应已 WARN");
+        classifier.classify("第一次", Map.of(), candidates);
+        assertEquals(true, classifier.hasWarnedJevFailure(), "首次失败应 WARN 一次");
+        classifier.classify("第二次", Map.of(), candidates);
+        classifier.classify("第三次", Map.of(), candidates);
+        assertEquals(true, classifier.hasWarnedJevFailure(), "后续失败只降 DEBUG，不再 WARN");
+        assertEquals(fallback.classify(null, null, null), classifier.classify("第四次", Map.of(), candidates),
+                "节流不得改变降级语义");
     }
 
     @Test

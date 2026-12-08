@@ -9,7 +9,9 @@ import io.yunxi.config.ConfigFragment;
 import io.yunxi.config.InMemoryConfigCenter;
 import io.yunxi.config.TenantAgentAllocation;
 import io.yunxi.definition.AgentSpec;
+import io.yunxi.definition.AgentSpecValidator;
 import io.yunxi.definition.DefaultAgentSpecValidator;
+import io.yunxi.definition.RegisteredApplication;
 import io.yunxi.definition.Tenant;
 import java.util.Collection;
 import java.util.Comparator;
@@ -28,6 +30,23 @@ import org.junit.jupiter.api.Test;
  * </ul>
  */
 class AgentDefinitionLoaderTest {
+
+    @Test
+    void parseFailureModeSkipDoesNotBlockStartup() {
+        InMemoryConfigCenter center = new InMemoryConfigCenter();
+        AgentSpecValidator alwaysFail = spec -> new AgentSpec.ValidationResult(false, List.of("stub failure"));
+        new AgentDefinitionLoader(center, alwaysFail, "skip").load();
+        assertTrue(center.listAgentSpecs().isEmpty(), "skip 模式解析失败的定义不得进入配置中心");
+    }
+
+    @Test
+    void parseFailureModeFailFastThrowsAtStartup() {
+        InMemoryConfigCenter center = new InMemoryConfigCenter();
+        AgentSpecValidator alwaysFail = spec -> new AgentSpec.ValidationResult(false, List.of("stub failure"));
+        IllegalStateException ex = assertThrows(IllegalStateException.class,
+                () -> new AgentDefinitionLoader(center, alwaysFail, "fail-fast").load());
+        assertTrue(ex.getMessage().contains("stub failure"), "fail-fast 错误必须含原始校验明细");
+    }
 
     @Test
     void publishedDefinitionOverridesStaleConfigCenterCopy() {
@@ -99,6 +118,34 @@ class AgentDefinitionLoaderTest {
         AgentSpec a = withId(withName(firstPublishedSpecSeed(), "名称A"), "id-a");
         AgentSpec b = withId(withName(a, "名称B"), "id-b");
         AgentDefinitionLoader.assertGloballyUnique(List.of(a, b));
+    }
+
+    @Test
+    void loadSpecAndLoadAllSpecsMergePublishedRuntimeDefinitions() {
+        InMemoryConfigCenter center = new InMemoryConfigCenter();
+        new AgentDefinitionLoader(center, new DefaultAgentSpecValidator()).load();
+        int publishedCount = center.listAgentSpecs().size();
+        String runtimeId = io.yunxi.definition.RuntimeAgentDefinition.runtimeAgentId("t1", "online");
+        AgentSpec onlineSpec = withId(firstPublishedSpecSeed(), runtimeId);
+        center.registerRuntimeAgent(new io.yunxi.definition.RuntimeAgentDefinition(
+                runtimeId, onlineSpec, io.yunxi.definition.RuntimeAgentDefinition.Status.DRAFT,
+                io.yunxi.definition.RuntimeAgentDefinition.Source.ONLINE_CREATED,
+                "admin-1", "t1", 0, "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"));
+        AgentDefinitionLoader loader = new AgentDefinitionLoader(center, new DefaultAgentSpecValidator());
+
+        // DRAFT 不进读侧：装配不可见。
+        assertEquals(Optional.empty(), loader.loadSpec(runtimeId), "草稿不得进入装配");
+        assertEquals(publishedCount, loader.loadAllSpecs().size(), "草稿不得混入全量装配");
+
+        // 发布（PUBLISHED）后读侧可见：单读与全量装配都合入在线定义。
+        center.registerRuntimeAgent(new io.yunxi.definition.RuntimeAgentDefinition(
+                runtimeId, onlineSpec, io.yunxi.definition.RuntimeAgentDefinition.Status.PUBLISHED,
+                io.yunxi.definition.RuntimeAgentDefinition.Source.ONLINE_CREATED,
+                "admin-1", "t1", 1, "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"));
+        assertEquals(Optional.of(onlineSpec), loader.loadSpec(runtimeId),
+                "已发布的在线定义须可被单 Agent 精确重建读取");
+        assertEquals(publishedCount + 1, loader.loadAllSpecs().size(),
+                "已发布的在线定义须合入全量装配");
     }
 
     /** 先跑一次加载以取到真实的 classpath 定义，再据此构造测试用变体。 */
@@ -210,6 +257,123 @@ class AgentDefinitionLoaderTest {
         @Override
         public List<Tenant> listTenants() {
             return delegate.listTenants();
+        }
+
+        @Override
+        public void registerApplication(RegisteredApplication application) {
+            delegate.registerApplication(application);
+        }
+
+        @Override
+        public Optional<RegisteredApplication> getApplication(String appId) {
+            return delegate.getApplication(appId);
+        }
+
+        @Override
+        public List<RegisteredApplication> listApplications() {
+            return delegate.listApplications();
+        }
+
+        @Override
+        public void registerCredential(io.yunxi.definition.ApplicationCredential credential) {
+            delegate.registerCredential(credential);
+        }
+
+        @Override
+        public boolean registerCredentialIfAbsent(io.yunxi.definition.ApplicationCredential credential) {
+            if (delegate.getCredential(credential.appId(), credential.keyId()).isPresent()) {
+                return false;
+            }
+            delegate.registerCredential(credential);
+            return true;
+        }
+
+        @Override
+        public Optional<io.yunxi.definition.ApplicationCredential> getCredential(String appId, String keyId) {
+            return delegate.getCredential(appId, keyId);
+        }
+
+        @Override
+        public List<io.yunxi.definition.ApplicationCredential> listCredentials(String appId) {
+            return delegate.listCredentials(appId);
+        }
+
+        @Override
+        public void removeCredential(String appId, String keyId) {
+            delegate.removeCredential(appId, keyId);
+        }
+
+        @Override
+        public void registerIdentityLink(io.yunxi.definition.IdentityLink link) {
+            delegate.registerIdentityLink(link);
+        }
+
+        @Override
+        public java.util.Optional<io.yunxi.definition.IdentityLink> getIdentityLink(
+                String tenantId, String channel, String externalUserKey) {
+            return delegate.getIdentityLink(tenantId, channel, externalUserKey);
+        }
+
+        @Override
+        public List<io.yunxi.definition.IdentityLink> listIdentityLinks() {
+            return delegate.listIdentityLinks();
+        }
+
+        @Override
+        public void removeIdentityLink(String tenantId, String channel, String externalUserKey) {
+            delegate.removeIdentityLink(tenantId, channel, externalUserKey);
+        }
+
+        @Override
+        public void registerCallerPolicy(io.yunxi.definition.CallerPolicy policy) {
+            delegate.registerCallerPolicy(policy);
+        }
+
+        @Override
+        public java.util.Optional<io.yunxi.definition.CallerPolicy> getCallerPolicy(
+                String tenantId, String scope) {
+            return delegate.getCallerPolicy(tenantId, scope);
+        }
+
+        @Override
+        public List<io.yunxi.definition.CallerPolicy> listCallerPolicies() {
+            return delegate.listCallerPolicies();
+        }
+
+        @Override
+        public void removeCallerPolicy(String tenantId, String scope) {
+            delegate.removeCallerPolicy(tenantId, scope);
+        }
+
+        @Override
+        public void registerRuntimeAgent(io.yunxi.definition.RuntimeAgentDefinition definition) {
+            delegate.registerRuntimeAgent(definition);
+        }
+
+        @Override
+        public java.util.Optional<io.yunxi.definition.RuntimeAgentDefinition> findRuntimeAgent(
+                String agentId) {
+            return delegate.findRuntimeAgent(agentId);
+        }
+
+        @Override
+        public List<io.yunxi.definition.RuntimeAgentDefinition> listRuntimeAgents() {
+            return delegate.listRuntimeAgents();
+        }
+
+        @Override
+        public void removeRuntimeAgent(String agentId) {
+            delegate.removeRuntimeAgent(agentId);
+        }
+
+        @Override
+        public void registerRuntimeAgentVersion(io.yunxi.definition.RuntimeAgentVersion version) {
+            delegate.registerRuntimeAgentVersion(version);
+        }
+
+        @Override
+        public List<io.yunxi.definition.RuntimeAgentVersion> listRuntimeAgentVersions(String agentId) {
+            return delegate.listRuntimeAgentVersions(agentId);
         }
     }
 }

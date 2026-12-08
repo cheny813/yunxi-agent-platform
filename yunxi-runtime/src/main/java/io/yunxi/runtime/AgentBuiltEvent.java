@@ -11,8 +11,10 @@ import org.springframework.context.ApplicationEvent;
  */
 public class AgentBuiltEvent extends ApplicationEvent {
 
+    /** 事件携带的已装配 Agent 实例，供集成层在构建完成后接线使用。 */
     private final HarnessAgent agent;
 
+    /** 基于事件源与已装配 Agent 构造事件。 */
     public AgentBuiltEvent(Object source, HarnessAgent agent) {
         super(source);
         this.agent = agent;

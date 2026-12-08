@@ -1,0 +1,9 @@
+# 技能装配配置。
+# 红线：本片段只拥有 yunxi.skill 根前缀，只服务技能加载相关开关。
+yunxi:
+  skill:
+    dynamic:
+      # 技能动态加载开关：true（默认）保持框架原生逐调用重载语义；false 时技能仓库在
+      # 构建期冻结为静态快照（框架原生 disableDynamicSkills），不再逐调用重载，
+      # 适用于技能集稳定的部署形态。
+      enabled: ${YUNXI_SKILL_DYNAMIC_ENABLED:true}

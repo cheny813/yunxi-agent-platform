@@ -16,24 +16,29 @@ import org.springframework.stereotype.Component;
  * 写入的定义也只在单实例可见（默认配置中心为进程内实现）。这是"多副本却各存一份定义"的静默一致性缺陷。
  *
  * <p>本护栏在上下文就绪后查询装配进容器的 {@link ConfigCenter} 是否真的把写入落到共享存储
- * （{@link ConfigCenter#isSharedAcrossInstances()}，覆盖"Nacos 已配置但连接失败降级"这一形态），据此：
+ * （{@link ConfigCenter#isSharedAcrossInstances()}，覆盖"共享存储已配置但连接失败降级"这一形态），据此：
  * <ul>
  *   <li>默认（{@code enforced=false}）：仅记录 WARN，单副本以 cluster 形态运行仍是合法部署，不阻断；</li>
  *   <li>enforced=true：直接 fail-closed，避免多副本部署在定义不共享时静默运行。</li>
  * </ul>
  *
- * <p>修复手段是让部署显式装配共享配置中心后端（{@code yunxi.config.nacos.enabled=true}），
+ * <p>修复手段是让部署显式装配共享配置中心后端（{@code yunxi.config.backend=mysql}），
  * 而非本护栏兜底。与 {@code CrossInstanceTurnGateGuardian} 同口径：默认可观测、强制时拒绝启动。
  */
 @Component
 public class ConfigCenterConsistencyGuardian implements ApplicationRunner {
 
+    /** 一致性告警日志入口。 */
     private static final Logger log = LoggerFactory.getLogger(ConfigCenterConsistencyGuardian.class);
 
+    /** 共享配置中心：通过 isSharedAcrossInstances 判定是否跨实例共享。 */
     private final ConfigCenter configCenter;
+    /** 部署形态：cluster 时才检查。 */
     private final String clusterMode;
+    /** 是否强制一致：true 时不共享则拒绝启动，false 仅告警。 */
     private final boolean consistencyEnforced;
 
+    /** 注入配置中心、部署形态与强制开关构造护栏。 */
     public ConfigCenterConsistencyGuardian(
             ConfigCenter configCenter,
             @Value("${yunxi.cluster.mode:standalone}") String clusterMode,
@@ -43,6 +48,7 @@ public class ConfigCenterConsistencyGuardian implements ApplicationRunner {
         this.consistencyEnforced = consistencyEnforced;
     }
 
+    /** 启动后校验定义目录是否跨实例共享；enforced=true 时不共享直接 fail-closed。 */
     @Override
     public void run(ApplicationArguments args) {
         if (!"cluster".equalsIgnoreCase(clusterMode)) {
@@ -53,15 +59,10 @@ public class ConfigCenterConsistencyGuardian implements ApplicationRunner {
             // 写入真正落共享存储，定义跨实例一致。
             return;
         }
-        // 区分两种成因：从未接入共享存储，与"已配置 Nacos 但连接失败退化为内存"——后者的修复手段不同
-        // （前者改配置，后者先确认配置中心可达），且它表明部署方本以为定义已共享。
-        String guidance = configCenter instanceof NacosBackedConfigCenter
-                ? "当前为 cluster 部署，Nacos 已配置但连接失败，配置中心已降级为进程内实现；"
-                        + "Agent 定义不跨实例共享，各副本目录将静默分叉且重启后丢失运行期变更。"
-                        + "请确认 Nacos 可达（yunxi.config.nacos.server-addr）。"
-                : "当前为 cluster 部署，但配置中心为进程内实现，Agent 定义不跨实例共享；"
-                        + "运行期创建的 Agent 只在单实例生效，各副本定义目录将静默分叉。请设置"
-                        + " yunxi.config.nacos.enabled=true 装配共享配置中心。";
+        // 生产唯一真相源是 MySQL；走到这里说明装配的不是 MySQL 实现（例如测试替身被误用于 cluster 上下文）。
+        String guidance = "当前为 cluster 部署，但配置中心未跨实例共享（非 MySQL 实现）；"
+                + "Agent 定义不跨实例共享，运行期创建的 Agent 只在单实例生效，各副本定义目录将静默分叉。"
+                + "生产请确保 RuntimeConfiguration 的 MySQL ConfigCenter 正常装配（检查 MYSQL_JDBC_URL）。";
         if (consistencyEnforced) {
             throw new IllegalStateException(
                     "Agent 定义未跨实例共享却要求强制（yunxi.config.consistency.enforced=true）：" + guidance);

@@ -18,7 +18,7 @@ class InMemoryDistributedRuntimeConfigTest {
 
     @Test
     void sandboxGuard_serializesAtOnePermit() throws Exception {
-        SandboxExecutionGuard guard = new InMemoryDistributedRuntimeConfig().sandboxExecutionGuard();
+        SandboxExecutionGuard guard = new InMemoryDistributedRuntimeConfig(null).sandboxExecutionGuard();
         SandboxIsolationKey key = SandboxIsolationKey.resolve(IsolationScope.AGENT, null, "agent-x").get();
         SandboxLease lease1 = guard.tryEnter(key);
         AtomicBoolean secondEntered = new AtomicBoolean(false);
@@ -43,7 +43,7 @@ class InMemoryDistributedRuntimeConfigTest {
         // W3 回归：AgentConfigurer 每构建 1 个 Agent 即调用一次 sandboxExecutionGuard()，
         // 若信号量表是方法内新建，则跨 Agent 守卫不共享 → 跨 Agent 串行化失效。此处断言同一配置实例返回的
         // 两个独立守卫对同一隔离键仍互斥（表已提升为实例字段）。
-        InMemoryDistributedRuntimeConfig config = new InMemoryDistributedRuntimeConfig();
+        InMemoryDistributedRuntimeConfig config = new InMemoryDistributedRuntimeConfig(null);
         SandboxExecutionGuard guardA = config.sandboxExecutionGuard();
         SandboxExecutionGuard guardB = config.sandboxExecutionGuard();
         SandboxIsolationKey key = SandboxIsolationKey.resolve(IsolationScope.GLOBAL, null, "shared").get();

@@ -12,6 +12,7 @@ import java.time.Instant;
  * @param occurredAt 事件时间（null 时由存储端取当前时间）
  */
 public record SkillUseEvent(String skill, String tenantId, String userId, SkillUseEventType eventType, Instant occurredAt) {
+    /** 紧凑构造器：校验 skill 非空白、eventType 非 null。 */
     public SkillUseEvent {
         if (skill == null || skill.isBlank()) {
             throw new IllegalArgumentException("skill must not be blank");

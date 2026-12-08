@@ -23,9 +23,13 @@ public class TaskSignals {
         TEXT, IMAGE, IMAGE_TEXT, VIDEO, AUDIO
     }
 
+    /** 输入媒体类型（视频 > 图片 > 纯文本的优先级由 from 方法判定）。 */
     private final MediaType mediaType;
+    /** 估算的输入 token 数（由 from 方法按文本字符数 / 4 得出）。 */
     private final int estimatedTokens;
+    /** 是否工具密集：tools 非空为 true，偏好 coding 强项模型。 */
     private final boolean toolHeavy;
+    /** 用户意图标签（来自 GenerateOptions.additionalBodyParams 的 yunxi_user_intent，可为 null）。 */
     private final String userIntent;
 
     /** 构造任务信号（不可变快照）。 */
@@ -89,18 +93,22 @@ public class TaskSignals {
         return new TaskSignals(media, textChars / 4, toolHeavy, intent);
     }
 
+    /** 获取输入媒体类型。 */
     public MediaType mediaType() {
         return mediaType;
     }
 
+    /** 获取估算的输入 token 数。 */
     public int estimatedTokens() {
         return estimatedTokens;
     }
 
+    /** 是否工具密集（true 表示请求携带工具 schema）。 */
     public boolean toolHeavy() {
         return toolHeavy;
     }
 
+    /** 获取用户意图标签（可能为 null）。 */
     public String userIntent() {
         return userIntent;
     }

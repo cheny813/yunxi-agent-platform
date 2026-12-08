@@ -30,10 +30,15 @@ import reactor.core.publisher.Mono;
  */
 public final class YunxiFrameworkAdapter implements FrameworkAdapter {
 
+    /** JSON 解析器：从任务 payload 中读取 correlationId。 */
     private static final ObjectMapper MAPPER = Json.objectMapper();
+    /** 任务接活与 correlationId 的日志入口。 */
     private static final Logger log = Logger.getLogger(YunxiFrameworkAdapter.class.getName());
+    /** 框架官方适配器：五个抽象方法与任务执行器全部委托它。 */
     private final AgentScopeAdapter delegate = new AgentScopeAdapter();
+    /** 共享生命周期闸门（优雅下线中拒绝新任务）。 */
     private final AistioLifecycle lifecycle;
+    /** correlationId 索引：key=agentTaskId，value=从任务 payload 回读的 correlationId。 */
     private final Map<String, String> correlationIds = new ConcurrentHashMap<>();
 
     /** 注入共享生命周期闸门（用于优雅下线时拒绝新任务）。 */
@@ -41,31 +46,37 @@ public final class YunxiFrameworkAdapter implements FrameworkAdapter {
         this.lifecycle = Objects.requireNonNull(lifecycle, "lifecycle");
     }
 
+    /** 委托框架适配器的框架名。 */
     @Override
     public String frameworkName() {
         return delegate.frameworkName();
     }
 
+    /** 委托框架适配器判定是否可处理给定目标。 */
     @Override
     public boolean canHandle(Object target) {
         return delegate.canHandle(target);
     }
 
+    /** 委托框架适配器绑定目标与事件回调。 */
     @Override
     public void attach(Object target, Consumer<SessionEvent> emit) {
         delegate.attach(target, emit);
     }
 
+    /** 委托框架适配器解除绑定。 */
     @Override
     public void detach() {
         delegate.detach();
     }
 
+    /** 委托框架适配器提取会话上下文快照。 */
     @Override
     public Mono<ContextSnapshot> extractContext(String sessionId) {
         return delegate.extractContext(sessionId);
     }
 
+    /** 接活前回读并索引 correlationId；优雅下线中则拒绝（Mono.error），否则委托框架执行器。 */
     @Override
     public Mono<Void> handleAgentTask(AgentTaskAssignment assignment) {
         String correlationId = readCorrelationId(assignment.payload());
@@ -95,6 +106,7 @@ public final class YunxiFrameworkAdapter implements FrameworkAdapter {
         return delegate.middleware();
     }
 
+    /** 从 payload 的 "_yunxi.correlationId" 路径读取；缺失/空白/解析失败返回 null。 */
     private static String readCorrelationId(byte[] payload) {
         if (payload == null || payload.length == 0) {
             return null;

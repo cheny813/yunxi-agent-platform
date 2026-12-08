@@ -7,6 +7,7 @@ import lombok.Data;
 @Data
 @Builder
 public class EvolveOutcome {
+    /** 被进化的技能名。 */
     private String skillName;
     /** 实际迭代次数 */
     private int iterations;

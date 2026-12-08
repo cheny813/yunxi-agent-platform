@@ -12,6 +12,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @ConfigurationProperties(prefix = "yunxi.resilience")
 public class ResilienceProperties {
 
+    /** 默认值单一来源：与外部化前的硬编码阈值一致，未配置段零行为变化。 */
     private static final ResilienceThresholds DEFAULTS = ResilienceThresholds.defaults();
 
     /** 熔断滑动窗口大小（按调用次数计）。 */
@@ -29,42 +30,52 @@ public class ResilienceProperties {
     /** 熔断 OPEN 状态的等待时长（秒），超时后转 HALF-OPEN 试探。 */
     private int waitOpenSeconds = DEFAULTS.waitOpenSeconds();
 
+    /** 返回熔断滑动窗口大小。 */
     public int getSlidingWindowSize() {
         return slidingWindowSize;
     }
 
+    /** 设置熔断滑动窗口大小。 */
     public void setSlidingWindowSize(int slidingWindowSize) {
         this.slidingWindowSize = slidingWindowSize;
     }
 
+    /** 返回失败率阈值（百分比）。 */
     public int getFailureRateThreshold() {
         return failureRateThreshold;
     }
 
+    /** 设置失败率阈值（百分比）。 */
     public void setFailureRateThreshold(int failureRateThreshold) {
         this.failureRateThreshold = failureRateThreshold;
     }
 
+    /** 返回每刷新周期允许调用次数。 */
     public int getLimitForPeriod() {
         return limitForPeriod;
     }
 
+    /** 设置每刷新周期允许调用次数。 */
     public void setLimitForPeriod(int limitForPeriod) {
         this.limitForPeriod = limitForPeriod;
     }
 
+    /** 返回限流刷新周期（秒）。 */
     public int getLimitRefreshSeconds() {
         return limitRefreshSeconds;
     }
 
+    /** 设置限流刷新周期（秒）。 */
     public void setLimitRefreshSeconds(int limitRefreshSeconds) {
         this.limitRefreshSeconds = limitRefreshSeconds;
     }
 
+    /** 返回熔断 OPEN 等待时长（秒）。 */
     public int getWaitOpenSeconds() {
         return waitOpenSeconds;
     }
 
+    /** 设置熔断 OPEN 等待时长（秒）。 */
     public void setWaitOpenSeconds(int waitOpenSeconds) {
         this.waitOpenSeconds = waitOpenSeconds;
     }

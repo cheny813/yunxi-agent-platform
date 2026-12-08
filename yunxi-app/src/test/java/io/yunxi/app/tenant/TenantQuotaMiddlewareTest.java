@@ -80,7 +80,7 @@ class TenantQuotaMiddlewareTest {
     void overDailyRequestLimit_throws() {
         TenantQuotaProperties props = new TenantQuotaProperties();
         props.setTenants(Map.of("t1", new TenantQuota(10L, null, null)));
-        TenantContext.set("t1");
+        TenantContext.set("t1", io.yunxi.definition.TenantStatus.ACTIVE);
         TenantQuotaMiddleware m = middleware(props, 100L);
         assertThatThrownBy(() -> m.onAgent(agent, ctx, input, i -> Flux.empty()))
                 .isInstanceOf(QuotaExceededException.class)
@@ -91,7 +91,7 @@ class TenantQuotaMiddlewareTest {
     void underDailyRequestLimit_passes() {
         TenantQuotaProperties props = new TenantQuotaProperties();
         props.setTenants(Map.of("t1", new TenantQuota(10L, null, null)));
-        TenantContext.set("t1");
+        TenantContext.set("t1", io.yunxi.definition.TenantStatus.ACTIVE);
         TenantQuotaMiddleware m = middleware(props, 5L);
         assertThat(run(m)).hasSize(1);
     }
@@ -100,7 +100,7 @@ class TenantQuotaMiddlewareTest {
     void overConcurrentSessionLimit_throws() {
         TenantQuotaProperties props = new TenantQuotaProperties();
         props.setTenants(Map.of("t1", new TenantQuota(null, 2L, null)));
-        TenantContext.set("t1");
+        TenantContext.set("t1", io.yunxi.definition.TenantStatus.ACTIVE);
         TenantQuotaMiddleware m = middleware(props, 5L);
         assertThatThrownBy(() -> m.onAgent(agent, ctx, input, i -> Flux.empty()))
                 .isInstanceOf(QuotaExceededException.class)
@@ -112,7 +112,7 @@ class TenantQuotaMiddlewareTest {
     void underConcurrentSessionLimit_passesAndReleases() {
         TenantQuotaProperties props = new TenantQuotaProperties();
         props.setTenants(Map.of("t1", new TenantQuota(null, 2L, null)));
-        TenantContext.set("t1");
+        TenantContext.set("t1", io.yunxi.definition.TenantStatus.ACTIVE);
         TenantQuotaMiddleware m = middleware(props, 1L);
         assertThat(run(m)).hasSize(1);
         verify(redis, atLeast(2)).execute(any(), anyList());
@@ -121,7 +121,7 @@ class TenantQuotaMiddlewareTest {
     @Test
     void noQuotaConfigured_failOpen() {
         TenantQuotaProperties props = new TenantQuotaProperties();
-        TenantContext.set("t1");
+        TenantContext.set("t1", io.yunxi.definition.TenantStatus.ACTIVE);
         TenantQuotaMiddleware m = middleware(props, 999L);
         assertThat(run(m)).hasSize(1);
         verify(redis, never()).execute(any(), anyList());
@@ -140,7 +140,7 @@ class TenantQuotaMiddlewareTest {
     void redisUnavailable_failOpen() {
         TenantQuotaProperties props = new TenantQuotaProperties();
         props.setTenants(Map.of("t1", new TenantQuota(1L, 1L, null)));
-        TenantContext.set("t1");
+        TenantContext.set("t1", io.yunxi.definition.TenantStatus.ACTIVE);
         when(redisProvider.getIfAvailable()).thenReturn(null);
         TenantQuotaMiddleware m = new TenantQuotaMiddleware(props, redisProvider);
         assertThat(run(m)).hasSize(1);

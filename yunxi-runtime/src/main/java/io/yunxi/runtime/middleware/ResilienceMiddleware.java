@@ -45,11 +45,12 @@ public class ResilienceMiddleware implements MiddlewareBase {
     private final AuditSink auditSink;
     /** 模型路由策略：熔断打开时咨询兜底模型，真实切换由运行时装配完成。 */
     private final ModelRoutingPolicy routingPolicy;
-    /** 外部化阈值：限流/熔断参数的单一真相源，默认等于历史硬编码值。 */
+    /** 外部化阈值：限流/熔断参数的单一真相源，未配置时取默认值。 */
     private final ResilienceThresholds thresholds;
     /** 集群韧性状态：限流计数与熔断状态的唯一真相，构造期必需注入。 */
     private final ResilienceState state;
 
+    /** 基于度量入口、审计汇点、路由策略、外部化阈值与集群状态构造中间件。 */
     public ResilienceMiddleware(
             MetricRegistry metricRegistry,
             AuditSink auditSink,
@@ -63,6 +64,7 @@ public class ResilienceMiddleware implements MiddlewareBase {
         this.state = state;
     }
 
+    /** 返回中间件顺序，固定为 200（洋葱链最外层）。 */
     @Override
     public int order() {
         return 200;
@@ -145,6 +147,7 @@ public class ResilienceMiddleware implements MiddlewareBase {
                         "fallback", routed.fallbackModelIds().get(0))));
     }
 
+    /** null 安全地转空串，避免审计 Map 值出现 null。 */
     private static String orEmpty(String value) {
         return value == null ? "" : value;
     }

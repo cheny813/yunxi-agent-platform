@@ -1,0 +1,110 @@
+package io.yunxi.integration;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import io.agentscope.core.model.ChatResponse;
+import io.agentscope.core.model.GenerateOptions;
+import io.agentscope.core.model.Model;
+import io.agentscope.core.model.ToolSchema;
+import io.agentscope.core.message.Msg;
+import io.yunxi.app.YunxiApplication;
+import io.yunxi.observability.TraceQuery;
+import io.yunxi.observability.TraceRecord;
+import io.yunxi.observability.TraceStore;
+import io.yunxi.runtime.ModelFactory;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.test.context.TestPropertySource;
+import reactor.core.publisher.Flux;
+
+/**
+ * 轨迹采集全链路端到端（生产形状）：HTTP web 入口 → 执行内核 → 框架 OtelTracingMiddleware 产生
+ * invoke_agent span → TraceStoreSpanProcessor 聚合 → TenantEnrichingTraceStore 补租户 → 落库 →
+ * 管理面 tenantId 必填查询命中。
+ *
+ * <p>本类固定多租户轴关闭（默认单机形态，与本地 dev 启动一致）：该形态下身份 tenantId 为 null，
+ * 出口须把空租户归一为 {@code defaultTenant}，否则轨迹落库为空串、被「tenantId 必填」查询红线
+ * 永久隔离成不可查死数据（「跑过调用却查不到轨迹」）。模型经 {@code @Primary} 桩替换，
+ * 不依赖任何真实大模型或 API Key。</p>
+ */
+@SpringBootTest(classes = {YunxiApplication.class, TraceIngestFullChainE2eTest.StubModelConfig.class},
+        webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@TestPropertySource(properties = {
+        "yunxi.security.user-name=admin",
+        "yunxi.security.user-password=test-secret",
+        "yunxi.intent.enabled=false"
+})
+class TraceIngestFullChainE2eTest {
+
+    @LocalServerPort
+    private int port;
+
+    @Autowired
+    private TestRestTemplate rest;
+
+    @Autowired
+    private TraceStore traceStore;
+
+    /** 桩模型工厂：替换真实模型解析，Agent 轮次零外部依赖即可完整跑通。 */
+    @TestConfiguration
+    static class StubModelConfig {
+
+        @Bean
+        @Primary
+        ModelFactory stubModelFactory() {
+            return modelId -> new Model() {
+                @Override
+                public Flux<ChatResponse> stream(List<Msg> messages, List<ToolSchema> tools,
+                        GenerateOptions options) {
+                    return Flux.just(new ChatResponse("stub", List.of(), null, Map.of(), "stop"));
+                }
+
+                @Override
+                public String getModelName() {
+                    return modelId;
+                }
+            };
+        }
+    }
+
+    @Test
+    void chatTurnUnderTenantDisabledAxisIsQueryableByDefaultTenant() {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setBasicAuth("admin", "test-secret");
+        String body = "{\"protocol\":\"web\",\"agentId\":\"example-assistant\","
+                + "\"userId\":\"u-trace-e2e\",\"sessionId\":\"s-trace-e2e\",\"text\":\"你好\"}";
+        ResponseEntity<String> resp = rest.postForEntity(
+                "http://localhost:" + port + "/api/conversations",
+                new HttpEntity<>(body, headers), String.class);
+        assertFalse(resp.getStatusCode().is4xxClientError(),
+                "调用应触达 Agent 而非入口拒绝: " + resp.getBody());
+
+        // userId 经四协议统一解析器归一为认证主体（Basic 场景为 admin），请求体 userId 不参与查询，
+        // 故按租户查询后断言记录字段，而非在查询条件里预设 userId。
+        List<TraceRecord> records = traceStore.query(
+                new TraceQuery("default", null, null, null, null, 0, 50));
+        assertFalse(records.isEmpty(),
+                "多租户关闭形态下的调用轨迹应归属默认租户并可查（空租户轨迹是查询不可达的死数据）");
+        for (TraceRecord record : records) {
+            assertEquals("default", record.tenantId(), "空租户应归一为默认租户");
+            assertFalse(record.spans().isEmpty(), "轨迹应携带聚合 span");
+        }
+        assertTrue(records.stream().anyMatch(r -> r.userId() != null && !r.userId().isEmpty()),
+                "轨迹应携带用户维度");
+    }
+}

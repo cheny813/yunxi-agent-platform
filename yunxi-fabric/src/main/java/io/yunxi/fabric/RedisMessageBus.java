@@ -41,11 +41,16 @@ import reactor.core.publisher.Mono;
  */
 public final class RedisMessageBus implements MessageBus {
 
+    /** 总线键空间后缀：与规范化前缀拼成 {@code <prefix>bus:}，与 yunxi 其它键隔离。 */
     private static final String BUS_PREFIX_SUFFIX = "bus:";
 
+    /** 全局共享 StringRedisTemplate（同步原语备用）。 */
     private final StringRedisTemplate sharedTemplate;
+    /** 由全局连接工厂派生的响应式模板：承载 List/ZSet/pub-sub 三类原语。 */
     private final ReactiveStringRedisTemplate reactiveTemplate;
+    /** 规范化后的总线键前缀（末尾带 ":"）。 */
     private final String keyPrefix;
+    /** payload 的 JSON 序列化器。 */
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     /**
@@ -69,6 +74,7 @@ public final class RedisMessageBus implements MessageBus {
 
     // ---- Mode A: drain queue (single consumer, ack-on-read) ----
 
+    /** Mode A 入队：RPUSH payload JSON，返回 "key:序号"。 */
     @Override
     public Mono<String> queuePush(String key, Map<String, Object> payload) {
         String json = serialize(payload);
@@ -78,6 +84,7 @@ public final class RedisMessageBus implements MessageBus {
                 .map(len -> busKey(key) + ":" + len);
     }
 
+    /** Mode A 排水：LRANGE 取最多 maxCount 条后 LTRIM 移除（ack-on-read，单消费者）；maxCount<=0 返回空。 */
     @Override
     public Mono<List<BusEntry>> queueDrain(String key, int maxCount) {
         if (maxCount <= 0) {
@@ -95,11 +102,13 @@ public final class RedisMessageBus implements MessageBus {
                         .thenReturn(entries));
     }
 
+    /** Mode A 删除整个队列键。 */
     @Override
     public Mono<Void> queueDelete(String key) {
         return reactiveTemplate.delete(busKey(key)).then();
     }
 
+    /** Mode A 判断队列是否非空。 */
     @Override
     public Mono<Boolean> queuePeek(String key) {
         return reactiveTemplate.opsForList().size(busKey(key)).map(len -> len != null && len > 0);
@@ -107,6 +116,7 @@ public final class RedisMessageBus implements MessageBus {
 
     // ---- Mode C: replay log (multi-consumer, externally bounded) ----
 
+    /** Mode C 追加日志：ZADD 以递增序号为 score；maxLen>0 时按 score 超界裁剪，返回序号。 */
     @Override
     public Mono<String> logAppend(String key, Map<String, Object> payload, int maxLen) {
         String bk = busKey(key);
@@ -137,6 +147,7 @@ public final class RedisMessageBus implements MessageBus {
                 });
     }
 
+    /** Mode C 按游标读取：since 为上次 score（exclusive），maxCount>0 时限量；多消费者各自维护游标。 */
     @Override
     public Mono<List<BusEntry>> logRead(String key, String since, int maxCount) {
         Range<Double> range =
@@ -152,6 +163,7 @@ public final class RedisMessageBus implements MessageBus {
         return values.collectList();
     }
 
+    /** Mode C 清空日志及其序号键。 */
     @Override
     public Mono<Void> logTrim(String key) {
         return reactiveTemplate.delete(busKey(key), busKey(key) + ":seq").then();
@@ -159,11 +171,13 @@ public final class RedisMessageBus implements MessageBus {
 
     // ---- Mode D: transient broadcast (fire-and-forget) ----
 
+    /** Mode D 广播：PUBLISH 一次，当前订阅者实时接收，服务端不留存历史。 */
     @Override
     public Mono<Void> publish(String key, Map<String, Object> payload) {
         return reactiveTemplate.convertAndSend(busKey(key), serialize(payload)).then();
     }
 
+    /** Mode D 订阅：实时接收广播消息并反序列化为 payload。 */
     @Override
     public Flux<Map<String, Object>> subscribe(String key) {
         return reactiveTemplate
@@ -179,10 +193,15 @@ public final class RedisMessageBus implements MessageBus {
     //  Helpers
     // -------------------------------------------------------------------------
 
+    /**
+     * 总线键：带 hash tag 的 {@code {key}}，保证同一总线的主 key 与派生 key（如 {@code :seq}）
+     * 在 Redis Cluster 下落在同一 slot——多 key 操作（logAppend / logTrim）不会 CROSSSLOT。
+     */
     private String busKey(String key) {
-        return keyPrefix + key;
+        return keyPrefix + "{" + key + "}";
     }
 
+    /** payload 序列化为 JSON；null 按空 Map 处理。 */
     private String serialize(Map<String, Object> payload) {
         try {
             return objectMapper.writeValueAsString(payload == null ? Map.of() : payload);
@@ -191,6 +210,7 @@ public final class RedisMessageBus implements MessageBus {
         }
     }
 
+    /** JSON 反序列化为 payload Map；空串返回空 Map。 */
     private Map<String, Object> deserialize(String json) {
         if (json == null || json.isEmpty()) {
             return Map.of();
@@ -202,6 +222,7 @@ public final class RedisMessageBus implements MessageBus {
         }
     }
 
+    /** 前缀规范化：null/空白回退 "yunxi:"，否则保证以 ":" 结尾。 */
     private static String normalizePrefix(String prefix) {
         if (prefix == null || prefix.isBlank()) {
             return "yunxi:";

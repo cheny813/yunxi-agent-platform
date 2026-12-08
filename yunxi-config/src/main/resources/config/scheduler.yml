@@ -14,3 +14,7 @@ yunxi:
     xxl-admin-addresses: ${XXL_JOB_ADMIN_ADDRESSES:}
     xxl-appname: ${XXL_JOB_APPNAME:yunxi-agent-platform}
     xxl-port: ${XXL_JOB_PORT:9999}
+    # 执行记录落库表名与保留期（天）：记录按触发次数追加（含回复全文），每日按 finished_at
+    # 清理超过保留期的行防止无界增长；<=0 禁用清理。
+    run-table: ${YUNXI_SCHEDULER_RUN_TABLE:yunxi_scheduled_run}
+    run-retention-days: ${YUNXI_SCHEDULER_RUN_RETENTION_DAYS:30}

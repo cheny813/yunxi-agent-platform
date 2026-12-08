@@ -114,16 +114,16 @@ class TenantRoutingSkillRepositoryTest {
     @Test
     @DisplayName("租户 A 写入的技能对租户 B 不可见（scope 互不污染）")
     void tenantAWriteInvisibleToTenantB() {
-        TenantContext.set("tenant-a");
+        TenantContext.set("tenant-a", io.yunxi.definition.TenantStatus.ACTIVE);
         AgentSkill skillA = new AgentSkill("orders-export", "A 专属", "content", Map.of());
         assertTrue(routing.save(List.of(skillA), true));
 
-        TenantContext.set("tenant-b");
+        TenantContext.set("tenant-b", io.yunxi.definition.TenantStatus.ACTIVE);
         assertFalse(routing.skillExists("orders-export"), "租户 B 不得看到租户 A 的技能");
         assertTrue(routing.getAllSkills().isEmpty());
         assertNull(routing.getSkill("orders-export"));
 
-        TenantContext.set("tenant-a");
+        TenantContext.set("tenant-a", io.yunxi.definition.TenantStatus.ACTIVE);
         assertTrue(routing.skillExists("orders-export"));
         assertSame(skillA, routing.getSkill("orders-export"));
     }
@@ -141,10 +141,10 @@ class TenantRoutingSkillRepositoryTest {
     @Test
     @DisplayName("每租户后端实例缓存：同租户多次调用工厂只建一次")
     void backendInstancesCachedPerTenant() {
-        TenantContext.set("tenant-a");
+        TenantContext.set("tenant-a", io.yunxi.definition.TenantStatus.ACTIVE);
         routing.skillExists("x");
         routing.skillExists("x");
-        TenantContext.set("tenant-b");
+        TenantContext.set("tenant-b", io.yunxi.definition.TenantStatus.ACTIVE);
         routing.skillExists("x");
 
         assertEquals(2, factoryCalls.get(), "租户 a/b 各触发一次工厂，缓存复用不重复建");
@@ -153,7 +153,7 @@ class TenantRoutingSkillRepositoryTest {
     @Test
     @DisplayName("非法 namespace 字符（框架 [A-Za-z0-9._-] 之外）fail-open 落默认 scope")
     void illegalNamespaceCharactersFallBackToDefault() {
-        TenantContext.set("tenant/with:illegal");
+        TenantContext.set("tenant/with:illegal", io.yunxi.definition.TenantStatus.ACTIVE);
         assertTrue(routing.save(List.of(new AgentSkill("s", "d", "c", Map.of())), true));
         assertTrue(backends.containsKey(TenantRoutingSkillRepository.DEFAULT_NAMESPACE),
                 "非法 namespace 字符不得透传给后端构造器（框架会抛 IllegalArgumentException），须落默认 scope");
@@ -163,24 +163,24 @@ class TenantRoutingSkillRepositoryTest {
     @Test
     @DisplayName("delete 路由到当前租户 scope，且不跨 scope 删除同名技能")
     void deleteRoutesToCurrentTenantOnly() {
-        TenantContext.set("tenant-a");
+        TenantContext.set("tenant-a", io.yunxi.definition.TenantStatus.ACTIVE);
         routing.save(List.of(new AgentSkill("shared-name", "d", "c", Map.of())), true);
-        TenantContext.set("tenant-b");
+        TenantContext.set("tenant-b", io.yunxi.definition.TenantStatus.ACTIVE);
         routing.save(List.of(new AgentSkill("shared-name", "d", "c", Map.of())), true);
 
-        TenantContext.set("tenant-a");
+        TenantContext.set("tenant-a", io.yunxi.definition.TenantStatus.ACTIVE);
         assertTrue(routing.delete("shared-name"));
 
-        TenantContext.set("tenant-b");
+        TenantContext.set("tenant-b", io.yunxi.definition.TenantStatus.ACTIVE);
         assertTrue(routing.skillExists("shared-name"), "删除不得波及其他 scope 的同名技能");
     }
 
     @Test
     @DisplayName("close 关闭全部缓存的后端实例")
     void closeShutsDownAllCachedBackends() {
-        TenantContext.set("tenant-a");
+        TenantContext.set("tenant-a", io.yunxi.definition.TenantStatus.ACTIVE);
         routing.skillExists("x");
-        TenantContext.set("tenant-b");
+        TenantContext.set("tenant-b", io.yunxi.definition.TenantStatus.ACTIVE);
         routing.skillExists("x");
 
         RecordingRepo repoA = backends.get("tenant-a");

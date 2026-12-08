@@ -8,5 +8,6 @@ import io.agentscope.core.model.Model;
  */
 public interface ModelFactory {
 
+    /** 按 provider:model 形式的模型 id 解析出框架 {@link Model} 实例；id 未知时返回 {@code null}。 */
     Model create(String modelId);
 }

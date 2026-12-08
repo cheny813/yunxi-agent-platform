@@ -76,6 +76,24 @@ class ConfigurableModelRoutingPolicyTest {
     }
 
     @Test
+    void customLocalProviderFamilyIsRejectedAtStartup() {
+        ModelProperties p = sampleProperties();
+        p.getCatalog().put("local-llm", entry("llama.cpp", "local:7b", "llm", "cheap", List.of(), 8_000));
+        p.setLocalProviders(java.util.Set.of("ollama", "llama.cpp"));
+        IllegalStateException ex = assertThrows(IllegalStateException.class,
+                () -> new ConfigurableModelRoutingPolicy(p));
+        assertTrue(ex.getMessage().contains("llama.cpp"), "错误信息必须指出命中的本地 provider 族");
+    }
+
+    @Test
+    void removedLocalProviderFamilyIsAllowedByDefault() {
+        ModelProperties p = sampleProperties();
+        p.getCatalog().put("edge-llm", entry("llama.cpp", "edge:7b", "llm", "cheap", List.of(), 8_000));
+        assertNotNull(new ConfigurableModelRoutingPolicy(p),
+                "默认本地族仅 ollama，未列入的 provider 不应被拓扑校验拒绝");
+    }
+
+    @Test
     void resolveAutoPicksCheapestAmongAllLlmWhenNoConstraint() {
         ConfigurableModelRoutingPolicy policy = new ConfigurableModelRoutingPolicy(sampleProperties());
         TaskSignals signals = new TaskSignals(TaskSignals.MediaType.TEXT, 0, false, null);

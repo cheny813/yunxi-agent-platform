@@ -10,7 +10,7 @@ import java.util.List;
  * 权限清单死名顾问：比对声明工具名与终态工具名单，找出「写了但永不生效」的名字。
  *
  * <p>权限规则按字面匹配工具名，写错名字不报错——那条规则静默地永不命中
- * （存量模板曾把 {@code memory} 写进白名单，框架记忆工具实名是
+ * （例如把 {@code memory} 写进白名单，而框架记忆工具实名是
  * {@code memory_search} / {@code memory_get} / {@code memory_save}）。这类错误无法从
  * 运行结果反推，只能在装配期、终态工具名单就绪后比对暴露。
  *
@@ -21,7 +21,11 @@ import java.util.List;
 public final class DeadToolNameAdvisor {
 
     /** 一个死名及其最接近的实名候选（无足够接近者时为 null）。 */
-    public record DeadName(String declared, String suggestion) {
+    public record DeadName(
+            /** 在权限清单中声明但实际不存在的工具名。 */
+            String declared,
+            /** 编辑距离最近且足够接近的实名候选，过远时为 null。 */
+            String suggestion) {
     }
 
     private DeadToolNameAdvisor() {
@@ -52,6 +56,7 @@ public final class DeadToolNameAdvisor {
         return dead;
     }
 
+    /** 扫描单个声明清单，把不在终态实名名单中的名字连同建议候选加入 dead。 */
     private static void scan(List<DeadName> dead, List<String> declared, Collection<String> knownNames) {
         if (declared == null) {
             return;

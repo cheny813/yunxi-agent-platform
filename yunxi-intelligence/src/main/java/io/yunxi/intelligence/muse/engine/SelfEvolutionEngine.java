@@ -27,9 +27,13 @@ import org.springframework.stereotype.Component;
 @RequiredArgsConstructor
 public class SelfEvolutionEngine {
 
+    /** 技能评估器（沙箱跑测试）。 */
     private final SkillEvaluator evaluator;
+    /** 技能修补器（LLM + 持久化）。 */
     private final SkillRefiner refiner;
+    /** 技能剪枝器。 */
     private final SkillPruner pruner;
+    /** MUSE 自进化配置。 */
     private final EvolutionConfig config;
     /** 技能正文共享存储：入口拉取最新正文、出口发布进化结果（cluster 下为对象存储）。 */
     private final SkillContentStore skillContentStore;
@@ -109,6 +113,7 @@ public class SelfEvolutionEngine {
         }
     }
 
+    /** 从本地磁盘 skillDir/SKILL.md 读取技能正文；读取失败返回空串。 */
     private String readDiskSkill(String skillDir) {
         try {
             return Files.readString(Path.of(skillDir, "SKILL.md"));

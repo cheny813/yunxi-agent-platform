@@ -19,7 +19,9 @@ import org.springframework.stereotype.Component;
 @Component
 public class ClusterFileStorageGuardian {
 
+    /** 部署形态：cluster 时才需要共享文件后端。 */
     private final String clusterMode;
+    /** 文件存储配置：校验 backend 是否为 s3/cos。 */
     private final FileStorageProperties fileStorage;
 
     /** 纯函数校验用（单测直接调 check），Spring 注入走两参构造器。 */
@@ -27,6 +29,7 @@ public class ClusterFileStorageGuardian {
         this(null, null);
     }
 
+    /** Spring 注入构造器：接收部署形态与文件存储配置。 */
     @Autowired
     public ClusterFileStorageGuardian(
             @Value("${yunxi.cluster.mode:standalone}") String clusterMode,
@@ -35,6 +38,7 @@ public class ClusterFileStorageGuardian {
         this.fileStorage = fileStorage;
     }
 
+    /** 上下文就绪后执行校验：无注入（纯函数单测）时跳过。 */
     @PostConstruct
     public void validate() {
         if (clusterMode == null || fileStorage == null) {

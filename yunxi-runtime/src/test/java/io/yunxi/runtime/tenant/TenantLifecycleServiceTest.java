@@ -13,6 +13,8 @@ import static org.mockito.Mockito.when;
 import org.mockito.ArgumentCaptor;
 
 import io.yunxi.config.ConfigCenter;
+import io.yunxi.definition.ApplicationStatus;
+import io.yunxi.definition.RegisteredApplication;
 import io.yunxi.definition.Tenant;
 import io.yunxi.definition.TenantStatus;
 import java.util.List;
@@ -75,6 +77,26 @@ class TenantLifecycleServiceTest {
     }
 
     @Test
+    void restore_transitionsSuspendedToActive() {
+        Tenant suspended = Tenant.active("t1", "A").withStatus(TenantStatus.SUSPENDED);
+        when(configCenter.getTenant("t1")).thenReturn(Optional.of(suspended));
+
+        service.restore("t1");
+
+        ArgumentCaptor<Tenant> captor = ArgumentCaptor.forClass(Tenant.class);
+        verify(configCenter).registerTenant(captor.capture());
+        assertEquals(TenantStatus.ACTIVE, captor.getValue().status());
+        assertEquals("t1", captor.getValue().tenantId());
+    }
+
+    @Test
+    void restore_onUnknownTenant_throws() {
+        when(configCenter.getTenant("ghost")).thenReturn(Optional.empty());
+        assertThrows(IllegalStateException.class, () -> service.restore("ghost"));
+        verify(configCenter, never()).registerTenant(any());
+    }
+
+    @Test
     void getStatus_returnsConfigCenterStatus() {
         Tenant suspended = Tenant.active("t1", "A").withStatus(TenantStatus.SUSPENDED);
         when(configCenter.getTenant("t1")).thenReturn(Optional.of(suspended));
@@ -117,5 +139,63 @@ class TenantLifecycleServiceTest {
         assertEquals("a1", TenantContext.current());
         assertEquals(TenantStatus.ACTIVE, TenantContext.status());
         TenantContext.clear();
+    }
+
+    @Test
+    void admitWithApp_rejectsSuspendedApplication() {
+        Tenant active = Tenant.active("a1", "A");
+        when(configCenter.getTenant("a1")).thenReturn(Optional.of(active));
+        when(configCenter.getApplication("app-1")).thenReturn(Optional.of(
+                RegisteredApplication.active("app-1", "a1").withStatus(ApplicationStatus.SUSPENDED)));
+
+        assertThrows(ApplicationNotServiceableException.class, () -> service.admit("a1", "app-1"));
+    }
+
+    @Test
+    void admitWithApp_rejectsArchivedApplication() {
+        Tenant active = Tenant.active("a1", "A");
+        when(configCenter.getTenant("a1")).thenReturn(Optional.of(active));
+        when(configCenter.getApplication("app-1")).thenReturn(Optional.of(
+                RegisteredApplication.active("app-1", "a1").withStatus(ApplicationStatus.ARCHIVED)));
+
+        assertThrows(ApplicationNotServiceableException.class, () -> service.admit("a1", "app-1"));
+    }
+
+    @Test
+    void admitWithApp_allowsActiveApplication() {
+        Tenant active = Tenant.active("a1", "A");
+        when(configCenter.getTenant("a1")).thenReturn(Optional.of(active));
+        when(configCenter.getApplication("app-1")).thenReturn(Optional.of(
+                RegisteredApplication.active("app-1", "a1")));
+
+        assertEquals(TenantStatus.ACTIVE, service.admit("a1", "app-1"));
+    }
+
+    @Test
+    void admitWithApp_unknownApplication_failOpen() {
+        Tenant active = Tenant.active("a1", "A");
+        when(configCenter.getTenant("a1")).thenReturn(Optional.of(active));
+        when(configCenter.getApplication("app-ghost")).thenReturn(Optional.empty());
+
+        assertEquals(TenantStatus.ACTIVE, service.admit("a1", "app-ghost"));
+    }
+
+    @Test
+    void admitWithApp_blankAppId_skipsApplicationCheckButKeepsTenantGate() {
+        Tenant suspended = Tenant.active("s1", "S").withStatus(TenantStatus.SUSPENDED);
+        when(configCenter.getTenant("s1")).thenReturn(Optional.of(suspended));
+
+        assertThrows(TenantNotServiceableException.class, () -> service.admit("s1", " "));
+        org.mockito.Mockito.verify(configCenter, never()).getApplication(any());
+    }
+
+    @Test
+    void admitWithApp_rejectsSuspendedTenant_evenWithActiveApp() {
+        Tenant suspended = Tenant.active("s1", "S").withStatus(TenantStatus.SUSPENDED);
+        when(configCenter.getTenant("s1")).thenReturn(Optional.of(suspended));
+        when(configCenter.getApplication("app-1")).thenReturn(Optional.of(
+                RegisteredApplication.active("app-1", "s1")));
+
+        assertThrows(TenantNotServiceableException.class, () -> service.admit("s1", "app-1"));
     }
 }

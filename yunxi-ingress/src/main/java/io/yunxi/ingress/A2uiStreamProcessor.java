@@ -30,11 +30,14 @@ import java.util.Map;
  */
 public class A2uiStreamProcessor {
 
+    /** JSON 编解码器，用于组装 a2ui-message 事件载荷。 */
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    /** A2UI 响应解析器（协议解析与校验的唯一实现位置在 a2ui4j）。 */
     private final A2uiResponseParser parser = new A2uiResponseParser(
             SpecSchemaValidator.bundled(), new A2uiCodec());
 
+    /** 无参构造。 */
     public A2uiStreamProcessor() {
     }
 

@@ -28,7 +28,7 @@ final class SchedulerTestSupport {
 
     static AgentSpec.ScheduleConfig cron(String expression) {
         return new AgentSpec.ScheduleConfig(
-                "CRON", expression, null, null, null, "UTC", "daily", "ops", "t1");
+                "CRON", expression, null, null, null, "UTC", "daily", "ops", "t1", null);
     }
 
     static InMemoryConfigCenter configCenterWith(AgentSpec... specs) {
@@ -43,6 +43,8 @@ final class SchedulerTestSupport {
         final List<AgentCommand> commands = new CopyOnWriteArrayList<>();
         final List<String> tenants = new CopyOnWriteArrayList<>();
         final CountDownLatch latch = new CountDownLatch(1);
+        /** 下一次 settle 返回的终态；null 时返回成功终态（默认）。 */
+        volatile Settle nextSettle;
 
         @Override
         public Flux<AgentEvent> execute(AgentCommand command) {
@@ -56,13 +58,37 @@ final class SchedulerTestSupport {
                 commands.add(command);
                 tenants.add(TenantContext.current());
                 latch.countDown();
-                return Mono.just(Settle.ok(command, "ok"));
+                Settle custom = nextSettle;
+                return Mono.just(custom != null ? custom : Settle.ok(command, "ok"));
             });
         }
     }
 
     static ScheduledJobExecutor executor(
             InMemoryConfigCenter configCenter, StubExecutionFacade facade) {
-        return new ScheduledJobExecutor(facade, configCenter, new TenantLifecycleService(configCenter));
+        // 既有调度验收测试不关注结果闭环：无存储、无投递通道。
+        return new ScheduledJobExecutor(facade, configCenter,
+                new TenantLifecycleService(configCenter),
+                emptyStoreProvider(), List.of());
+    }
+
+    /** 空存储 provider：getIfAvailable() 返回 null，对应"无存储 bean"形态。 */
+    static org.springframework.beans.factory.ObjectProvider<io.yunxi.observability.ScheduledRunStore>
+            emptyStoreProvider() {
+        @SuppressWarnings("unchecked")
+        org.springframework.beans.factory.ObjectProvider<io.yunxi.observability.ScheduledRunStore> provider =
+                org.mockito.Mockito.mock(org.springframework.beans.factory.ObjectProvider.class);
+        org.mockito.Mockito.when(provider.getIfAvailable()).thenReturn(null);
+        return provider;
+    }
+
+    /** 恒返回给定存储的 provider。 */
+    static org.springframework.beans.factory.ObjectProvider<io.yunxi.observability.ScheduledRunStore>
+            storeProvider(io.yunxi.observability.ScheduledRunStore store) {
+        @SuppressWarnings("unchecked")
+        org.springframework.beans.factory.ObjectProvider<io.yunxi.observability.ScheduledRunStore> provider =
+                org.mockito.Mockito.mock(org.springframework.beans.factory.ObjectProvider.class);
+        org.mockito.Mockito.when(provider.getIfAvailable()).thenReturn(store);
+        return provider;
     }
 }

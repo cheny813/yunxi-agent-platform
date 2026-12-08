@@ -25,7 +25,9 @@ public class ConfigurableModelRoutingPolicy implements ModelRoutingPolicy {
     /** 长文本安全系数：要求候选上下文窗口至少为估算 token 的该倍数。 */
     static final double LONG_TEXT_SAFETY = 1.5;
 
+    /** 模型目录配置（catalog / defaults / routing），由配置绑定注入。 */
     private final ModelProperties properties;
+    /** 自动选型精排器：规则式粗筛后可对候选二次排序；不干预时沿用规则式结果。 */
     private final FineRankingScorer fineRankingScorer;
 
     /** 以默认规则式精排器构造策略。 */
@@ -76,22 +78,29 @@ public class ConfigurableModelRoutingPolicy implements ModelRoutingPolicy {
     }
 
     /**
-     * 启动期快速失败：llm 类模型一律远程（provider 不得为 ollama 本地族），本地只承载 decision / embedding。
+     * 启动期快速失败：llm 类模型一律远程（provider 不得属于本地族），本地只承载 decision / embedding。
+     * 本地 provider 族由 {@code yunxi.models.local-providers} 配置（默认仅 ollama，保持历史行为）；
      * 离线演示等确有理由的场景用 yunxi.models.allow-local-llm: true 显式豁免（护栏 fail-closed 口径）。
      */
     private void validateLlmRemoteTopology() {
         if (properties.isAllowLocalLlm()) {
             return;
         }
+        java.util.Set<String> localProviders = properties.getLocalProviders();
         for (Map.Entry<String, ModelEntry> e : properties.getCatalog().entrySet()) {
-            if ("llm".equals(e.getValue().getType()) && "ollama".equals(e.getValue().getProvider())) {
-                throw new IllegalStateException("模型目录[" + e.getKey() + "] 为本地 provider(ollama) 的 llm 类模型，"
-                        + "违反拓扑约定：llm 一律远程，本地只承载 decision / embedding。"
-                        + "确有离线场景请显式设置 yunxi.models.allow-local-llm: true 豁免。");
+            if ("llm".equals(e.getValue().getType()) && localProviders.contains(e.getValue().getProvider())) {
+                throw new IllegalStateException("模型目录[" + e.getKey() + "] 为本地 provider(" + e.getValue().getProvider()
+                        + ") 的 llm 类模型，违反拓扑约定：llm 一律远程，本地只承载 decision / embedding。"
+                        + "确有离线场景请显式设置 yunxi.models.allow-local-llm: true 豁免；"
+                        + "接入新的本地 provider 族请配置 yunxi.models.local-providers。");
             }
         }
     }
 
+    /**
+     * 按 agentId 解析路由：primary=auto 或未声明路由时返回 auto=true 的空主模型结果（由 AutoModelProvider 动态选型）；
+     * 否则把逻辑名（含兜底）解析为框架 id；primary 为空时抛 IllegalStateException（fail-fast）。
+     */
     @Override
     public RoutedModel route(String agentId, String intent, RuntimeContext ctx) {
         AgentRoute agentRoute = properties.getRouting().get(agentId);
@@ -203,6 +212,7 @@ public class ConfigurableModelRoutingPolicy implements ModelRoutingPolicy {
         return Integer.compare(wb, wa);
     }
 
+    /** 成本档排序权重：cheap=0、standard=1、premium=2，null/未知档按 standard=1 处理。 */
     private int costRank(ModelEntry e) {
         String t = e.getCostTier() != null ? e.getCostTier() : "standard";
         return switch (t) {

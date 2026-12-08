@@ -11,8 +11,10 @@ import java.util.regex.Pattern;
  */
 public final class AgentCardWriter {
 
+    /** 分类卡片最大字符数，超出时截断并加省略号，控制分类输入的 token 成本。 */
     private static final int MAX_CARD_CHARS = 120;
 
+    /** 工具类私有构造，禁止实例化。 */
     private AgentCardWriter() {
     }
 
@@ -49,6 +51,7 @@ public final class AgentCardWriter {
         return sentence;
     }
 
+    /** 剥离句首的角色指令前缀（中文「你是一个 / 你是」与英文「You are」），只保留描述性文字。 */
     private static String stripRolePrefix(String sentence) {
         return sentence
                 .replaceFirst("^你是一个?", "")

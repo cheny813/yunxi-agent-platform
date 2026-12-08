@@ -24,7 +24,7 @@ A2A (Agent-to-Agent) 协议实现 Agent 跨服务协作，支持分布式 Agent 
 │  AgentScopeA2aServer（框架：AgentCard + JSON-RPC）│
 │            │                                   │
 │            ▼                                   │
-│  HarnessAgentRunner → HarnessAgent.getDelegate()（ReActAgent）│
+│  KernelBackedA2aAgentRunner → AgentExecutor（统一执行内核）    │
 └──────────────────────────────────────────────┘
 ```
 
@@ -35,7 +35,7 @@ A2A (Agent-to-Agent) 协议实现 Agent 跨服务协作，支持分布式 Agent 
 | `AgentScopeA2aServer` | 框架 `io.agentscope.core.a2a.server` | A2A 协议服务端：发布 AgentCard、处理 JSON-RPC 调用、SSE 流式 |
 | `A2aServerRegistry` | `io.yunxi.app` | 进程内 `agentId → AgentScopeA2aServer` 索引，供 `A2aController` 按 agentId 路由 |
 | `A2aController` | `io.yunxi.app` | A2A 协议层 HTTP 入口（`@RequestMapping("${yunxi.a2a.path-prefix:/a2a}")`） |
-| `HarnessAgentRunner` | `io.yunxi.app` | 继承框架 `BaseReActAgentRunner`，把 yunxi 构建的 `HarnessAgent` 适配为框架 A2A 执行器（透传 `getDelegate()`） |
+| `KernelBackedA2aAgentRunner` | `io.yunxi.app` | 框架 `AgentRunner` 薄适配器：把 A2A 请求翻译为 `AgentCommand` + `ProtocolEnvelope("a2a", taskId)`，委托统一执行内核 `AgentExecutor`；会话串行/身份/错误映射由内核承担 |
 | `AgentProvisioner` | `io.yunxi.app` | 启动期为每个 `AgentSpec` 构建 `AgentScopeA2aServer` 并注册；同时注册进 `AguiAgentRegistry` |
 
 > **说明**：yunxi 没有自建 `A2AClient` / `A2AServer` / `A2ARegistry` / `AgentRequest` / `AggregatedResponse` 等类。出站调用远程 Agent 时，应使用标准 A2A JSON-RPC 客户端（如 Google A2A Java SDK 的 `io.a2a.client.A2AClient`）直接请求对端的 `/a2a/{agentId}` 端点；yunxi 当前不在产品平面封装出站 client bean。
@@ -62,7 +62,8 @@ private AgentScopeA2aServer buildA2aServer(String agentId, HarnessAgent agent) {
     TransportProperties transport = TransportProperties.builder(TransportProtocol.JSONRPC.asString())
             .host(a2aHost).port(a2aPort).path(a2aPathPrefix + "/" + agentId)
             .build();
-    AgentScopeA2aServer server = AgentScopeA2aServer.builder(new HarnessAgentRunner(agent))
+    AgentScopeA2aServer server = AgentScopeA2aServer.builder(
+            new KernelBackedA2aAgentRunner(agentId, agent.getName(), agent.getName(), agentExecutor))
             .agentCard(card)
             .withTransport(transport)
             .build();
@@ -71,15 +72,14 @@ private AgentScopeA2aServer buildA2aServer(String agentId, HarnessAgent agent) {
 }
 ```
 
-`HarnessAgentRunner` 仅把底层 `ReActAgent` 透传给框架，不重建任何推理语义：
+`KernelBackedA2aAgentRunner` 只做协议翻译，不取裸 `ReActAgent` delegate、不重建推理语义：
 
 ```java
-public class HarnessAgentRunner extends BaseReActAgentRunner {
-    private final HarnessAgent harnessAgent;
-    @Override
-    protected ReActAgent buildReActAgent() {
-        return harnessAgent.getDelegate();   // 直接复用 yunxi 已装配好的推理型 Agent
-    }
+public Flux<AgentEvent> streamEvents(List<Msg> messages, AgentRequestOptions options) {
+    AgentCommand command = new AgentCommand(agentId, options.getSessionId(), options.getUserId(),
+            options.getSessionId(), messages, ...,
+            new ProtocolEnvelope("a2a", options.getTaskId()));
+    return executor.execute(command, command.envelope());   // 会话闸门/身份/错误映射由内核承担
 }
 ```
 
@@ -153,7 +153,7 @@ yunxi:
 
 ### 2. 不要重建协议语义
 
-A2A 的 AgentCard、JSON-RPC、SSE 流式全部由框架 `AgentScopeA2aServer` 承担。yunxi 只做薄适配（`HarnessAgentRunner` 透传 `getDelegate()`、`A2aController` 同端口路由），不要在产品平面重复实现 A2A 服务端逻辑。
+A2A 的 AgentCard、JSON-RPC、SSE 流式全部由框架 `AgentScopeA2aServer` 承担。yunxi 只做薄适配（`KernelBackedA2aAgentRunner` 把协议请求委托统一执行内核、`A2aController` 同端口路由），不要在产品平面重复实现 A2A 服务端逻辑。
 
 ---
 

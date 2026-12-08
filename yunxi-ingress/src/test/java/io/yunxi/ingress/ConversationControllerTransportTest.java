@@ -97,4 +97,93 @@ class ConversationControllerTransportTest {
                 .andExpect(jsonPath("$.status").value("EXECUTION_ERROR"))
                 .andExpect(jsonPath("$.description").value("[HTTP 401] InvalidApiKey / API-key is blocked"));
     }
+
+    @org.junit.jupiter.api.Test
+    void stream_eventsAfterEmitterAlreadyCompleted_areSwallowedNotEscalated() {
+        // 客户端断开（socket 超时/主动关闭）后 emitter 已带错完成；后续事件只应被静默丢弃，
+        // 不得把「send 到已完成 emitter」的 IllegalStateException 误判为 EXECUTION_ERROR。
+        reactor.core.publisher.Sinks.Many<io.agentscope.core.event.AgentEvent> sink =
+                reactor.core.publisher.Sinks.many().unicast().onBackpressureBuffer();
+        when(ingressGateway.stream(any())).thenReturn(sink.asFlux());
+
+        ConversationRequest request = new ConversationRequest("web", "agent-1", "user-1", "sess-1", "hi");
+        org.springframework.web.servlet.mvc.method.annotation.SseEmitter emitter = controller.stream(request);
+        emitter.completeWithError(new RuntimeException("simulated client disconnect"));
+
+        org.junit.jupiter.api.Assertions.assertDoesNotThrow(
+                () -> sink.tryEmitNext(Mockito.mock(io.agentscope.core.event.AgentEvent.class)));
+    }
+
+    @org.junit.jupiter.api.Test
+    void stream_gatewayErrorAfterEmitterAlreadyCompleted_isSwallowedNotRethrown() {
+        // 错误回调对已完成 emitter 的兜底 send 同样不得向外抛异常（连接已死，结构化错误事件无法下发）。
+        reactor.core.publisher.Sinks.Many<io.agentscope.core.event.AgentEvent> sink =
+                reactor.core.publisher.Sinks.many().unicast().onBackpressureBuffer();
+        when(ingressGateway.stream(any())).thenReturn(sink.asFlux());
+
+        ConversationRequest request = new ConversationRequest("web", "agent-1", "user-1", "sess-1", "hi");
+        org.springframework.web.servlet.mvc.method.annotation.SseEmitter emitter = controller.stream(request);
+        emitter.completeWithError(new RuntimeException("simulated client disconnect"));
+
+        org.junit.jupiter.api.Assertions.assertDoesNotThrow(
+                () -> sink.tryEmitError(new RuntimeException("upstream failure")));
+    }
+
+    @org.junit.jupiter.api.Test
+    void stream_sendsKeepaliveDuringSilence_andStopsAfterCompletion() throws Exception {
+        // 长静默期（LLM 推理/工具执行无事件）必须按间隔下发 SSE 注释帧保活；源终止后停止心跳。
+        reactor.core.publisher.Sinks.Many<io.agentscope.core.event.AgentEvent> sink =
+                reactor.core.publisher.Sinks.many().unicast().onBackpressureBuffer();
+        when(ingressGateway.stream(any())).thenReturn(sink.asFlux());
+
+        org.springframework.web.servlet.mvc.method.annotation.SseEmitter emitter =
+                Mockito.mock(org.springframework.web.servlet.mvc.method.annotation.SseEmitter.class);
+        int[] sends = {0};
+        Mockito.doAnswer(inv -> {
+            sends[0]++;
+            return null;
+        }).when(emitter).send(Mockito.any(org.springframework.web.servlet.mvc.method.annotation.SseEmitter.SseEventBuilder.class));
+
+        ConversationRequest request = new ConversationRequest("web", "agent-1", "user-1", "sess-1", "hi");
+        controllerWithKeepalive(java.time.Duration.ofMillis(20)).runStream(request, emitter);
+
+        long deadline = System.currentTimeMillis() + 2000;
+        while (sends[0] < 2 && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10);
+        }
+        org.junit.jupiter.api.Assertions.assertTrue(sends[0] >= 2,
+                "静默期应持续下发心跳帧（无事件也保活），实际下发 " + sends[0] + " 次");
+
+        int before = sends[0];
+        sink.tryEmitComplete();
+        Mockito.verify(emitter, Mockito.timeout(1000)).complete();
+        Thread.sleep(150);
+        org.junit.jupiter.api.Assertions.assertEquals(before, sends[0],
+                "源终止后心跳必须停止，不再向已完成连接下发任何帧");
+    }
+
+    @org.junit.jupiter.api.Test
+    void stream_keepaliveSendFailure_isSwallowed() throws Exception {
+        // 心跳帧发送失败（连接已死）不得向订阅链外抛异常，也不得影响主流程正常收尾。
+        reactor.core.publisher.Sinks.Many<io.agentscope.core.event.AgentEvent> sink =
+                reactor.core.publisher.Sinks.many().unicast().onBackpressureBuffer();
+        when(ingressGateway.stream(any())).thenReturn(sink.asFlux());
+
+        org.springframework.web.servlet.mvc.method.annotation.SseEmitter emitter =
+                Mockito.mock(org.springframework.web.servlet.mvc.method.annotation.SseEmitter.class);
+        Mockito.doThrow(new java.io.IOException("connection dead"))
+                .when(emitter).send(Mockito.any(org.springframework.web.servlet.mvc.method.annotation.SseEmitter.SseEventBuilder.class));
+
+        ConversationRequest request = new ConversationRequest("web", "agent-1", "user-1", "sess-1", "hi");
+        org.junit.jupiter.api.Assertions.assertDoesNotThrow(
+                () -> controllerWithKeepalive(java.time.Duration.ofMillis(20)).runStream(request, emitter));
+        sink.tryEmitComplete();
+        Mockito.verify(emitter, Mockito.timeout(1000)).complete();
+    }
+
+    private ConversationController controllerWithKeepalive(java.time.Duration interval) {
+        return new ConversationController(ingressGateway, new ProtocolUserIdResolver(),
+                new HeaderTenantResolver("X-Tenant-Id"), TenantConfig.DISABLED, Mockito.mock(ObjectProvider.class),
+                new A2uiStreamProcessor(), new MacroDslStreamProcessor(), interval);
+    }
 }

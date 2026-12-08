@@ -38,7 +38,7 @@ import reactor.core.publisher.Flux;
         "yunxi.security.user-name=admin",
         "yunxi.security.user-password=test-secret",
         "yunxi.skill.jdbc.enabled=true",
-        "yunxi.skill.jdbc.url=jdbc:h2:mem:e2e-muse;MODE=MySQL;DB_CLOSE_DELAY=-1",
+        "yunxi.skill.jdbc.url=jdbc:h2:mem:e2e-muse;MODE=MySQL;DB_CLOSE_DELAY=-1;INIT=RUNSCRIPT FROM 'classpath:muse-h2-schema.sql'",
         "yunxi.skill.jdbc.username=sa"
 })
 class MuseUsageTruthE2eTest {
@@ -121,7 +121,7 @@ class MuseUsageTruthE2eTest {
     }
 
     private void record(ToolUseBlock call, String userId) {
-        TenantContext.set("tenant-e2e");
+        TenantContext.set("tenant-e2e", io.yunxi.definition.TenantStatus.ACTIVE);
         RuntimeContext ctx = RuntimeContext.builder().userId(userId).sessionId("e2e").build();
         Function<ActingInput, Flux<AgentEvent>> next = input -> Flux.empty();
         recorder.onActing(null, ctx, new ActingInput(List.of(call)), next).then().block();

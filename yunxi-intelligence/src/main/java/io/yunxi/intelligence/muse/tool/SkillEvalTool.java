@@ -31,9 +31,12 @@ public class SkillEvalTool {
     /** 技能名即技能子目录名（MUSE 命名约束：字母/数字/下划线/连字符）；含其它字符的名字不参与目录解析。 */
     private static final Pattern SAFE_SKILL_NAME = Pattern.compile("[A-Za-z0-9_-]+");
 
+    /** 技能评估器，委托其在沙箱跑测试。 */
     private final SkillEvaluator evaluator;
+    /** MUSE 配置，用于解析技能 canonical 目录。 */
     private final EvolutionConfig config;
 
+    /** 工具入口：评估技能并返回评估报告摘要。 */
     @Tool(name = "muse_skill_eval",
             description = "评估一个技能：在其目录的沙箱里执行测试脚本，返回通过率与失败摘要。"
                     + "skill_name 为技能名，skill_dir 为技能目录绝对路径；"
@@ -50,7 +53,7 @@ public class SkillEvalTool {
 
     /**
      * 解析技能目录：LLM 未传或传空时，若 canonical 目录下存在同名技能子目录则解析到该子目录；
-     * 子目录不存在（或技能名不安全、无法参与目录解析）时回退到 canonical 根目录——保持既有兜底行为，
+     * 子目录不存在（或技能名不安全、无法参与目录解析）时回退到 canonical 根目录，
      * 由评估器以「找不到 SKILL.md / 测试」的形式报告，而不是在工具层静默吞掉。
      */
     private String resolveSkillDir(String skillName, String skillDir) {

@@ -10,6 +10,7 @@ import java.util.Map;
  */
 public class DefaultModelRoutingPolicy implements ModelRoutingPolicy {
 
+    /** 预加载的静态路由映射：key=agentId，value=该 Agent 的主模型 + 兜底序列。 */
     private final Map<String, RoutedModel> routes;
 
     /** 注入预加载的静态路由映射（agentId → 路由结果）。 */
