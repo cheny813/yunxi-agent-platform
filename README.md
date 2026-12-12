@@ -12,7 +12,7 @@ yunxi Agent Platform 是基于 [AgentScope-Java](https://github.com/agentscope-a
 
 面向企业落地，平台内置**多租户隔离与第三方应用安全接入**：应用注册、凭证签发与轮换、租户启停治理在管理控制台一站式完成；限流熔断、操作审计与 OpenTelemetry 全链路追踪即开即用，为企业补齐「编排 · 路由 · 治理 · 可观测」四大能力。
 
-> **框架基线**：AgentScope-Java 2.1.0-beta2。A2A 已适配协议 1.0（SDK 1.5.1.Final），MCP SDK 2.0 已重新编译通过；beta2 移除了旧 AgentScope Service 控制面模块，本平台自该版本起不再提供 aistio 集成；Durable 持久执行层虽已随 beta2 发布，本轮尚未接入。
+> **框架基线**：AgentScope-Java 2.1.0-beta2。A2A 已适配协议 1.0（SDK 1.5.1.Final），MCP SDK 2.0 已重新编译通过；beta2 移除了旧 AgentScope Service 控制面模块，本平台自该版本起不再提供 aistio 集成；Durable 持久执行层已接入（默认关闭）：`yunxi.durable.enabled=true` 开启，cluster 形态用框架 PostgresBackend（独立连接池）、standalone 用本地目录后端，支持按租户灰度切流（`cutover-all` / `cutover-tenants`）、会话恢复与管理面查询（`/v1/admin/durable`），HITL 交互超时由平台定时清扫。
 
 **为什么选择 yunxi**
 
@@ -46,6 +46,7 @@ yunxi Agent Platform 是基于 [AgentScope-Java](https://github.com/agentscope-a
 | **可观测与轨迹模型** | 链路追踪用 AgentScope-Java **框架原生** `OtelTracingMiddleware` 产生 span；平台以自有 OpenTelemetry SDK + `TraceStoreSpanProcessor` 把 `invoke_agent` / `chat` / `execute_tool` span 聚合落入 `TraceRecord`/`TraceStore`，经 `GET /v1/admin/traces`（tenantId 必填）查询。平台计数指标独立为 `InvocationMetricsMiddleware` 经 `MetricRegistry` 汇出，可选 OTLP 指标导出；详见 [14. 可观测](docs/guide/14-observability.md) |
 | **集群与多租户** | 生产按集群部署（`yunxi.cluster.mode=cluster`）：限流/熔断计数经 Redis 跨实例累加、租户配额与会话闸门走 Redis、审计与轨迹走 Redis；应用凭证经 PostgreSQL + Redis 版本栅栏实现跨实例即时生效（撤销后其他实例下次验签即拒绝，不等广播）；MCP 恢复经跨实例事件总线广播让所有实例同步重建 Agent；RAG 分块 namespace 含 tenant 做物理隔离。Redis 与 Nacos 为必备基础设施：凭证版本栅栏强制 Redis、MCP 目录强制 Nacos，standalone 与 cluster 同一条路径。
 | **水平扩展（分片路由）** | `yunxi.cluster.mode=cluster` 时自动开启分片，按 `consistentHash(agentId)` 在 Nacos 实例环上选出 owner 实例：哈希环只纳入健康、启用且权重大于 0 的实例，并按实例权重分配虚拟节点（异构实例按能力分担负载）；每实例只布建 owned Agent，其余请求经 HTTP 转发至 owner；AG-UI SSE 由 HTTP 边界过滤器原字节透传转发（不破坏流式语义），归属表缺失或 owner 不可达时 fail-open 本地兜底；standalone 形态全量布建，无独立 shard 开关 |
+| **持久执行（Durable，默认关闭）** | `yunxi.durable.enabled=true` 开启统一执行内核：Turn 状态、工具执行与 HITL 交互全部持久化，实例重启或切换后可断点恢复续跑；cluster 用框架 `PostgresBackend`（独立连接池），standalone 用本地目录后端；支持按租户灰度切流（`yunxi.durable.cutover-all` / `cutover-tenants`），未切流租户保持原有执行路径；工具执行结果不可确认（UNKNOWN）时经证据对账恢复，HITL 交互超时由平台定时清扫；管理面 `/v1/admin/durable` 提供会话/线程/Turn/事件查询与 HITL 应答、对账接口，详见 [09. API 参考](docs/guide/09-api-reference.md#durable-执行内核管理端点管理端) |
 | **AgentScope 深度集成** | 复用 AgentScope-Java 的 `Model`/`Toolkit`/`Middleware`/`DistributedStore` 体系（[官方文档](https://java.agentscope.io/v2/zh/docs)） |
 | **MCP 协议** | 完整支持 Model Context Protocol；MCP 服务定义位于独立的 [`yunxi-mcp-servers`](https://gitcode.com/chenyao813/yunxi-mcp-servers) 仓库（30+ 个服务模块，按需选用），由平台 `yunxi-config/src/main/resources/config/mcp.yml` 按名声明接入——当前仅声明 `nutrition-mcp` 与 `text2sql-mcp`，且两者均 `enabled: false`（不启用时平台仍可正常启动对话）；**MCP 目录以 Nacos 全量快照为唯一真相源，Nacos 不可达即启动失败**，`static-servers` 仅在快照为空时作首次引导种子；支持运行期动态注册（Nacos 快照持久化、CAS 发布避免并发覆盖、目标不可达自动重连） |
 | **文件存储（集群统一）** | 所有文件类共享功能（Agent 工作区 / MEMORY.md / RAG 分块 / MUSE 技能正文）由**唯一配置** `yunxi.file-storage.backend=local\|s3\|cos` 决定后端，共用**一个** `BaseStore` bean：local=进程内（仅开发），s3=华为 OBS/RustFS/MinIO，cos=腾讯 COS（S3 兼容端点）。会话状态/锁/计数仍走 Redis，与文件存储职责分离 |
