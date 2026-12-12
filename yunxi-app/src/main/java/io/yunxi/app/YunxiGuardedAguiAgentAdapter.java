@@ -4,64 +4,142 @@ import io.agentscope.core.agent.Agent;
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.agui.adapter.AguiAdapterConfig;
 import io.agentscope.core.agui.adapter.AguiAgentAdapter;
+import io.agentscope.core.agui.converter.AguiMessageConverter;
 import io.agentscope.core.agui.event.AguiEvent;
 import io.agentscope.core.agui.model.RunAgentInput;
-import io.agentscope.harness.agent.gateway.SessionTurnGate;
+import io.agentscope.core.event.AgentEvent;
+import io.agentscope.core.event.AgentResultEvent;
+import io.agentscope.core.message.Msg;
 import io.yunxi.definition.TenantStatus;
-import io.yunxi.runtime.SessionTurnGuard;
+import io.yunxi.runtime.AgentCommand;
+import io.yunxi.runtime.ProtocolEnvelope;
 import io.yunxi.runtime.tenant.InvocationContext;
 import io.yunxi.runtime.tenant.TenantContext;
 import io.yunxi.runtime.tenant.TenantLifecycleService;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 import reactor.core.publisher.Flux;
 
 /**
- * AG-UI 协议入口的会话轮次闸门包裹器：继承框架默认 {@link AguiAgentAdapter}（保留其 AG-UI 事件转换逻辑），
- * 仅覆写 {@code run}，把真实执行包进 yunxi 的 {@link SessionTurnGuard}——与 web / Chat Completions 经
- * {@code DefaultExecutionFacade} 共用同一处取/放闸门逻辑，杜绝 AG-UI 单独实现闸门导致并发语义漂移。
+ * AG-UI 协议入口适配器：切流租户把请求翻译成协议无关命令交统一执行内核，
+ * 其余租户（Durable 未启用或未切流）保留框架原生执行路径。
  *
- * <p>轮次键约定与门面一致：{@code userId:threadId}（线程即 AG-UI 会话；userId 缺失退化为 anon，
- * threadId 缺失退化为 agent），保证同一 AG-UI 会话的并发入站被串行化，且不与其他协议的会话相互干扰。</p>
- *
- * <p>租户授权：租户由 {@link YunxiAguiRuntimeContextResolver} 解析并写入 RuntimeContext，
- * 此处取出后做租户 / 应用准入（fail-closed），越权拦截已收敛到协议无关 {@code TenantAccessMiddleware}；
- * 并以 {@link TenantContext#withTenant} 绑定租户（AG-UI 异步线程模型下，租户随 RuntimeContext 数据传递，
- * withTenant 供应 ThreadLocal 供 middleware 跨线程读取）。</p>
+ * <p>身份解析仍由 {@link YunxiAguiRuntimeContextResolver} 经平台协议身份解析器完成；
+ * 适配器只做准入、租户级判流与 AG-UI 终态事件翻译，不持有第二套推理语义。
+ * 轮次串行化由 Durable 执行内核的 lease/fencing 承载，适配器不再装配会话轮次闸门。</p>
  */
 public class YunxiGuardedAguiAgentAdapter extends AguiAgentAdapter {
 
-    /** 会话轮次闸门（单机内存后端时为 null，由 SessionTurnGuard 透传）。 */
-    private final SessionTurnGate gate;
-    /** 租户生命周期服务：run 入口做租户与应用准入。 */
+    private final Agent agent;
+    private final AguiMessageConverter messageConverter;
+    private final AguiAdapterConfig config;
     private final TenantLifecycleService tenantLifecycleService;
+    private final DurableExecutionRouter durableRouter;
 
-    /** 注入 Agent、适配器配置、轮次闸门与租户生命周期服务构造包裹器。 */
-    public YunxiGuardedAguiAgentAdapter(Agent agent, AguiAdapterConfig config, SessionTurnGate gate,
-            TenantLifecycleService tenantLifecycleService) {
+    /** 注入 Agent、适配器配置、租户生命周期服务与可选统一内核构造适配器。 */
+    public YunxiGuardedAguiAgentAdapter(Agent agent, AguiAdapterConfig config,
+            TenantLifecycleService tenantLifecycleService, DurableExecutionRouter durableRouter) {
         super(agent, config);
-        this.gate = gate;
+        this.agent = agent;
+        this.messageConverter = new AguiMessageConverter();
+        this.config = config;
         this.tenantLifecycleService = tenantLifecycleService;
+        this.durableRouter = durableRouter;
     }
 
-    /** 租户/应用准入后以 userId:threadId 为轮次键包裹执行，并把租户绑定到 TenantContext。 */
+    /** 租户/应用准入后按租户判流：切流走统一内核，未切流保留框架原生执行路径。 */
     @Override
     public Flux<AguiEvent> run(RunAgentInput input, RuntimeContext runtimeContext) {
-        // 完整身份快照由 Filter 在请求线程产出、经 RuntimeContext 跨异步线程传递；
-        // 优先用它做准入与绑定，无快照时回退旧 header 解析（兼容非受管调用方）。
         InvocationContext identity = AguiIdentitySnapshot.from(runtimeContext);
         String tenant = identity != null ? identity.tenantId()
                 : (runtimeContext != null ? (String) runtimeContext.get("tenant") : null);
         String app = identity != null ? identity.appId()
                 : (runtimeContext != null ? (String) runtimeContext.get("app") : null);
-        // 准入闸门在入口同步拒绝非 ACTIVE 租户与停用应用（null 值 fail-open 为 ACTIVE）。
         TenantStatus status = tenantLifecycleService.admit(tenant, app);
-        String userId = runtimeContext != null ? runtimeContext.getUserId() : null;
-        String threadId = input != null ? input.getThreadId() : null;
-        String key = (userId == null ? "anon" : userId) + ":" + (threadId == null ? "agent" : threadId);
-        Flux<AguiEvent> inner = SessionTurnGuard.guard(super.run(input, runtimeContext), key, gate);
-        // 身份走 InvocationContext.withContext 绑定订阅链（与内核同构）；无快照时维持旧 fail-open 绑定。
+
+        Flux<AguiEvent> inner;
+        if (durableRouter != null && durableRouter.isDurable(identity)) {
+            inner = kernelEvents(input, runtimeContext, identity);
+        } else {
+            inner = super.run(input, runtimeContext);
+        }
         if (identity != null) {
             return InvocationContext.withContext(inner, identity);
         }
         return TenantContext.withTenant(inner, tenant, status);
+    }
+
+    /** 把 AG-UI 入站翻译为统一命令，并把终态结果转成 AG-UI 文本事件。 */
+    private Flux<AguiEvent> kernelEvents(
+            RunAgentInput input, RuntimeContext runtimeContext, InvocationContext identity) {
+        String threadId = input == null || input.getThreadId() == null || input.getThreadId().isBlank()
+                ? "agent" : input.getThreadId();
+        String runId = input == null || input.getRunId() == null || input.getRunId().isBlank()
+                ? UUID.randomUUID().toString() : input.getRunId();
+        String userId = runtimeContext == null ? null : runtimeContext.getUserId();
+        List<Msg> messages = input == null
+                ? List.of() : messageConverter.toMsgList(input, resumeInterrupts(runtimeContext));
+        AgentCommand command = new AgentCommand(
+                agent.getAgentId(), threadId, userId, threadId, messages,
+                Map.of(), Map.of(), Map.of(), null, null, null, identity, null,
+                new ProtocolEnvelope("agui", runId, runId));
+
+        String messageId = UUID.randomUUID().toString();
+        Flux<AguiEvent> body = durableRouter.execute(command, command.envelope())
+                .concatMap(event -> textEvents(event, threadId, runId, messageId));
+        return Flux.concat(
+                        Flux.just(new AguiEvent.RunStarted(threadId, runId, null, input)),
+                        body,
+                        Flux.just(new AguiEvent.RunFinished(threadId, runId)))
+                .onErrorResume(error -> errorEvents(threadId, runId, error));
+    }
+
+    private static Flux<AguiEvent> textEvents(
+            AgentEvent event, String threadId, String runId, String messageId) {
+        if (!(event instanceof AgentResultEvent result) || result.getResult() == null) {
+            return Flux.empty();
+        }
+        String text = result.getResult().getTextContent();
+        if (text == null || text.isEmpty()) {
+            return Flux.empty();
+        }
+        return Flux.just(
+                new AguiEvent.TextMessageStart(threadId, runId, messageId, "assistant"),
+                new AguiEvent.TextMessageContent(threadId, runId, messageId, text),
+                new AguiEvent.TextMessageEnd(threadId, runId, messageId));
+    }
+
+    /** 把执行异常翻译为 AG-UI 错误事件，并按配置决定是否补发结束事件。 */
+    private Flux<AguiEvent> errorEvents(String threadId, String runId, Throwable error) {
+        String message = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
+        List<AguiEvent> events = new ArrayList<>();
+        events.add(new AguiEvent.RunError(
+                threadId, runId, message, "INTERNAL_ERROR", System.currentTimeMillis(), null));
+        if (config != null && config.isEmitRunFinishedAfterError()) {
+            events.add(new AguiEvent.RunFinished(threadId, runId));
+        }
+        return Flux.fromIterable(events);
+    }
+
+    /** 读取框架约定的恢复中断映射，缺失或类型不符时返回空图。 */
+    @SuppressWarnings("unchecked")
+    private static Map<String, AguiEvent.Interrupt> resumeInterrupts(RuntimeContext runtimeContext) {
+        if (runtimeContext == null) {
+            return Map.of();
+        }
+        Object value = runtimeContext.get(AguiAgentAdapter.RUNTIME_CONTEXT_RESUME_INTERRUPTS_KEY);
+        if (!(value instanceof Map<?, ?> map)) {
+            return Map.of();
+        }
+        Map<String, AguiEvent.Interrupt> interrupts = new LinkedHashMap<>();
+        map.forEach((key, item) -> {
+            if (key instanceof String id && item instanceof AguiEvent.Interrupt interrupt) {
+                interrupts.put(id, interrupt);
+            }
+        });
+        return Map.copyOf(interrupts);
     }
 }

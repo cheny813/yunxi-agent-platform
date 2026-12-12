@@ -2,6 +2,8 @@ package io.yunxi.app;
 
 import io.yunxi.app.admin.ApplicationLifecycleAdminController;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -20,6 +22,7 @@ import io.yunxi.definition.Tenant;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
+import org.mockito.ArgumentCaptor;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
 import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter;
@@ -117,5 +120,68 @@ class ApplicationLifecycleAdminControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"status\":\"SUSPENDED\"}"))
                 .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void enableEndUserAssertionPersistsCapabilityWithoutLosingRegistration() throws Exception {
+        RegisteredApplication current = RegisteredApplication.active("app-1", "t1", "订单应用");
+        when(configCenter.getApplication("app-1")).thenReturn(Optional.of(current));
+
+        mockMvc.perform(patch("/v1/admin/applications/app-1/end-user-assertion")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"enabled\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.appId").value("app-1"))
+                .andExpect(jsonPath("$.tenantId").value("t1"))
+                .andExpect(jsonPath("$.displayName").value("订单应用"))
+                .andExpect(jsonPath("$.endUserAssertionEnabled").value(true));
+
+        ArgumentCaptor<RegisteredApplication> written = ArgumentCaptor.forClass(RegisteredApplication.class);
+        verify(configCenter).registerApplication(written.capture());
+        assertTrue(written.getValue().endUserAssertionEnabled());
+        assertEquals(current.createdAt(), written.getValue().createdAt());
+    }
+
+    @Test
+    void disableEndUserAssertionPersistsExplicitFalse() throws Exception {
+        RegisteredApplication current = RegisteredApplication.active("app-1", "t1", "订单应用")
+                .withEndUserAssertion(true);
+        when(configCenter.getApplication("app-1")).thenReturn(Optional.of(current));
+
+        mockMvc.perform(patch("/v1/admin/applications/app-1/end-user-assertion")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"enabled\":false}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.endUserAssertionEnabled").value(false));
+
+        ArgumentCaptor<RegisteredApplication> written = ArgumentCaptor.forClass(RegisteredApplication.class);
+        verify(configCenter).registerApplication(written.capture());
+        assertFalse(written.getValue().endUserAssertionEnabled());
+        assertEquals(current.status(), written.getValue().status());
+    }
+
+    @Test
+    void updateEndUserAssertionRejectsUnknownApplicationWithoutWriting() throws Exception {
+        when(configCenter.getApplication("ghost")).thenReturn(Optional.empty());
+
+        mockMvc.perform(patch("/v1/admin/applications/ghost/end-user-assertion")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"enabled\":true}"))
+                .andExpect(status().isNotFound());
+
+        verify(configCenter, never()).registerApplication(any());
+    }
+
+    @Test
+    void updateEndUserAssertionRejectsMissingFlagWithoutWriting() throws Exception {
+        RegisteredApplication current = RegisteredApplication.active("app-1", "t1");
+        when(configCenter.getApplication("app-1")).thenReturn(Optional.of(current));
+
+        mockMvc.perform(patch("/v1/admin/applications/app-1/end-user-assertion")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isBadRequest());
+
+        verify(configCenter, never()).registerApplication(any());
     }
 }

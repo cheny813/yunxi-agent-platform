@@ -9,11 +9,11 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * 装饰 {@link AgentStateStore}：在 userId 命名空间组件前置 {@code tenant:{tid}:}，实现键空间隔离。
+ * 装饰 {@link AgentStateStore}：在 userId 命名空间组件前置 {@code {tid}:}，实现键空间隔离。
  *
  * <p>框架 {@code AgentStateStore} 以 {@code (userId, sessionId, key)} 三元组为键，并明示
  * 「调用方不可手动拼接键，由实现自行组合命名空间」——故租户隔离 = 改写 userId 命名空间组件，
- * 而非触碰框架内部键结构。匿名会话（userId=null）归入 {@code tenant:{tid}:anon}，保持与框架语义一致。
+ * 而非触碰框架内部键结构。匿名会话（userId=null）归入 {@code {tid}:anon}，保持与框架语义一致。
  *
  * <p>{@code enabled=false} 时 pass-through（不改写 userId、不过滤）。
  *
@@ -36,7 +36,7 @@ final class TenantAwareAgentStateStore implements AgentStateStore {
         this.meter = meter;
     }
 
-    /** 给 userId 前置租户命名空间；未启用隔离或匿名会话归入 tenant:{tid}:anon。 */
+    /** 给 userId 前置租户命名空间；未启用隔离或匿名会话归入 {tid}:anon。 */
     private String scope(String userId) {
         String tid = currentTenant();
         if (tid == null) {

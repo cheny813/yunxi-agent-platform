@@ -1,8 +1,8 @@
 package io.yunxi.app.shard;
 
 /**
- * 本实例稳定身份（instanceKey）。独立于 aistio 条件装配，基于通用 Environment 计算
- * {@code app-host-port}，与 {@code AistioConnector.resolveInstanceKey} 的 fallback 分支同款。
+ * 本实例稳定身份（instanceKey）。基于通用 Environment 计算 {@code app-host-port}，
+ * 不依赖任何可选集成是否启用。
  */
 public interface InstanceIdentity {
 

@@ -40,12 +40,19 @@ public class DefaultExecutionFacade implements AgentExecutor, ExecutionFacade {
     /** 协议网关，负责 Agent 查找、身份富化与轮次串行化。 */
     private final HarnessGateway gateway;
 
+    /**
+     * 定义存在性谓词：兜底框架网关无 unregister 的边界——已删 Agent 仍留在网关注册表，
+     * 执行期据此拒绝。
+     */
+    private final java.util.function.Predicate<String> agentExists;
+
     /** 运行中的任务订阅，key 为协议 taskId，供 cancel(taskId) 精确释放；结束即移除。 */
     private final Map<String, Disposable> runningTasks = new ConcurrentHashMap<>();
 
-    /** 基于协议网关构造执行内核。 */
-    public DefaultExecutionFacade(HarnessGateway gateway) {
+    /** 带定义存在性谓词的构造器：已删 Agent 即使仍在网关注册表也被拒绝。 */
+    public DefaultExecutionFacade(HarnessGateway gateway, java.util.function.Predicate<String> agentExists) {
         this.gateway = gateway;
+        this.agentExists = java.util.Objects.requireNonNull(agentExists, "agentExists");
     }
 
     /** 简单协议门面：使用命令自带的协议信封（适配器构造时已填入），不再另造系统信封丢弃 taskId。 */
@@ -58,7 +65,7 @@ public class DefaultExecutionFacade implements AgentExecutor, ExecutionFacade {
     @Override
     public Flux<AgentEvent> execute(AgentCommand command, ProtocolEnvelope envelope) {
         return Flux.defer(() -> {
-            if (gateway.findAgent(command.agentId()) == null) {
+            if (!agentExists.test(command.agentId()) || gateway.findAgent(command.agentId()) == null) {
                 return Flux.error(new NoSuchAgentException(command.agentId()));
             }
             MsgContext msgContext = new MsgContext(

@@ -1,7 +1,7 @@
 package io.yunxi.app.observability;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 import io.opentelemetry.api.OpenTelemetry;
 import io.opentelemetry.api.common.AttributeKey;
@@ -13,7 +13,6 @@ import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import io.yunxi.observability.InMemoryTraceStore;
 import io.yunxi.observability.TraceRecord;
 import io.yunxi.runtime.tenant.InvocationContext;
-import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -56,9 +55,7 @@ class TraceStoreSpanProcessorTest {
             parent.end();
         }
 
-        List<String> recent = store.recentTraceIds(1);
-        assertEquals(1, recent.size());
-        TraceRecord record = store.read(recent.get(0));
+        TraceRecord record = store.read(parent.getSpanContext().getTraceId());
         assertEquals(parent.getSpanContext().getTraceId(), record.traceId());
         assertEquals("user-1", record.userId());
         // 租户维度由 TenantEnrichingTraceStore 出口装饰器统一补齐，桥接点只透传空值。
@@ -74,7 +71,7 @@ class TraceStoreSpanProcessorTest {
                 .setAttribute(OP_NAME, "invoke_agent")
                 .startSpan();
         span.end();
-        assertTrue(store.recentTraceIds(1).isEmpty());
+        assertNull(store.read(span.getSpanContext().getTraceId()));
     }
 
     /** 无顶层 invoke_agent 的孤儿子 span 丢弃，不产生无归属轨迹，也不驻留缓冲。 */
@@ -86,7 +83,7 @@ class TraceStoreSpanProcessorTest {
                 .setAttribute(OP_NAME, "chat")
                 .startSpan();
         child.end();
-        assertTrue(store.recentTraceIds(1).isEmpty());
+        assertNull(store.read(child.getSpanContext().getTraceId()));
     }
 
     /** 顶层结束后再到的迟到子 span 不复活轨迹（缓冲已随顶层 flush 移除）。 */

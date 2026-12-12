@@ -29,16 +29,25 @@ public class ConfigurableModelRoutingPolicy implements ModelRoutingPolicy {
     private final ModelProperties properties;
     /** 自动选型精排器：规则式粗筛后可对候选二次排序；不干预时沿用规则式结果。 */
     private final FineRankingScorer fineRankingScorer;
+    /** 租户绑定解析器（可选）：非 null 时 route() 内绑定优先，未绑定回落静态路由（零行为变化）。 */
+    private final TenantModelResolver tenantModelResolver;
 
     /** 以默认规则式精排器构造策略。 */
     public ConfigurableModelRoutingPolicy(ModelProperties properties) {
-        this(properties, new RuleBasedFineRankingScorer());
+        this(properties, new RuleBasedFineRankingScorer(), null);
     }
 
-    /** 注入模型配置与精排器，并在构造期做启动快速失败校验（defaults 类型一致 + Auto 候选池非空 + llm 远程拓扑）。 */
+    /** 注入模型配置与精排器构造策略（无租户绑定解析：行为与历史版本一致）。 */
     public ConfigurableModelRoutingPolicy(ModelProperties properties, FineRankingScorer fineRankingScorer) {
+        this(properties, fineRankingScorer, null);
+    }
+
+    /** 注入模型配置、精排器与租户绑定解析器，并在构造期做启动快速失败校验（defaults 类型一致 + Auto 候选池非空 + llm 远程拓扑）。 */
+    public ConfigurableModelRoutingPolicy(ModelProperties properties, FineRankingScorer fineRankingScorer,
+            TenantModelResolver tenantModelResolver) {
         this.properties = properties;
         this.fineRankingScorer = fineRankingScorer;
+        this.tenantModelResolver = tenantModelResolver;
         validateDefaultsTypeConsistency();
         validateAutoCandidatePool();
         validateLlmRemoteTopology();
@@ -98,17 +107,25 @@ public class ConfigurableModelRoutingPolicy implements ModelRoutingPolicy {
     }
 
     /**
-     * 按 agentId 解析路由：primary=auto 或未声明路由时返回 auto=true 的空主模型结果（由 AutoModelProvider 动态选型）；
+     * 按 agentId 解析路由：primary=auto 或未声明路由时返回 auto=true 的空主模型结果（由逐调用模型路由中间件动态选型）；
      * 否则把逻辑名（含兜底）解析为框架 id；primary 为空时抛 IllegalStateException（fail-fast）。
      */
     @Override
     public RoutedModel route(String agentId, String intent, RuntimeContext ctx) {
+        // 租户绑定优先：绑定租户整路由采用绑定模型（含自动选型路由）；未绑定/空租户/解析器
+        // 缺位时逐层回落到既有 yml 静态路由语义（零行为变化）。解析只读内存快照。
+        if (tenantModelResolver != null) {
+            java.util.Optional<String> bound = tenantModelResolver.resolveBoundModelId();
+            if (bound.isPresent()) {
+                return new RoutedModel(bound.get(), List.of());
+            }
+        }
         AgentRoute agentRoute = properties.getRouting().get(agentId);
         if (agentRoute != null) {
             String primaryName = agentRoute.getPrimary();
             if (AUTO.equals(primaryName)) {
-                // 自动选型：模型在每次调用时由 AutoModelProvider 按任务信号动态选择（见 resolveAuto）。
-                // primaryModelId 留空，AgentConfigurer 读到 auto=true 后会注入 AutoModelProvider 而非固定 Model。
+                // 自动选型：模型在请求期由逐调用模型路由中间件按任务信号动态选择（见 resolveAuto）。
+                // primaryModelId 留空，AgentConfigurer 读到 auto=true 后取一个稳定候选作为构建期兜底。
                 return new RoutedModel(null, List.of(), true);
             }
             if (primaryName == null) {
@@ -162,15 +179,6 @@ public class ConfigurableModelRoutingPolicy implements ModelRoutingPolicy {
                 .map(this::toFrameworkId)
                 .toList();
         return new RoutedModel(primary, fallbacks, false);
-    }
-
-    /** 候选池 llm 项的最大上下文窗口（用于 AutoModelProvider 的 getContextWindowSize 兜底），无则 0。 */
-    public int maxCandidateContextWindow() {
-        return properties.getCatalog().values().stream()
-                .filter(e -> "llm".equals(e.getType()) && e.getContextWindow() != null)
-                .mapToInt(ModelEntry::getContextWindow)
-                .max()
-                .orElse(0);
     }
 
     /** 候选是否满足任务信号的能力约束（媒体 / 工具密集 / 长文本）。 */

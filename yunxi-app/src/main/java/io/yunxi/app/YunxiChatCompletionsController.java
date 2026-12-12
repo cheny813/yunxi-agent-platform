@@ -147,7 +147,7 @@ public class YunxiChatCompletionsController extends ChatCompletionsController {
                     .body(createCompletionStream(request));
         }
         String requestId = UUID.randomUUID().toString();
-        AgentCommand command = buildCommand(request, resolveUserId(), sessionHeader());
+        AgentCommand command = buildCommand(request, resolveUserId(), sessionHeader(), requestId);
         // 身份随 command.invocation 下沉内核：门面执行入口统一绑定订阅链，协议侧不再包裹 TenantContext。
         return executionFacade.execute(command)
                         .filter(e -> e instanceof AgentResultEvent)
@@ -186,7 +186,8 @@ public class YunxiChatCompletionsController extends ChatCompletionsController {
         // chunk 流终止（完成/出错/被取消）时经 terminated 信号停止心跳。
         reactor.core.publisher.Sinks.Empty<Object> terminated = reactor.core.publisher.Sinks.empty();
         Flux<ServerSentEvent<String>> chunks =
-                mapper.toChunks(executionFacade.execute(buildCommand(request, resolveUserId(), sessionHeader())))
+                mapper.toChunks(executionFacade.execute(
+                        buildCommand(request, resolveUserId(), sessionHeader(), requestId)))
                         .map(this::toSse)
                         .doOnComplete(() -> terminated.tryEmitEmpty())
                         .doOnError(terminated::tryEmitError)
@@ -213,7 +214,8 @@ public class YunxiChatCompletionsController extends ChatCompletionsController {
     }
 
     /** 把 ChatCompletionsRequest 翻译为 AgentCommand：校验 agentId 存在、推导会话 id、转换消息列表。 */
-    private AgentCommand buildCommand(ChatCompletionsRequest request, String userId, String sessionHeader) {
+    private AgentCommand buildCommand(ChatCompletionsRequest request, String userId, String sessionHeader,
+            String requestId) {
         String agentId = request.getModel();
         // model 即 agentId，缺失属客户端参数错误（400）；放行会穿透到框架注册表并对 null 键抛 NPE 升格 500。
         if (agentId == null || agentId.isBlank()) {
@@ -232,7 +234,7 @@ public class YunxiChatCompletionsController extends ChatCompletionsController {
         return new AgentCommand(
                 agentId, null, userId, sessionId, messages,
                 Map.of(), null, Map.of(), null, null, null, InvocationContext.current(), null,
-                new ProtocolEnvelope("chat-completions", null));
+                new ProtocolEnvelope("chat-completions", null, requestId));
     }
 
     /** 解析当前 userId：优先取 {@link UserIdCaptureFilter} 暂存的身份 SPI 验签结果，无则回退传统归一。 */

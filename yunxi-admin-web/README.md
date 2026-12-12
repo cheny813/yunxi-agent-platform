@@ -79,7 +79,7 @@ npm --prefix yunxi-admin-web run dev   # http://localhost:5174/admin/
 - 租户是一等控制面实体：租户页提供新增、停用、退役与恢复；应用管理中的 `tenantId` 只是引用，必须先登记租户才能注册应用。
 - 在线 Agent 的 YAML 视图只读，展示当前定义或历史版本；修改仍走受控字段与发布闸门，不提供 YAML 编辑。
 - 页面提供登录 / 退出入口：用户名 + 口令以 HTTP Basic 提交，凭据只存在当前页面内存，刷新或退出即失效，不写 `localStorage` / `sessionStorage`。
-- 本地开发默认管理员账号为 `admin`，口令为 `yunxi-dev-pass`（由 `start-yunxi.ps1` 注入）；该口令只用于本地体验，生产必须替换并通过 HTTPS 访问。
+- 本地开发默认管理员账号为 `admin`，口令为 `yunxi-dev-pass`（由 `start-yunxi.ps1` 注入，作为首启播种种子写入数据库；库中已有凭证后该配置不再参与认证）。口令可在「账号安全」页在线修改，修改后立即生效；忘记口令时设 `YUNXI_SECURITY_RESET_ADMIN_CREDENTIAL=true` 重启覆盖库中凭证。该口令只用于本地体验，生产必须替换并通过 HTTPS 访问。
 - JWT 模式下若 `identity.admin-users` 为空，管理面完全不可达（fail-closed）——这是设计，不是故障。
 
 ## 页面

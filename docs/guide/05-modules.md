@@ -14,7 +14,7 @@ yunxi-agent-platform/
 ├── yunxi-capability        # 唯一 MCP 注册路径（McpDirectory）、技能注册表、模型路由策略
 ├── yunxi-runtime           # 唯一装配点（AgentConfigurer）、统一执行门面（ExecutionFacade）、运行时上下文富化、主备模型提供器
 ├── yunxi-ingress           # 传输适配器与统一入口网关（聚合 web / A2A / AG-UI / Chat Completions 四协议）
-├── yunxi-fabric            # aistio 控制面 / 数据面接入 + 分布式运行时后端接线
+├── yunxi-fabric            # 分布式运行时后端接线（跨实例事件总线 / 会话闸门 / 状态与沙箱守卫）
 ├── yunxi-intelligence       # 四段式意图管线（归一化/槽位 → 候选收窄 → 闭集分类 → 决策融合）+ MUSE 技能自进化引擎
 ├── yunxi-a2ui              # A2UI 生成式 UI 协议适配层（默认关闭、显式启用）
 ├── yunxi-app               # 可执行应用打包（统一入口，端口 40001）
@@ -68,7 +68,7 @@ yunxi-a2ui     ──► yunxi-runtime + a2ui4j-core / a2ui4j-catalog（外部 S
 
 ### 职责
 
-提供轨迹 / 审计 / 度量存储的接口定义与 standalone 内存实现，被 `yunxi-capability`、`yunxi-runtime` 等平面依赖，是跨平面可观测能力的统一底座；cluster 的 Redis 后端与轨迹采集桥在 `yunxi-app` 装配。
+提供轨迹 / 审计 / 度量存储的接口定义与 standalone 内存审计实现（轨迹仅保留内存测试替身），被 `yunxi-capability`、`yunxi-runtime` 等平面依赖，是跨平面可观测能力的统一底座；审计的 Redis 后端、轨迹的 JDBC 落库实现与轨迹采集桥在 `yunxi-app` 装配。
 
 ---
 
@@ -94,12 +94,12 @@ yunxi-runtime/src/main/java/io/yunxi/runtime/
 ├── ModelFactory.java               # 模型工厂（按 modelId 解析 AgentScope Model，生产装配委托框架 ModelRegistry）
 ├── AgentLookup.java               # 框架 AguiAgentRegistry 薄委托 seam（configure 后登记，单例 Agent 真相源在框架 AguiAgentRegistry）
 ├── AgentDefinitionLoader.java      # 加载 classpath*:agent-definitions/**/*.yml 并校验注册进 ConfigCenter
-├── DistributedRuntimeConfig.java   # 分布式运行时配置（stateStore / sessionTurnGate 等）
+├── DistributedRuntimeConfig.java   # 分布式运行时配置（distributedStore / sharedChunkStore / sandboxExecutionGuard）
 ├── MuseToolRegistrar.java          # MUSE 元工具注册 SPI
 ├── RuntimeContextEnricher.java / RuntimeContextEnrichers.java  # 运行时上下文富化
-├── Settle.java / AgentCommand.java / AgentBuiltEvent.java   # 执行结算（record Settle，含 Status 枚举）/ 执行命令（record AgentCommand，ExecutionFacade 入参）/ 构建事件（Spring ApplicationEvent）
-├── AgentBuildContributor.java      # 构建期横切贡献点（如 aistio Level-2 事件观测）
-├── AgentSessionBusyException.java / NoSuchAgentException.java
+├── Settle.java / AgentCommand.java   # 执行结算（record Settle，含 Status 枚举）/ 执行命令（record AgentCommand，ExecutionFacade 入参）
+├── AgentBuildContributor.java      # 构建期横切贡献点（如 A2UI 提示词注入）
+├── NoSuchAgentException.java
 ├── middleware/   # 协议无关横切中间件（对所有协议统一生效，由 AgentConfigurer 装配）
 │   ├── ChatAuditMiddleware.java            # 对话审计
 │   ├── HitlMiddleware.java                 # 人工审核（HITL）
@@ -135,7 +135,6 @@ MCP 工具由 AgentScope 框架原生管理：`AgentConfigurer.buildToolkit()` �
 | 契约（AgentSpec / 校验 / 编解码） | `yunxi-definition`（AgentSpec / AgentSpecValidator / SpecCodec） |
 | 意图引擎 / MUSE 自进化 | `yunxi-intelligence`（DefaultIntentEngine / SelfEvolutionEngine 等，见本节末） |
 | 传输适配与四协议入口 | `yunxi-ingress`（ConversationController / IngressGateway / ProtocolAdapter） |
-| aistio 控制面 / 数据面接入 | `yunxi-fabric.aistio`（AistioConnector / YunxiFrameworkAdapter） |
 
 ---
 
@@ -145,39 +144,30 @@ MCP 工具由 AgentScope 框架原生管理：`AgentConfigurer.buildToolkit()` �
 
 平台的**传输适配器与统一入口网关**，集中承载 web / A2A / AG-UI / Chat Completions 四类 web 级协议的所有外部 HTTP 入口与边缘横切（认证 / 限流 / 可观测）、协议服务端接入与路由。IM 渠道（钉钉 / 企微 / 飞书 / GitHub / GitLab / 微信 iLink）/ 编程式 ChatUi 走第二条入口路径（见 [16.8 IM 渠道网关](./16-ingress-gateway.md)）。聚合 web / A2A / AG-UI / Chat Completions 四协议，详见 [16. 统一入口网关](./16-ingress-gateway.md)。
 
-> aistio 管控面的 HTTP 边缘（基址 `/agentscope`，如 `/agentscope/health`）由 AgentScope-Java 框架 aistio 扩展的自注册端点提供，yunxi 不另行实现该控制器；`yunxi-ingress` 与 `yunxi-fabric` 保持编译隔离。
-
 ---
 
-## yunxi-fabric（aistio 控制面集成）
+## yunxi-fabric（分布式运行时后端）
 
 ### 职责
 
-承载 yunxi 与 aistio 管控面的全部对接，是**传输层 / 外部集成**，不携带任何推理语义：
+提供跨实例共享状态的后端实现，不携带 Agent 推理语义：
 
-- **注册与心跳**：`AistioConnector` 复用 AgentScope-Java 框架 `Aistio.instrument(agent, AistioConfig, adapter)` 完成自注册、心跳与 gRPC 对话流；yunxi 不自建注册与心跳调度。
-- **编排对齐**：yunxi 经 `AgentDefinitionLoader` 加载 AgentSpec 并注册进 `ConfigCenter`（当前 `AgentSpec` 不含 `orchestration` 字段，编排门禁随旧 schema 移除），控制面对齐由 `AistioIntegration` 承担；yunxi 不另建编排 trigger / translator / exporter。
-- **数据面视图**：由框架 `HarnessAgent` 直接提供，yunxi 不另建 `DataPlaneContract` / 治理视图类。HTTP 边缘（基址 `/agentscope`）由框架 aistio 扩展的自注册端点提供，ingress 对 `yunxi-fabric` 保持编译隔离。
-- **任务接活**：`YunxiFrameworkAdapter` 把控制面下推的 `AgentTaskAssignment` 转交框架官方 `HarnessAgentTaskStarter`，yunxi 不另研执行器。
+- **跨实例事件总线**：`CrossInstanceEventBus` / `CrossInstanceEvent` / `CrossInstanceEventType`，承载配置变更广播与 Agent 重建触发；内存与 Redis 两类实现按部署形态装配。
+- **跨实例 keyed 租约锁**：`RedisSessionTurnGate`（框架 `SessionTurnGate` 语义）服务 MUSE 技能演进等离线批处理的跨副本单写者互斥，cluster 模式装配；会话轮次串行化由 Durable 执行内核的 lease/fencing 承载，不再接入会话执行路径。
+- **分布式状态与沙箱守卫**：`InMemoryDistributedRuntimeConfig` / `RedisDistributedRuntimeConfig` 装配 `DistributedStore`；`RedisSandboxExecutionGuard` 承担跨实例沙箱并发守卫。
+- **共享文件存储**：`InMemoryBaseStore` 等内存实现用于开发验证，生产集群走对象存储后端。
+
+自 AgentScope-Java 2.1.0-beta2 起，旧 AgentScope Service 控制面模块已被官方移除；本平台原先的 aistio 接线与部署编排已一并删除，不再提供该集成。A2A 已适配协议 1.0（SDK 1.5.1.Final），MCP SDK 2.0 已重新编译通过；Durable 持久执行层已接入，默认关闭，启用后所有租户由统一执行内核承载 turn 状态，旧会话轮次闸门的执行路径职责已随统一内核退役。
 
 ### 包结构
 
 ```
 yunxi-fabric/src/main/java/io/yunxi/fabric/
-├── aistio/
-│   ├── AistioConnector.java            # 复用框架 Aistio.instrument 的自注册 / 心跳 / gRPC 对话流连接器
-│   ├── AistioIntegration.java          # aistio 集成装配（单一集成点，实现 AgentBuildContributor）
-│   ├── AistioIntegrationProperties.java # yunxi.aistio.* 配置绑定
-│   ├── AistioLifecycle.java            # 生命周期
-│   ├── YunxiFrameworkAdapter.java      # 框架适配桥（AgentTask 接活转交官方 Starter）
-│   └── YunxiAgentBuilderSupplier.java  # 工作区构建器底座（@Component）
-├── distributed/
-│   ├── InMemoryDistributedRuntimeConfig.java
-│   └── RedisDistributedRuntimeConfig.java
-└── RedisSessionTurnGate.java           # 跨实例会话轮次闸门
+├── CrossInstanceEvent.java / CrossInstanceEventType.java / CrossInstanceEventBus.java
+├── InMemoryBaseStore.java / InMemoryDistributedRuntimeConfig.java
+├── RedisDistributedRuntimeConfig.java / RedisSessionTurnGate.java
+└── RedisMessageBus.java / RedisSandboxExecutionGuard.java
 ```
-
-> **启用开关**：`yunxi.aistio.enabled`（默认 `false`）。关闭时 `yunxi-fabric` 的 aistio 集成（`AistioIntegration` 等）不装配，控制面相关能力整体离线，不影响其它模块。控制面编排脚本见 [08. 部署运维 · aistio 控制面本地编排](./08-deployment.md#aistio)（`deploy/aistio/`）。
 
 ### 与 yunxi-runtime 的依赖边界（单一方向）
 
@@ -249,7 +239,7 @@ yunxi:
 
 ### 职责
 
-跨模块启动与契约测试平面，承载端到端验证（如 aistio 真实控制面注册、四协议入口契约等）。
+跨模块启动与契约测试平面，承载端到端验证（如四协议入口契约、跨实例事件与租户隔离等）。
 
 ---
 
@@ -283,9 +273,8 @@ yunxi-mcp-servers/          ← 独立项目，30+ MCP 服务
 | 服务 | 端口 | 说明 |
 |------|------|------|
 | yunxi-app | 40001 | 统一入口（可执行服务，内含 yunxi-runtime 核心框架） |
-| aistio 管控面 | 18081 / 18090 | 可选，见 [08. 部署运维 · aistio 控制面本地编排](./08-deployment.md#aistio)（`deploy/aistio/`） |
 | mysql | 3306 | ConfigCenter 唯一真相源与平台自有表（在 `yunxi-config` 中配置） |
-| redis | 6379 | 会话 / 缓存 / 分布式锁 / 审计与轨迹 cluster 后端（见 [06. 配置指南](./06-configuration.md)） |
+| redis | 6379 | 会话 / 缓存 / 分布式锁 / 审计 cluster 后端（见 [06. 配置指南](./06-configuration.md)） |
 | nacos | 8848 | 服务发现与 MCP 全量快照底座（ConfigCenter 在 MySQL） |
 | milvus | 19530 | 向量检索 |
 | MCP 服务组 | 40101-40103、40501-40509、40602 | `yunxi-mcp-servers` 仓库提供 |

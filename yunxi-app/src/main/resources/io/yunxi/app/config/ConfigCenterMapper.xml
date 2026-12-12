@@ -15,12 +15,14 @@
     <insert id="upsert">
         INSERT INTO ${table} (kind, item_id, payload, updated_at)
         VALUES (#{kind}, #{itemId}, #{payload}, #{updatedAt})
-        ON DUPLICATE KEY UPDATE payload = VALUES(payload), updated_at = VALUES(updated_at)
+        ON CONFLICT (kind, item_id) DO UPDATE
+        SET payload = EXCLUDED.payload, updated_at = EXCLUDED.updated_at
     </insert>
 
     <insert id="insertIfAbsent">
-        INSERT IGNORE INTO ${table} (kind, item_id, payload, updated_at)
+        INSERT INTO ${table} (kind, item_id, payload, updated_at)
         VALUES (#{kind}, #{itemId}, #{payload}, #{updatedAt})
+        ON CONFLICT (kind, item_id) DO NOTHING
     </insert>
 
     <delete id="delete">

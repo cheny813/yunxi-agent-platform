@@ -150,3 +150,196 @@ test('_stripSentinel: 单块剥离、未闭合截断、多块剥离', () => {
     api._stripSentinel(block + '中段' + block + '尾'),
     '中段尾');
 });
+
+// ── 会话跨轮复用：autoManageConversation 必须真正复用上一次生成的 sessionId ──
+
+test('yunxiChat: autoManageConversation 跨轮复用 sessionId，reset 后换新', async () => {
+  const originalFetch = globalThis.fetch;
+  const bodies = [];
+  globalThis.fetch = async (_url, init) => {
+    bodies.push(JSON.parse(init.body));
+    return { ok: true, json: async () => ({ text: 'ok' }) };
+  };
+  try {
+    await api.yunxiChat({ mode: 'sync', agentId: 'a', text: '第一轮' });
+    await api.yunxiChat({ mode: 'sync', agentId: 'a', text: '第二轮' });
+    assert.ok(bodies[0].sessionId, '第一轮应自动生成 sessionId');
+    assert.strictEqual(
+      bodies[1].sessionId, bodies[0].sessionId,
+      '第二轮未复用自动生成的 sessionId——多轮会话上下文会丢失'
+    );
+
+    api.resetConversation();
+    await api.yunxiChat({ mode: 'sync', agentId: 'a', text: '新会话' });
+    assert.notStrictEqual(bodies[2].sessionId, bodies[0].sessionId, 'reset 后应生成新 sessionId');
+
+    await api.yunxiChat({ mode: 'sync', agentId: 'a', text: '显式指定', sessionId: 'explicit-1' });
+    await api.yunxiChat({ mode: 'sync', agentId: 'a', text: '下一轮' });
+    assert.strictEqual(bodies[4].sessionId, 'explicit-1', '显式 sessionId 也应被后续轮次复用');
+  } finally {
+    globalThis.fetch = originalFetch;
+    api.resetConversation();
+  }
+});
+
+// ── session 事件消费：平台返回的 canonical sessionId 只登记，不进正文 ──
+
+function sseStreamResponse(chunks) {
+  const encoder = new TextEncoder();
+  let index = 0;
+  return {
+    ok: true,
+    body: {
+      getReader() {
+        return {
+          async read() {
+            if (index >= chunks.length) return { done: true };
+            return { done: false, value: encoder.encode(chunks[index++]) };
+          },
+        };
+      },
+    },
+  };
+}
+
+test('yunxiChat: event:session 触发 onSession 并更新跨轮 sessionId', async () => {
+  const originalFetch = globalThis.fetch;
+  const bodies = [];
+  const sessions = [];
+  const deltas = [];
+  const sse =
+    'event:session\n' +
+    'data:{"sessionId":"canonical-1"}\n\n' +
+    'event:agent-event\n' +
+    'data:{"type":"TEXT_BLOCK_DELTA","delta":"你好"}\n\n';
+  globalThis.fetch = async (_url, init) => {
+    bodies.push(JSON.parse(init.body));
+    if (bodies.length === 1) return sseStreamResponse([sse]);
+    return { ok: true, json: async () => ({ text: 'ok' }) };
+  };
+  try {
+    await api.yunxiChat({
+      mode: 'stream', agentId: 'a', text: '第一轮',
+      onSession: (id) => sessions.push(id),
+      onDelta: (delta) => deltas.push(delta),
+    });
+    assert.deepStrictEqual(sessions, ['canonical-1'], 'session 命名事件未触发 onSession');
+    assert.deepStrictEqual(deltas, ['你好'], 'session 事件不应污染正文增量');
+    await api.yunxiChat({ mode: 'sync', agentId: 'a', text: '第二轮' });
+    assert.strictEqual(bodies[1].sessionId, 'canonical-1', 'canonical sessionId 未跨轮复用');
+  } finally {
+    globalThis.fetch = originalFetch;
+    api.resetConversation();
+  }
+});
+
+test('yunxiChat: 尾部无空行的 session 事件同样消费', async () => {
+  const originalFetch = globalThis.fetch;
+  const sessions = [];
+  globalThis.fetch = async () => sseStreamResponse([
+    'event:agent-event\ndata:{"type":"TEXT_BLOCK_DELTA","delta":"hi"}\n\n'
+    + 'event:session\ndata:{"sessionId":"canonical-tail"}',
+  ]);
+  try {
+    await api.yunxiChat({ mode: 'stream', agentId: 'a', text: 'x', onSession: (id) => sessions.push(id) });
+    assert.deepStrictEqual(sessions, ['canonical-tail'], '尾部 session 事件未消费');
+  } finally {
+    globalThis.fetch = originalFetch;
+    api.resetConversation();
+  }
+});
+
+test('yunxiChat: session 事件不影响 a2ui/macro/todo 回调分发', async () => {
+  const originalFetch = globalThis.fetch;
+  const sessions = [];
+  const a2ui = [];
+  const macros = [];
+  const todos = [];
+  const sse = [
+    'event:session\ndata:{"sessionId":"canonical-2"}\n\n',
+    'event:a2ui-message\ndata:{"surfaceId":"s1","messages":[],"issues":[]}\n\n',
+    'event:macro-dsl\ndata:{"dsl":"chart"}\n\n',
+    'event:agent-event\ndata:{"type":"TOOL_RESULT_TEXT_DELTA","toolCallName":"todo_write","toolCallId":"t1","delta":"- [ ] 任务一\\n"}\n\n',
+    'event:agent-event\ndata:{"type":"TOOL_RESULT_END","toolCallName":"todo_write","toolCallId":"t1"}\n\n',
+  ].join('');
+  globalThis.fetch = async () => sseStreamResponse([sse]);
+  try {
+    await api.yunxiChat({
+      mode: 'stream', agentId: 'a', text: 'x',
+      onSession: (id) => sessions.push(id),
+      onA2ui: (payload) => a2ui.push(payload),
+      onMacroDsl: (dsl) => macros.push(dsl),
+      onTodo: (list) => todos.push(list),
+    });
+    assert.deepStrictEqual(sessions, ['canonical-2']);
+    assert.strictEqual(a2ui.length, 1);
+    assert.strictEqual(a2ui[0].surfaceId, 's1');
+    assert.deepStrictEqual(macros, ['chart']);
+    assert.strictEqual(todos.length, 1);
+    assert.strictEqual(todos[0][0].content, '任务一');
+  } finally {
+    globalThis.fetch = originalFetch;
+    api.resetConversation();
+  }
+});
+
+// ── error 命名事件：执行故障必须触发 onError，不得静默吞掉后照常 onDone ──
+
+test('yunxiChat: event:error 触发 onError（含 errorCode/description）且不调 onDone', async () => {
+  const originalFetch = globalThis.fetch;
+  const errors = [];
+  const done = [];
+  const deltas = [];
+  const sse =
+    'event:agent-event\n' +
+    'data:{"type":"TEXT_BLOCK_DELTA","delta":"部分正文"}\n\n' +
+    'event:error\n' +
+    'data:{"agentId":"a","sessionId":"s1","text":"","status":"EXECUTION_ERROR",'
+    + '"errorCode":"AGENT_DOWN","description":"模型连接失败"}\n\n';
+  globalThis.fetch = async () => sseStreamResponse([sse]);
+  try {
+    await assert.rejects(
+      api.yunxiChat({
+        mode: 'stream', agentId: 'a', text: 'x',
+        onDelta: (d) => deltas.push(d),
+        onError: (e) => errors.push(e),
+        onDone: () => done.push(true),
+      }),
+      /模型连接失败/,
+      'error 事件必须以异常终结流，调用方可感知失败'
+    );
+    assert.strictEqual(errors.length, 1, 'onError 必须触发一次');
+    assert.strictEqual(errors[0].errorCode, 'AGENT_DOWN');
+    assert.strictEqual(errors[0].description, '模型连接失败');
+    assert.deepStrictEqual(done, [], 'error 后不得回调 onDone（正文静默截断假象）');
+  } finally {
+    globalThis.fetch = originalFetch;
+    api.resetConversation();
+  }
+});
+
+test('yunxiChat: 尾部无空行的 error 事件同样触发 onError', async () => {
+  const originalFetch = globalThis.fetch;
+  const errors = [];
+  const done = [];
+  globalThis.fetch = async () => sseStreamResponse([
+    'event:agent-event\ndata:{"type":"TEXT_BLOCK_DELTA","delta":"hi"}\n\n'
+    + 'event:error\ndata:{"status":"EXECUTION_ERROR","errorCode":"TIMEOUT","description":"执行超时"}',
+  ]);
+  try {
+    await assert.rejects(
+      api.yunxiChat({
+        mode: 'stream', agentId: 'a', text: 'x',
+        onError: (e) => errors.push(e),
+        onDone: () => done.push(true),
+      }),
+      /执行超时/
+    );
+    assert.strictEqual(errors.length, 1);
+    assert.strictEqual(errors[0].errorCode, 'TIMEOUT');
+    assert.deepStrictEqual(done, []);
+  } finally {
+    globalThis.fetch = originalFetch;
+    api.resetConversation();
+  }
+});

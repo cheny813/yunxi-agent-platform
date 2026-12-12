@@ -1,6 +1,5 @@
 package io.yunxi.app;
 
-import io.a2a.spec.TransportProtocol;
 import io.agentscope.core.agui.registry.AguiAgentRegistry;
 import io.agentscope.core.a2a.server.card.ConfigurableAgentCard;
 import io.agentscope.core.a2a.server.transport.TransportProperties;
@@ -10,6 +9,7 @@ import io.agentscope.harness.agent.gateway.HarnessGateway;
 import io.agentscope.spring.boot.admin.registry.AgentRegistry;
 import io.yunxi.capability.McpDirectory;
 import io.yunxi.definition.AgentSpec;
+import org.a2aproject.sdk.spec.TransportProtocol;
 import org.springframework.beans.factory.ObjectProvider;
 import io.yunxi.app.shard.AgentShardResolver;
 import io.yunxi.app.startup.StartupGate;
@@ -45,7 +45,7 @@ import org.springframework.stereotype.Component;
  *
  * <p>Chat Completions 不在此注册（无独立 registry），运行时由 YunxiChatCompletionsController 经 AgentLookup 按 model 选取。</p>
  *
- * <p>admin 运维平面（agentscope-admin-spring-boot-starter）：框架 admin 在 2.1.0-BETA1 基线已随远程发布可用。
+ * <p>admin 运维平面（agentscope-admin-spring-boot-starter）：框架 admin 已随远程发布可用。
  * yunxi 在此把构建出的 HarnessAgent 一并注册进框架 admin 的
  * {@code AgentRegistry}（沿用本布建器的单一真相源，不另建注册表），供 {@code /actuator/agentscope-agents}
  * 等只读盘点端点列示全局 agent inventory。admin 关闭（{@code agentscope.admin.enabled=false}）时该 Bean
@@ -92,6 +92,8 @@ public class AgentProvisioner {
     private final ObjectProvider<io.yunxi.fabric.CrossInstanceEventBus> eventBusProvider;
     /** MCP 恢复事件订阅句柄，应用关闭时释放，避免总线持有已销毁 bean。 */
     private volatile reactor.core.Disposable rebuildEventSubscription;
+    /** Agent 删除事件订阅句柄，应用关闭时释放。 */
+    private volatile reactor.core.Disposable agentRemovedSubscription;
 
     /** 构建期 MCP 注册失败的待换装登记（agentId → 定义快照与失败服务器集合）。 */
     private final Map<String, PendingRebuild> pendingRebuilds = new ConcurrentHashMap<>();
@@ -146,9 +148,11 @@ public class AgentProvisioner {
      * Toolkit / McpClientBuilder 实例，McpDirectory#buildClient 经线程安全 ConcurrentHashMap 共享连接），
      * 再串行注册进 AG-UI、A2A 与网关 runStream 三处真相源（避免多实例并发注册竞态、保持 main-agent 绑定顺序幂等）。
      * 任一构建失败即 fail-fast：不注册任何 Agent，抛异常终止启动（并行构建 HarnessAgent、串行注册三处真相源，降低启动期资源竞争与构建风暴）。
+     *
+     * <p>与删除/重建路径共用实例 monitor，避免布建期间到达的删除事件先注销后被注册写回。</p>
      */
     @EventListener(ContextRefreshedEvent.class)
-    public void provision() {
+    public synchronized void provision() {
         boolean leader = startupGate.tryAcquire();
         if (!leader) {
             // 未取得 leader 资格：不再整体跳过，每实例按 owns 过滤构建自身分片，不依赖 leader 预热。
@@ -288,7 +292,9 @@ public class AgentProvisioner {
         }
         rebuildEventSubscription = bus.subscribe(
                 io.yunxi.fabric.CrossInstanceEventType.MCP_RECOVERED, this::onMcpRecovered);
-        log.info("已订阅 MCP 恢复跨实例广播");
+        agentRemovedSubscription = bus.subscribe(
+                io.yunxi.fabric.CrossInstanceEventType.AGENT_REMOVED, this::onAgentRemoved);
+        log.info("已订阅 MCP 恢复 / Agent 删除跨实例广播");
     }
 
     /** 应用关闭时释放事件订阅，避免总线继续持有本实例回调。 */
@@ -297,6 +303,10 @@ public class AgentProvisioner {
         reactor.core.Disposable subscription = rebuildEventSubscription;
         if (subscription != null) {
             subscription.dispose();
+        }
+        reactor.core.Disposable removedSubscription = agentRemovedSubscription;
+        if (removedSubscription != null) {
+            removedSubscription.dispose();
         }
     }
 
@@ -309,7 +319,7 @@ public class AgentProvisioner {
      *
      * @param agentId 事件载荷携带的目标 Agent ID
      */
-    public void reprovisionSingleAgent(String agentId) {
+    public synchronized void reprovisionSingleAgent(String agentId) {
         java.util.Optional<AgentSpec> specOpt = agentDefinitionLoader.loadSpec(agentId);
         if (specOpt.isEmpty()) {
             log.warn("精确重建跳过：配置中心无 AgentSpec agent={}", agentId);
@@ -338,6 +348,47 @@ public class AgentProvisioner {
         } catch (RuntimeException e) {
             log.warn("Agent 精确重建失败：agent={}，保留现有实例", agentId, e);
         }
+    }
+
+    /**
+     * 处理 Agent 删除广播：只对这一个 agentId 做定点注销，不重建其它 Agent、不打断在途会话。
+     *
+     * <p>注销范围：AG-UI / A2A / admin 三处（框架均提供 unregister/evict）；
+     * {@code HarnessGateway} 仅有按 ID 覆盖的 {@code registerAgent}、无 unregister/clear（框架硬边界），
+     * 已删 Agent 在该网关的残留由执行期 {@code DefaultExecutionFacade} 的定义存在性校验兜底。</p>
+     *
+     * <p>与重建路径共用实例 monitor，避免删除与重建交错导致已删 Agent 复活。</p>
+     */
+    public synchronized void onAgentRemoved(io.yunxi.fabric.CrossInstanceEvent event) {
+        if (event.getType() != io.yunxi.fabric.CrossInstanceEventType.AGENT_REMOVED) {
+            return;
+        }
+        Object payload = event.getPayload() == null ? null : event.getPayload().get("agentId");
+        if (!(payload instanceof String agentId) || agentId.isBlank()) {
+            log.warn("Agent 删除事件缺少 agentId，跳过定点注销");
+            return;
+        }
+        if (!shardResolver.owns(agentId)) {
+            return; // 非本实例分片：由 owner 实例注销
+        }
+        try {
+            aguiAgentRegistry.unregister(agentId);
+        } catch (RuntimeException e) {
+            log.warn("AG-UI 注销失败：agent={} err={}", agentId, e.getMessage());
+        }
+        a2aServerRegistry.evict(agentId);
+        agentRegistryProvider.ifAvailable(reg -> {
+            try {
+                reg.unregister(agentId);
+            } catch (RuntimeException e) {
+                log.warn("admin 注销失败：agent={} err={}", agentId, e.getMessage());
+            }
+        });
+        pendingRebuilds.remove(agentId);
+        if (agentId.equals(mainAgentId)) {
+            mainAgentId = null;
+        }
+        log.info("Agent 定点注销完成：agent={}", agentId);
     }
 
     /** 处理 MCP 恢复广播：所有实例收到后重新布建受影响 Agent（以 ConfigCenter 最新定义为真相）。 */

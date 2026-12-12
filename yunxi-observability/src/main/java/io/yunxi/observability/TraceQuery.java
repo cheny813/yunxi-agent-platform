@@ -54,4 +54,14 @@ public record TraceQuery(
         }
         return to == null || (record.createdAt() != null && !record.createdAt().isAfter(to));
     }
+
+    /** 定宽 ISO-8601 字符串形态的起始时间，供 SQL 按字符串列比较（与落库格式一致，字典序=时间序）。 */
+    public String fromText() {
+        return IsoTimestamps.fixedWidth(from);
+    }
+
+    /** 定宽 ISO-8601 字符串形态的截止时间。 */
+    public String toText() {
+        return IsoTimestamps.fixedWidth(to);
+    }
 }

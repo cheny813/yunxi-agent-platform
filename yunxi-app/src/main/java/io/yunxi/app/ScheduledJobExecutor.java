@@ -105,7 +105,7 @@ public class ScheduledJobExecutor {
                     null,
                     identity,
                     null,
-                    ProtocolEnvelope.system());
+                    new ProtocolEnvelope("scheduler", null, traceId));
             log.info("调度触发 agentId={} userId={} tenantId={} sessionId={}",
                     request.agentId(), userId, tenantId, sessionId);
 

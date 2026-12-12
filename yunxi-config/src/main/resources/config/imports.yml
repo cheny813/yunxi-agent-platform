@@ -38,4 +38,5 @@ spring:
       classpath:config/tenant.yml,
       classpath:config/file-storage.yml,
       classpath:config/database.yml,
-      classpath:config/identity.yml
+      classpath:config/identity.yml,
+      classpath:config/a2ui.yml

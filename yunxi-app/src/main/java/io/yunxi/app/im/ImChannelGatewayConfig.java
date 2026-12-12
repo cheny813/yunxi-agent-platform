@@ -25,6 +25,7 @@ import io.agentscope.harness.agent.gateway.GatewayBootstrap;
 import io.agentscope.harness.agent.gateway.channel.Channel;
 import io.agentscope.harness.agent.gateway.channel.ChannelConfig;
 import io.agentscope.harness.agent.gateway.channel.chatui.ChatUiChannel;
+import io.yunxi.app.DurableExecutionRouter;
 import io.yunxi.config.ConfigCenter;
 import io.yunxi.observability.AuditSink;
 import io.yunxi.runtime.tenant.TenantLifecycleService;
@@ -43,7 +44,7 @@ import org.springframework.context.event.EventListener;
 /**
  * 渠道网关装配（Stage 1 试点）：
  * 把经 ChannelManager 接入的 DingTalkChannel / WeComChannel / FeishuChannel / GitHubChannel / GitLabChannel / WeixinChannel 注册进 AgentScope-Java 统一 HarnessGateway，
- * 收敛原 yunxi 自建设施（SessionTurnGuard / AgentLookup / ProtocolUserIdResolver 在网关接入后由框架等价能力替代）。
+ * 收敛原 yunxi 自建设施（AgentLookup / ProtocolUserIdResolver 在网关接入后由框架等价能力替代）。
  * ChatUiChannel 为编程式渠道（进程内、无 HTTP 端点），同样经 ChannelManager 注册，供 yunxi 内部 Java 代码 /
  * 集成测试以 ChatUiChannel.send(...) 直接驱动 Agent；不构成第二套 web 对话入口（浏览器 5173 仍走既有 ingress / AG-UI）。
  * 身份富化经 YunxiChannelRuntimeContextResolver 收口。
@@ -74,6 +75,9 @@ public class ImChannelGatewayConfig {
     /** 渠道身份归一器：仅治理映射内的渠道。 */
     private final ChannelIdentityNormalizer identityNormalizer;
 
+    /** 统一执行内核；关闭时为空，受治理渠道保持既有直连路径。 */
+    private final ObjectProvider<DurableExecutionRouter> durableRouterProvider;
+
     /** 装配完成后保存的 ChannelManager，供 yunxi 内部代码 / 集成测试以 getChannel("chatui") 取回编程式渠道句柄。 */
     private volatile ChannelManager channelManager;
 
@@ -85,12 +89,14 @@ public class ImChannelGatewayConfig {
             ConfigCenter configCenter,
             TenantLifecycleService tenantLifecycleService,
             ObjectProvider<RedisWeixinStateStore> redisStateStoreProvider,
-            ObjectProvider<AuditSink> auditSinkProvider) {
+            ObjectProvider<AuditSink> auditSinkProvider,
+            ObjectProvider<DurableExecutionRouter> durableRouterProvider) {
         this.aguiAgentRegistry = aguiAgentRegistry;
         this.properties = properties;
         this.runtimeContextResolver = runtimeContextResolver;
         this.redisStateStoreProvider = redisStateStoreProvider;
         this.tenantLifecycleService = tenantLifecycleService;
+        this.durableRouterProvider = durableRouterProvider;
         ImChannelProperties.Identity identity = properties.getIdentity();
         this.identityNormalizer = new ChannelIdentityNormalizer(
                 configCenter,
@@ -159,7 +165,8 @@ public class ImChannelGatewayConfig {
      * 身份归一治理包装：仅当渠道在 {@code yunxi.im.identity.channel-tenants} 治理映射内时包一层
      * {@link IdentityNormalizingChannel}（拦截 {@code init(Gateway)} 注入归一网关）；未映射渠道原样
      * 透传、零行为变化。chatui 为编程式渠道（内部代码 / 集成测试按 ChatUiChannel 原类型句柄驱动），
-     * 即使误配进映射也不包装。
+     * 即使误配进映射也不包装。受治理渠道当次回复仍由渠道回包地址完成；框架网关的会话级唤醒与主动播报路由
+     * 属于既有执行链，接入统一内核后不随统一内核保留。
      */
     private Channel decorate(Channel channel) {
         if (ChatUiChannel.CHANNEL_ID.equals(channel.channelId())) {
@@ -171,7 +178,8 @@ public class ImChannelGatewayConfig {
         if (identityNormalizer.governs(channel.channelId())) {
             log.info("渠道 {} 已接入身份归一治理（未绑定用户按 {} 模式处置）。",
                     channel.channelId(), properties.getIdentity().getMode());
-            return new IdentityNormalizingChannel(channel, identityNormalizer, tenantLifecycleService);
+            return new IdentityNormalizingChannel(channel, identityNormalizer, tenantLifecycleService,
+                    durableRouterProvider.getIfAvailable(), properties.getDefaultAgentId());
         }
         return channel;
     }

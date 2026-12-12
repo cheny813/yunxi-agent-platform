@@ -47,6 +47,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 @TestPropertySource(properties = {
         "yunxi.security.user-name=admin",
         "yunxi.security.user-password=test-secret",
+        "yunxi.security.reset-admin-credential=true",
         "yunxi.tenant.enabled=true"
 })
 @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named = "real.llm", matches = "true")

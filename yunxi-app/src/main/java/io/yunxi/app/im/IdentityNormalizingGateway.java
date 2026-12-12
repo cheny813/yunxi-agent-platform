@@ -2,81 +2,94 @@ package io.yunxi.app.im;
 
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.event.AgentEvent;
+import io.agentscope.core.event.AgentResultEvent;
+import io.agentscope.core.message.AssistantMessage;
 import io.agentscope.core.message.Msg;
 import io.agentscope.harness.agent.HarnessAgent;
 import io.agentscope.harness.agent.gateway.Gateway;
 import io.agentscope.harness.agent.gateway.MsgContext;
 import io.agentscope.harness.agent.gateway.channel.InboundMessage;
 import io.agentscope.harness.agent.gateway.channel.OutboundAddress;
+import io.yunxi.app.DurableExecutionRouter;
+import io.yunxi.runtime.AgentCommand;
+import io.yunxi.runtime.ProtocolEnvelope;
 import io.yunxi.runtime.tenant.InvocationContext;
-import io.yunxi.runtime.tenant.TenantContext;
 import io.yunxi.runtime.tenant.TenantLifecycleService;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 /**
- * Gateway 装饰器：在 {@link Gateway} 入口对 {@link MsgContext} 应用渠道身份归一，
- * 把归一产出的归属租户同时放进调用方 {@link RuntimeContext} 与 Reactor 身份链。
- *
- * <p>之所以包装 Gateway 而非 Channel 的 {@code dispatch}：渠道实现（如钉钉 / 企业微信的 webhook
- * 处理器）在内部以 self-call 调用自己的 dispatch，外部包装的 dispatch 拦截不到 webhook / stream
- * 入站路径；而所有入站路径（含 webhook、stream、编程式调用）都经由渠道持有的 gateway 引用进入
- * {@code run(...) / runStream(...)}，且所有方法签名均以 {@link MsgContext} 为首参——在此单点改写
- * {@code MsgContext.userId} 即可覆盖全部渠道与接收模式。</p>
- *
- * <p>身份传播两条腿：① 归一命中后把归属租户写进 callerContext（框架据此构造 Agent 的
- * {@link RuntimeContext}，供上下文消费方读取）；② 用 {@link TenantContext#withTenant} 把租户绑到
- * 返回的订阅链，使 {@code onAgent} 中间件经 {@code TenantContext.current()} 在异步边界后仍读到
- * 归一租户。未命中归一（未治理 / fallback 未绑定 / 主动播报无 userId）不注入身份，维持原行为。</p>
- *
- * <p>回包寻址 {@link OutboundAddress} 由渠道在归一前已按原始会话构造，不受改写影响。</p>
+ * Gateway 装饰器：渠道身份归一成功后，受治理渠道的入站消息一律翻译为协议无关命令交统一执行内核，
+ * 切流与否只由内核内部按租户裁决；未治理身份或内核未装配时直接委托真实网关，保持零行为变化。
+ * 统一内核路径的当次回复由渠道自身回包地址完成；框架网关维护的会话级唤醒与主动播报路由属于
+ * 既有执行链的生命周期，不随统一内核保留。
  */
 public final class IdentityNormalizingGateway implements Gateway {
 
-    /** 被包装的真实网关。 */
+    /** 被装饰的真实渠道网关，未治理身份走此委托链。 */
     private final Gateway delegate;
-    /** 渠道身份归一器。 */
+
+    /** 渠道身份归一器，把外部渠道账号解析为平台统一用户与租户。 */
     private final ChannelIdentityNormalizer normalizer;
-    /** 租户生命周期服务：构造完整身份时取实时 status。 */
+
+    /** 租户生命周期服务，构造完整身份时读取租户实时状态。 */
     private final TenantLifecycleService lifecycle;
 
-    /** 注入租户生命周期服务，归一命中后构造完整 InvocationContext 下沉订阅链。 */
+    /** 统一执行内核；未装配时渠道保持直连，避免改变无内核部署形态。 */
+    private final DurableExecutionRouter durableRouter;
+
+    /** 入站消息未显式指定 Agent 时使用的默认 Agent 标识。 */
+    private final String defaultAgentId;
+
+    /** 构造网关装饰器，注入真实网关、身份归一器、租户状态服务与统一执行内核。 */
     public IdentityNormalizingGateway(Gateway delegate, ChannelIdentityNormalizer normalizer,
-            TenantLifecycleService lifecycle) {
+            TenantLifecycleService lifecycle, DurableExecutionRouter durableRouter,
+            String defaultAgentId) {
         this.delegate = delegate;
         this.normalizer = normalizer;
         this.lifecycle = lifecycle;
+        this.durableRouter = durableRouter;
+        this.defaultAgentId = defaultAgentId;
     }
 
-    /** 绑定主 Agent 直接委托真实网关。 */
+    /** 绑定主 Agent：注册入口由真实网关持有，装饰器不复制注册表。 */
     @Override
     public void bindMainAgent(HarnessAgent agent) {
         delegate.bindMainAgent(agent);
     }
 
-    /** 注册 Agent 直接委托真实网关。 */
+    /** 注册具名 Agent：注册入口由真实网关持有，装饰器不复制注册表。 */
     @Override
     public void registerAgent(String agentId, HarnessAgent agent) {
         delegate.registerAgent(agentId, agent);
     }
 
-    /** 无回包地址执行：归一身份后委托并把归属租户绑到订阅链。 */
+    /** 两参执行入口：归一身份后按归属选择统一内核或真实网关。 */
     @Override
     public Mono<Msg> run(MsgContext context, List<Msg> messages) {
         ChannelIdentityNormalizer.Normalized n = normalizer.normalize(context, null);
-        return bind(delegate.run(n.context(), messages, null, n.callerContext()), n);
+        InvocationContext identity = normalizedIdentity(n);
+        if (usesKernel(identity)) {
+            return bind(kernelRun(n, messages, identity), identity);
+        }
+        return bind(delegate.run(n.context(), messages, null, n.callerContext()), identity);
     }
 
-    /** 带回包地址执行：归一身份后委托并把归属租户绑到订阅链。 */
+    /** 带回包地址的执行入口：统一内核只负责执行，回包仍由渠道自身投递。 */
     @Override
     public Mono<Msg> run(MsgContext context, List<Msg> messages, OutboundAddress outboundAddress) {
         ChannelIdentityNormalizer.Normalized n = normalizer.normalize(context, null);
-        return bind(delegate.run(n.context(), messages, outboundAddress, n.callerContext()), n);
+        InvocationContext identity = normalizedIdentity(n);
+        if (usesKernel(identity)) {
+            return bind(kernelRun(n, messages, identity), identity);
+        }
+        return bind(delegate.run(n.context(), messages, outboundAddress, n.callerContext()), identity);
     }
 
-    /** 带调用方上下文执行：归一身份（基于传入 callerContext）后委托并绑定租户。 */
+    /** 带调用方上下文的执行入口：身份归一后的上下文只用于准入与网关富化。 */
     @Override
     public Mono<Msg> run(
             MsgContext context,
@@ -84,10 +97,14 @@ public final class IdentityNormalizingGateway implements Gateway {
             OutboundAddress outboundAddress,
             RuntimeContext callerContext) {
         ChannelIdentityNormalizer.Normalized n = normalizer.normalize(context, callerContext);
-        return bind(delegate.run(n.context(), messages, outboundAddress, n.callerContext()), n);
+        InvocationContext identity = normalizedIdentity(n);
+        if (usesKernel(identity)) {
+            return bind(kernelRun(n, messages, identity), identity);
+        }
+        return bind(delegate.run(n.context(), messages, outboundAddress, n.callerContext()), identity);
     }
 
-    /** 全参数执行：归一身份后委托并绑定归属租户。 */
+    /** 完整入站元数据的执行入口：保留渠道原始消息供网关解析器读取。 */
     @Override
     public Mono<Msg> run(
             MsgContext context,
@@ -96,34 +113,49 @@ public final class IdentityNormalizingGateway implements Gateway {
             RuntimeContext callerContext,
             InboundMessage inboundMessage) {
         ChannelIdentityNormalizer.Normalized n = normalizer.normalize(context, callerContext);
+        InvocationContext identity = normalizedIdentity(n);
+        if (usesKernel(identity)) {
+            return bind(kernelRun(n, messages, identity), identity);
+        }
         return bind(delegate.run(n.context(), messages, outboundAddress, n.callerContext(),
-                inboundMessage), n);
+                inboundMessage), identity);
     }
 
-    /** 单消息执行：归一身份后委托并把归属租户绑到订阅链。 */
+    /** 单消息执行入口：把消息归一为消息列表后复用同一执行归属判断。 */
     @Override
     public Mono<Msg> run(MsgContext context, Msg message) {
         ChannelIdentityNormalizer.Normalized n = normalizer.normalize(context, null);
-        return bind(delegate.run(n.context(), List.of(message), null, n.callerContext()), n);
+        InvocationContext identity = normalizedIdentity(n);
+        if (usesKernel(identity)) {
+            return bind(kernelRun(n, List.of(message), identity), identity);
+        }
+        return bind(delegate.run(n.context(), List.of(message), null, n.callerContext()), identity);
     }
 
-    /** 流式执行（无回包地址）：归一身份后委托并绑定租户。 */
+    /** 两参流式入口：归一身份后按归属选择统一内核或真实网关。 */
     @Override
     public Flux<AgentEvent> runStream(MsgContext context, List<Msg> messages) {
         ChannelIdentityNormalizer.Normalized n = normalizer.normalize(context, null);
-        return bind(delegate.runStream(n.context(), messages, null, n.callerContext()), n);
+        InvocationContext identity = normalizedIdentity(n);
+        if (usesKernel(identity)) {
+            return bind(kernelStream(n, messages, identity), identity);
+        }
+        return bind(delegate.runStream(n.context(), messages, null, n.callerContext()), identity);
     }
 
-    /** 流式执行（带回包地址）：归一身份后委托并绑定租户。 */
+    /** 带回包地址的流式入口：统一内核只产出事件，回包仍由渠道自身投递。 */
     @Override
     public Flux<AgentEvent> runStream(
             MsgContext context, List<Msg> messages, OutboundAddress outboundAddress) {
         ChannelIdentityNormalizer.Normalized n = normalizer.normalize(context, null);
-        return bind(delegate.runStream(n.context(), messages, outboundAddress, n.callerContext()),
-                n);
+        InvocationContext identity = normalizedIdentity(n);
+        if (usesKernel(identity)) {
+            return bind(kernelStream(n, messages, identity), identity);
+        }
+        return bind(delegate.runStream(n.context(), messages, outboundAddress, n.callerContext()), identity);
     }
 
-    /** 流式执行（带调用方上下文）：归一身份后委托并绑定租户。 */
+    /** 带调用方上下文的流式入口：身份归一后的上下文只用于准入与网关富化。 */
     @Override
     public Flux<AgentEvent> runStream(
             MsgContext context,
@@ -131,11 +163,14 @@ public final class IdentityNormalizingGateway implements Gateway {
             OutboundAddress outboundAddress,
             RuntimeContext callerContext) {
         ChannelIdentityNormalizer.Normalized n = normalizer.normalize(context, callerContext);
-        return bind(delegate.runStream(n.context(), messages, outboundAddress, n.callerContext()),
-                n);
+        InvocationContext identity = normalizedIdentity(n);
+        if (usesKernel(identity)) {
+            return bind(kernelStream(n, messages, identity), identity);
+        }
+        return bind(delegate.runStream(n.context(), messages, outboundAddress, n.callerContext()), identity);
     }
 
-    /** 全参数流式执行：归一身份后委托并绑定归属租户。 */
+    /** 完整入站元数据的流式入口：保留渠道原始消息供网关解析器读取。 */
     @Override
     public Flux<AgentEvent> runStream(
             MsgContext context,
@@ -144,35 +179,78 @@ public final class IdentityNormalizingGateway implements Gateway {
             RuntimeContext callerContext,
             InboundMessage inboundMessage) {
         ChannelIdentityNormalizer.Normalized n = normalizer.normalize(context, callerContext);
+        InvocationContext identity = normalizedIdentity(n);
+        if (usesKernel(identity)) {
+            return bind(kernelStream(n, messages, identity), identity);
+        }
         return bind(delegate.runStream(n.context(), messages, outboundAddress, n.callerContext(),
-                inboundMessage), n);
+                inboundMessage), identity);
     }
 
-    /**
-     * subagent 身份继承：父执行链已通过 {@code InvocationContextAccessor} + Reactor 自动上下文传播
-     * 绑定租户，子 agent 的 onAgent 可读取同一身份（见 IdentityNormalizingGatewayTest 的继承契约测试）。
-     * 此处不再显式归一或绑定——那是主入站路径的职责，subagent 由框架在父调用链内派生。
-     */
+    /** 子 Agent 调用：由真实网关按暴露句柄路由，装饰器不改变子 Agent 语义。 */
     @Override
     public Mono<Msg> runSubagent(String subagentId, List<Msg> messages) {
         return delegate.runSubagent(subagentId, messages);
     }
 
-    /** 子 Agent 流式执行直接委托：身份由父链传播，不在本层归一。 */
+    /** 子 Agent 流式调用：由真实网关按暴露句柄路由，装饰器不改变子 Agent 语义。 */
     @Override
     public Flux<AgentEvent> runSubagentStream(String subagentId, List<Msg> messages) {
         return delegate.runSubagentStream(subagentId, messages);
     }
 
-    /** 归一命中时取归属租户；未归一（未治理 / fallback / 无 userId）返回 null，不注入身份。 */
-    private String tenantOf(ChannelIdentityNormalizer.Normalized n) {
-        RuntimeContext caller = n.callerContext();
-        return caller == null
-                ? null
-                : (String) caller.get(ChannelIdentityNormalizer.ATTR_IDENTITY_TENANT_ID);
+    /** 是否已具备进入统一执行内核的条件：内核已装配且渠道身份归一成功。 */
+    private boolean usesKernel(InvocationContext identity) {
+        return durableRouter != null && identity != null;
     }
 
-    /** 构造完整身份：tenant 来自归一映射、user 来自归一后 MsgContext、status 实时判定。 */
+    /** 流式内核入口：把渠道消息翻译为协议无关命令并交给统一执行内核。 */
+    private Flux<AgentEvent> kernelStream(
+            ChannelIdentityNormalizer.Normalized n, List<Msg> messages, InvocationContext identity) {
+        AgentCommand command = kernelCommand(n, messages, identity);
+        return durableRouter.execute(command, command.envelope());
+    }
+
+    /** 非流式内核入口：取执行流的终态结果作为渠道回复消息。 */
+    private Mono<Msg> kernelRun(
+            ChannelIdentityNormalizer.Normalized n, List<Msg> messages, InvocationContext identity) {
+        AgentCommand command = kernelCommand(n, messages, identity);
+        return durableRouter.execute(command, command.envelope())
+                .filter(AgentResultEvent.class::isInstance)
+                .map(AgentResultEvent.class::cast)
+                .map(AgentResultEvent::getResult)
+                .last(new AssistantMessage(""));
+    }
+
+    /** 构造内核命令：协议特有的回包地址不进入命令，requestId 用于幂等准入。 */
+    private AgentCommand kernelCommand(
+            ChannelIdentityNormalizer.Normalized n, List<Msg> messages, InvocationContext identity) {
+        MsgContext context = n.context();
+        String agentId = context != null && context.extra() != null
+                ? context.extra().get("agentId") : null;
+        if (agentId == null || agentId.isBlank()) {
+            agentId = defaultAgentId;
+        }
+        String sessionId = context == null ? "default" : context.canonicalKey();
+        String requestId = UUID.randomUUID().toString();
+        return new AgentCommand(
+                agentId, sessionId, context == null ? null : context.userId(), sessionId,
+                messages == null ? List.of() : messages,
+                Map.of(), Map.of(), Map.of(), null, null, null, identity, null,
+                new ProtocolEnvelope("im", null, requestId));
+    }
+
+    /** 读取归一后的完整身份，并在读取结束后复原调用方身份，避免线程池串租户。 */
+    private InvocationContext normalizedIdentity(ChannelIdentityNormalizer.Normalized n) {
+        InvocationContext previous = InvocationContext.current();
+        try {
+            return identityOf(n);
+        } finally {
+            InvocationContext.attach(previous);
+        }
+    }
+
+    /** 根据归一结果构造完整身份；未解析出租户时返回空，保持未治理渠道原样透传。 */
     private InvocationContext identityOf(ChannelIdentityNormalizer.Normalized n) {
         String tenant = tenantOf(n);
         if (tenant == null) {
@@ -183,22 +261,28 @@ public final class IdentityNormalizingGateway implements Gateway {
                 "im:" + n.context().channel() + ":" + java.util.UUID.randomUUID(), Map.of());
     }
 
-    /** 归一命中时把完整身份绑定到 Mono 订阅链，否则原样返回；admit 的 ThreadLocal 副作用同步复原。 */
-    private <T> Mono<T> bind(Mono<T> source, ChannelIdentityNormalizer.Normalized n) {
+    /** 从归一后的调用方上下文读取租户标识，缺失时返回空。 */
+    private String tenantOf(ChannelIdentityNormalizer.Normalized n) {
+        RuntimeContext caller = n.callerContext();
+        return caller == null
+                ? null
+                : (String) caller.get(ChannelIdentityNormalizer.ATTR_IDENTITY_TENANT_ID);
+    }
+
+    /** 把完整身份绑定到响应流；身份为空时原样返回，并在绑定前后复原调用方身份。 */
+    private <T> Mono<T> bind(Mono<T> source, InvocationContext identity) {
         InvocationContext previous = InvocationContext.current();
         try {
-            InvocationContext identity = identityOf(n);
             return identity != null ? InvocationContext.withContext(source, identity) : source;
         } finally {
             InvocationContext.attach(previous);
         }
     }
 
-    /** 归一命中时把完整身份绑定到 Flux 订阅链，否则原样返回；admit 的 ThreadLocal 副作用同步复原。 */
-    private <T> Flux<T> bind(Flux<T> source, ChannelIdentityNormalizer.Normalized n) {
+    /** 把完整身份绑定到事件流；身份为空时原样返回，并在绑定前后复原调用方身份。 */
+    private <T> Flux<T> bind(Flux<T> source, InvocationContext identity) {
         InvocationContext previous = InvocationContext.current();
         try {
-            InvocationContext identity = identityOf(n);
             return identity != null ? InvocationContext.withContext(source, identity) : source;
         } finally {
             InvocationContext.attach(previous);

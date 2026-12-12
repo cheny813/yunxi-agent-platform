@@ -6,7 +6,7 @@ import org.springframework.stereotype.Component;
 
 /**
  * 默认实例身份：基于 {@code spring.application.name} + 主机名 + {@code server.port} 计算
- * {@code app-host-port}。与 aistio 的 fallback 分支同款，且不依赖 aistio 是否启用（解耦条件装配）。
+ * {@code app-host-port}。不依赖任何可选集成是否启用。
  */
 @Component
 public class DefaultInstanceIdentity implements InstanceIdentity {

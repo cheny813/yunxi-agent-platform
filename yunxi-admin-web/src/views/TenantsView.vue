@@ -136,10 +136,6 @@ async function onStatus(row: TenantRecord, status: TenantStatus) {
 </template>
 
 <style scoped>
-.page { padding: 8px; }
-.page-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
-.page-head h2 { margin: 0; }
-.alert { margin-bottom: 16px; }
 .agent-panel { padding: 8px 24px 16px; }
 .agent-panel-head { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; }
 </style>

@@ -85,9 +85,12 @@ invoke_agent <agentName>          # 包裹整轮回复（顶层，一次轮次�
 ```bash
 GET /v1/admin/traces?tenantId=<tenant>&userId=&sessionId=&from=&to=&offset=0&limit=50
 GET /v1/admin/traces/<traceId>?tenantId=<tenant>   # 归属不匹配返回 404（防越权枚举）
+GET /v1/admin/traces/<traceId>/replay?tenantId=<tenant>   # 只读 SSE 回放
 ```
 
-standalone 内存版轨迹存储容量有界（默认 1024 条，淘汰最旧）；cluster 形态走 Redis 共享后端。
+回放端点使用 `TraceReplayProjector` 把已落库 span 按 `startEpochNanos` 稳定排序，输出 `event: span`（含序号、相对偏移与原始 span 字段）与末尾 `event: done`。它只读取 `TraceStore`，不重新执行 Agent、模型或工具，也不产生新的轨迹记录。
+
+轨迹统一落平台共享数据库的 `yunxi_trace` 表（`JdbcTraceStore`，standalone 与 cluster 同一实现）：数据库是共享真相源，任意实例写入后其它实例与管理端可查。写入走有界异步队列（容量 1024）：`record` 只做 spans 序列化并入队即返回，由单条守护线程逐条落库，数据库变慢不反压业务调用链；队列满或落库失败只 WARN 丢弃（观测旁路 fail-observable），因此「刚写入」的轨迹是最终一致的——写线程排干前查询可能暂时看不到。列表查询只返回概要投影（不含 spans 正文，携带 `spanCount` 计数），spans 正文经单条详情按 traceId 获取。保留期默认 30 天（`yunxi.trace.retention-days`，`<=0` 禁用），由定时清理器按天分批删除过期行（每批 500 行，避免大表长事务与长锁）。
 
 ---
 
@@ -162,15 +165,17 @@ yunxi-observability/.../observability/        # 审计 / 指标 / 存储 / 调�
 ├── MicrometerMetricRegistry.java # 生产实现：桥接到 Micrometer，经 OTLP 导出
 ├── InMemoryMetricRegistry.java  # 内存实现（测试 / 演示替身）
 ├── AuditEvent.java / AuditSink.java / InMemoryAuditSink.java
-├── TraceStore.java              # 轨迹存储接口（record / read / recentTraceIds / query）
+├── TraceStore.java              # 轨迹存储接口（record / read / recentTraceIds / query / purgeOlderThan）
 ├── TraceRecord.java / TraceQuery.java
-├── InMemoryTraceStore.java      # 内存实现（standalone，容量淘汰最旧）
+├── TraceReplayEvent.java / TraceReplayProjector.java  # 只读回放投影（稳定排序 + 相对偏移）
+├── InMemoryTraceStore.java      # 内存实现（测试替身，不进生产装配）
 ├── ScheduledRunStore.java       # 调度执行记录契约（record / query / purgeOlderThan）
 └── ScheduledRunRecord.java / ScheduledRunQuery.java / InMemoryScheduledRunStore.java
 
-yunxi-app/.../observability/              # cluster 实现 / 出口装饰 / 轨迹桥
+yunxi-app/.../observability/              # 轨迹落库实现 / 出口装饰 / 轨迹桥
 ├── RedisAuditSink.java          # 审计 Redis 落点（cluster）
-├── RedisTraceStore.java         # 轨迹 Redis 存储（cluster）
+├── JdbcTraceStore.java          # 轨迹 JDBC 落库（生产唯一实现，yunxi_trace 表）
+├── TraceRetentionCleaner.java   # 轨迹保留期清理（默认 30 天，<=0 禁用）
 ├── TenantEnrichingTraceStore.java       # 轨迹出口装饰器（补租户维度）
 └── TraceStoreSpanProcessor.java         # 轨迹采集桥（OTel SpanProcessor → TraceStore）
 
@@ -178,7 +183,7 @@ yunxi-app/.../schedule/
 └── JdbcScheduledRunStore.java   # 调度执行记录落库（append-only + 保留期清理）
 
 yunxi-app/.../admin/
-├── TraceQueryController.java    # GET /v1/admin/traces（tenantId 必填红线）
+├── TraceQueryController.java    # GET /v1/admin/traces 与单条 SSE 回放（tenantId 必填红线）
 └── ScheduledRunQueryController.java
 ```
 
@@ -186,7 +191,7 @@ yunxi-app/.../admin/
 
 ## 注意事项
 
-1. 轨迹采集桥默认开启；`yunxi.trace.ingest.enabled=false` 后框架中间件 no-op，`/v1/admin/traces` 返回空
+1. 轨迹采集桥默认开启；`yunxi.trace.ingest.enabled=false` 后框架中间件 no-op，`/v1/admin/traces` 与回放端点均无数据
 2. 指标经 `MicrometerMetricRegistry` 桥接到 Micrometer；未启用 OTLP 导出时仅进程内可读（`/actuator/metrics`），启用后外发 Collector
 3. 轨迹 span 只记 GenAI 语义约定的计数 / 用量属性，不落用户原文；审计敏感内容脱敏由 `AuditSink` 出口负责
 

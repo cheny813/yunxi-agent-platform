@@ -70,7 +70,8 @@ public class KernelBackedA2aAgentRunner implements AgentRunner {
                 null,
                 io.yunxi.runtime.tenant.InvocationContext.current(),
                 null,
-                new ProtocolEnvelope("a2a", options.getTaskId()));
+                new ProtocolEnvelope("a2a", options.getTaskId(),
+                        java.util.UUID.randomUUID().toString()));
         // 身份由 IdentityAwareA2aExecutor 在框架 executor 线程从入站 headers 显式重建并 attach，
         // 随 command.invocation 下沉内核，与其余三协议同构。
         return executor.execute(command, command.envelope());

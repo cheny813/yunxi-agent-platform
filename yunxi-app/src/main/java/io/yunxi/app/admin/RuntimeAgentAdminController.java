@@ -2,6 +2,7 @@ package io.yunxi.app.admin;
 
 import io.yunxi.app.AgentProvisioner;
 import io.yunxi.definition.AgentSpec;
+import io.yunxi.definition.CapabilityFragmentRef;
 import io.yunxi.definition.RuntimeAgentDefinition;
 import io.yunxi.definition.RuntimeAgentVersion;
 import io.yunxi.definition.YamlSpecCodec;
@@ -50,6 +51,7 @@ public class RuntimeAgentAdminController {
             String displayName,
             String description,
             List<String> skills,
+            List<CapabilityFragmentRef> fragmentRefs,
             String createdBy) {
     }
 
@@ -62,7 +64,8 @@ public class RuntimeAgentAdminController {
     public RuntimeAgentDefinition derive(@RequestBody DeriveRequest request) {
         return catalog.derive(new RuntimeAgentCatalog.DeriveRequest(
                 request.templateAgentId(), request.tenantId(), request.localName(),
-                request.displayName(), request.description(), request.skills(), request.createdBy()));
+                request.displayName(), request.description(), request.skills(),
+                request.fragmentRefs(), request.createdBy()));
     }
 
     /** 发布草稿（门禁校验 + 版本固化），本实例即时重建，其余实例经广播最终一致。 */

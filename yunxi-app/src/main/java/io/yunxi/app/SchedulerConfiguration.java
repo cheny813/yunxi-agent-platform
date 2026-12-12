@@ -146,7 +146,7 @@ public class SchedulerConfiguration {
             config.setProperty("org.quartz.jobStore.class",
                     "org.quartz.impl.jdbcjobstore.JobStoreTX");
             config.setProperty("org.quartz.jobStore.driverDelegateClass",
-                    "org.quartz.impl.jdbcjobstore.StdJDBCDelegate");
+                    "org.quartz.impl.jdbcjobstore.PostgreSQLDelegate");
             config.setProperty("org.quartz.jobStore.tablePrefix", properties.getTablePrefix());
             config.setProperty("org.quartz.jobStore.dataSource", "yunxiDS");
             config.setProperty("org.quartz.jobStore.isClustered", "true");

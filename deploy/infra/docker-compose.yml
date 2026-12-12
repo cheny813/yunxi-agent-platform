@@ -1,7 +1,7 @@
 # ============================================================
 # yunxi-agent-platform 基础设施一键启动（单机验证版）
 # ============================================================
-# 启动全部（9 个服务，开箱即用）：
+# 启动全部（10 个服务，开箱即用）：
 #   docker compose up -d
 # 停止： docker compose down
 # 重置： docker compose down -v && docker compose up -d
@@ -10,16 +10,16 @@
 #   Nacos 采用 standalone 单机（内置 Derby，免外部 MySQL），对机器要求低、开箱即用。
 #   生产高可用（3 节点集群 + Raft）请自管 Nacos 集群。
 #
-# 服务清单（共 9 个容器，全部默认启动）：
-#   核心：MySQL / Redis / etcd / MinIO / Milvus / Nacos
+# 服务清单（共 10 个容器，全部默认启动）：
+#   核心：PostgreSQL / MySQL（仅 mcp-nutrition 业务库）/ Redis / etcd / MinIO / Milvus / Nacos
 #   默认启用：Attu UI / OTel Collector / Jaeger
 #   Ollama 为本地进程（端口 11434），不在此编排，需单独安装 ollama pull。
-#   aistio 管控面（AgentScope-Service）不在此文件，见同级 deploy/aistio/。
 #
 # ┌──────────────────┬───────────┬───────────────────────────────────┐
 # │ 服务              │ 端口       │ 说明                              │
 # ├──────────────────┼───────────┼───────────────────────────────────┤
-# │ MySQL 8.0        │ 3306      │ 主数据库（会话/技能/配置持久化）    │
+# │ PostgreSQL 19    │ 5432      │ 平台自有持久化主数据库              │
+# │ MySQL 8.0        │ 3306      │ 仅 mcp-nutrition 外部业务库         │
 # │ Redis 7          │ 6379      │ 缓存/分布式状态/会话（其余特性）   │
 # │ Milvus Standalone │ 19530     │ 向量数据库（记忆/语义检索）      │
 # │ MinIO (Milvus)   │ 9000      │ Milvus 对象存储（内部）            │
@@ -39,17 +39,53 @@
 
 services:
   # ============================================================
-  # MySQL 8.0 — 主数据库
+  # PostgreSQL 19 — 平台自有持久化主数据库
   # ============================================================
-  mysql:
+  # 官方镜像从 18 起将 PGDATA 改为 /var/lib/postgresql/19/docker，
+  # 故数据卷挂载在 /var/lib/postgresql（而非旧版的 /var/lib/postgresql/data）。
+  postgres:
+    image: postgres:19-alpine
+    container_name: yunxi-postgres
+    restart: unless-stopped
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_DB: yunxi_agent_platform
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      TZ: Asia/Shanghai
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d yunxi_agent_platform"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    volumes:
+      - yunxi-postgres-data:/var/lib/postgresql
+      # 初始化脚本仅在【数据卷首次初始化】时按文件名顺序执行；已存在数据卷需 down -v 重建。
+      # 00 = 配置中心表；01 = Quartz 调度表（含 DROP TABLE）；02 = JEV 决策记录表；
+      # 03 = 技能仓库表；04 = 管理审计表；05 = 调度执行记录表；06 = 轨迹表。
+      - ./init/config-center-schema.sql:/docker-entrypoint-initdb.d/00-config-center-schema.sql:ro
+      - ./init/quartz-tables.sql:/docker-entrypoint-initdb.d/01-quartz-tables.sql:ro
+      - ./init/jev-decision-schema.sql:/docker-entrypoint-initdb.d/02-jev-decision-schema.sql:ro
+      - ./init/skill-store.sql:/docker-entrypoint-initdb.d/03-skill-store.sql:ro
+      - ./init/admin-audit-schema.sql:/docker-entrypoint-initdb.d/04-admin-audit-schema.sql:ro
+      - ./init/scheduled-run-schema.sql:/docker-entrypoint-initdb.d/05-scheduled-run-schema.sql:ro
+      - ./init/trace-schema.sql:/docker-entrypoint-initdb.d/06-trace-schema.sql:ro
+    networks:
+      - yunxi-net
+
+  # ============================================================
+  # MySQL 8.0 — 仅 mcp-nutrition 外部业务库，不属于平台自有持久化
+  # ============================================================
+  mysql-nutrition:
     image: mysql:8.0
-    container_name: yunxi-mysql
+    container_name: yunxi-mysql-nutrition
     restart: unless-stopped
     ports:
       - "3306:3306"
     environment:
       MYSQL_ROOT_PASSWORD: root
-      MYSQL_DATABASE: yunxi_agent_platform
+      MYSQL_DATABASE: yunxi_nutrition
       TZ: Asia/Shanghai
     command:
       [
@@ -57,26 +93,13 @@ services:
         "--collation-server=utf8mb4_unicode_ci",
       ]
     healthcheck:
-      test:
-        ["CMD", "mysqladmin", "ping", "-h", "localhost", "-proot"]
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-proot"]
       interval: 5s
       timeout: 3s
       retries: 20
     volumes:
-      - yunxi-mysql-data:/var/lib/mysql
-      # 初始化脚本仅在【数据卷首次初始化】时按文件名顺序执行；已存在数据卷需 down -v 重建。
-      # 00 = 配置中心表（启动最早的依赖）；
-      # 01 = Quartz 调度表（含 DROP TABLE，绝不对存量库重复执行）；
-      # 02 = JEV 决策记录表；
-      # 03 = 技能仓库表（预建兜底；功能启用时框架仍会校验 schema）；
-      # 04 = mcp-nutrition 依赖的 yunxi_nutrition 库及全部表（建库脚本来自 legacy 项目）。
-      - ./init/config-center-schema.sql:/docker-entrypoint-initdb.d/00-config-center-schema.sql:ro
-      - ./init/quartz-tables.sql:/docker-entrypoint-initdb.d/01-quartz-tables.sql:ro
-      - ./init/jev-decision-schema.sql:/docker-entrypoint-initdb.d/02-jev-decision-schema.sql:ro
-      - ./init/skill-store.sql:/docker-entrypoint-initdb.d/03-skill-store.sql:ro
-      - ./init/nutrition-schema.sql:/docker-entrypoint-initdb.d/04-nutrition-schema.sql:ro
-      - ./init/admin-audit-schema.sql:/docker-entrypoint-initdb.d/05-admin-audit-schema.sql:ro
-      - ./init/scheduled-run-schema.sql:/docker-entrypoint-initdb.d/06-scheduled-run-schema.sql:ro
+      - yunxi-mysql-nutrition-data:/var/lib/mysql
+      - ./init/nutrition-schema.sql:/docker-entrypoint-initdb.d/01-nutrition-schema.sql:ro
     networks:
       - yunxi-net
 
@@ -357,7 +380,8 @@ networks:
     driver: bridge
 
 volumes:
-  yunxi-mysql-data:
+  yunxi-postgres-data:
+  yunxi-mysql-nutrition-data:
   yunxi-redis-data:
   yunxi-etcd-data:
   yunxi-minio-data:

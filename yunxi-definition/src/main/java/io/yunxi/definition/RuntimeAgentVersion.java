@@ -20,7 +20,9 @@ public record RuntimeAgentVersion(
         /** 固化时间（ISO-8601 字符串）。 */
         String createdAt,
         /** 操作备注（发布说明 / 回滚原因）。 */
-        String note) {
+        String note,
+        /** 固化时的能力编译元数据；回滚须按它重编译并核验哈希后回写。 */
+        RuntimeAgentCompilation compilation) {
 
     /** 历史行存储键：{@code <agentId>:v<version>}。 */
     public String itemId() {

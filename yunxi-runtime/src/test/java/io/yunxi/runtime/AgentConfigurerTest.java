@@ -14,6 +14,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.when;
@@ -23,6 +24,7 @@ import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.times;
 
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -37,10 +39,16 @@ import ch.qos.logback.core.read.ListAppender;
 import org.slf4j.LoggerFactory;
 
 import io.agentscope.core.agent.RuntimeContext;
+import io.agentscope.core.message.ToolResultBlock;
+import io.agentscope.core.message.ToolResultState;
+import io.agentscope.core.message.ToolUseBlock;
 import io.agentscope.core.model.GenerateOptions;
 import io.agentscope.core.model.Model;
 import io.agentscope.core.state.AgentStateStore;
 import io.agentscope.core.state.ConflictPolicy;
+import io.agentscope.core.tool.AgentTool;
+import io.agentscope.core.tool.ToolCallParam;
+import io.agentscope.core.tool.Toolkit;
 import io.agentscope.harness.agent.DistributedStore;
 import io.agentscope.harness.agent.HarnessAgent;
 import io.agentscope.harness.agent.filesystem.remote.store.BaseStore;
@@ -49,15 +57,20 @@ import io.agentscope.harness.agent.IsolationScope;
 import io.agentscope.harness.agent.sandbox.SandboxExecutionGuard;
 import io.agentscope.harness.agent.sandbox.SandboxLease;
 import io.agentscope.harness.agent.sandbox.SandboxIsolationKey;
+import io.yunxi.capability.ConfigurableModelRoutingPolicy;
 import io.yunxi.capability.McpDirectory;
 import io.yunxi.capability.McpServerSpec;
 import io.yunxi.capability.ModelRoutingPolicy;
 import io.yunxi.capability.RoutedModel;
 import io.yunxi.config.ConfigCenter;
-import io.yunxi.config.ResolvedConfig;
 import io.yunxi.definition.AgentSpec;
 import io.yunxi.definition.AgentSpecValidator;
+import io.yunxi.definition.CallerPolicy;
+import io.yunxi.definition.CallerPolicyRule;
+import io.yunxi.definition.TenantStatus;
+import io.yunxi.runtime.tenant.InvocationContext;
 import io.yunxi.runtime.middleware.SessionToolGroupRegistry;
+import io.yunxi.runtime.middleware.YunxiModelRoutingMiddleware;
 import io.yunxi.runtime.permission.PermissionTemplateResolver;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -68,7 +81,6 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 import reactor.core.publisher.Mono;
-import org.springframework.context.ApplicationEventPublisher;
 import java.lang.reflect.Field;
 
 /**
@@ -76,7 +88,7 @@ import java.lang.reflect.Field;
  * {@link DistributedRuntimeConfig} 提供的 {@link DistributedStore} 须经 HarnessAgent.fromAgent 包裹
  * 后透传并接线，且 build() 须据此自动装配委托实例的状态存储。
  *
- * <p>正确性轴：AgentScope-Java 2.1.0-BETA1 的 HarnessAgent.Builder 已暴露
+ * <p>正确性轴：AgentScope-Java 的 HarnessAgent.Builder 已暴露
  * {@code conflictPolicy(ConflictPolicy)} 入口，且 {@code fromAgent} 传播该策略；{@code configure} 经
  * {@code .conflictPolicy(ConflictPolicy.FAIL)} 将正确性轴设为 FAIL（冲突即抛异常跳过写入，而非静默
  * OVERWRITE），须与本平台已装配的分布式会话 turnGate 配套。本测试断言 conflictPolicy 已透传为 FAIL。
@@ -96,8 +108,6 @@ class AgentConfigurerTest {
     DistributedRuntimeConfig distributedRuntimeConfig;
     @Mock
     AgentSpecValidator specValidator;
-    @Mock
-    ApplicationEventPublisher eventPublisher;
 
     private static AgentSpec sampleSpec() {
         return new AgentSpec(
@@ -111,12 +121,11 @@ class AgentConfigurerTest {
             ModelFactory modelFactory,
             DistributedRuntimeConfig distributedRuntimeConfig,
             AgentSpecValidator specValidator,
-            ApplicationEventPublisher eventPublisher,
             PermissionTemplateResolver permissionTemplateResolver) {
         return stubObjectProviders(new AgentConfigurer(
                 configCenter, mcpDirectory, routingPolicy,
                 modelFactory, distributedRuntimeConfig, specValidator,
-                List.of(), List.of(), List.of(), eventPublisher, List.of(),
+                List.of(), List.of(), List.of(), List.of(),
                 new SessionToolGroupRegistry(), permissionTemplateResolver, new MemoryProperties(),
                 ".agentscope/workspace/skills", new TenantConfig(false, "default")));
     }
@@ -148,7 +157,6 @@ class AgentConfigurerTest {
             AgentSpecValidator specValidator,
             DistributedStore store) {
         when(specValidator.validate(any())).thenReturn(AgentSpec.ValidationResult.ok());
-        when(configCenter.resolve(any())).thenReturn(mock(ResolvedConfig.class));
         RoutedModel routed = new RoutedModel("unit-test-model", List.of());
         when(routingPolicy.route(any(), any(), any())).thenReturn(routed);
         when(modelFactory.create(anyString())).thenReturn(mock(Model.class));
@@ -172,7 +180,7 @@ class AgentConfigurerTest {
 
         HarnessAgent agent = configurer(configCenter, mcpDirectory, routingPolicy,
                 modelFactory, distributedRuntimeConfig, specValidator,
-                eventPublisher, new PermissionTemplateResolver()).configure(spec);
+                new PermissionTemplateResolver()).configure(spec);
 
         assertTrue(agent instanceof HarnessAgent);
         assertSame(store, agent.getDistributedStore(),
@@ -202,7 +210,7 @@ class AgentConfigurerTest {
         when(mcpDirectory.probe("mcp1")).thenReturn(false);
 
         AgentConfigurer.ProvisionedAgent provisioned = configurer(configCenter, mcpDirectory, routingPolicy,
-                modelFactory, distributedRuntimeConfig, specValidator, eventPublisher,
+                modelFactory, distributedRuntimeConfig, specValidator,
                 new PermissionTemplateResolver()).configureDetailed(spec);
 
         assertTrue(provisioned.agent() instanceof HarnessAgent);
@@ -217,10 +225,26 @@ class AgentConfigurerTest {
                 distributedRuntimeConfig, specValidator, null);
 
         AgentConfigurer.ProvisionedAgent provisioned = configurer(configCenter, mcpDirectory, routingPolicy,
-                modelFactory, distributedRuntimeConfig, specValidator, eventPublisher,
+                modelFactory, distributedRuntimeConfig, specValidator,
                 new PermissionTemplateResolver()).configureDetailed(spec);
 
         assertTrue(provisioned.failedMcpServers().isEmpty());
+    }
+
+    @Test
+    void configureDetailed_setsFrameworkAgentIdToCanonicalIdentity() {
+        // 框架实例 id 槽位承载平台 canonical agentId：admin 盘点面、租户授权兜底、Durable 执行载荷
+        // 统一读同一身份；平台是框架明示的「id 由外部管理」场景，唯一装配点须显式传递。
+        AgentSpec spec = sampleSpec();
+        stubCollaborators(spec, configCenter, routingPolicy, modelFactory,
+                distributedRuntimeConfig, specValidator, null);
+
+        AgentConfigurer.ProvisionedAgent provisioned = configurer(configCenter, mcpDirectory, routingPolicy,
+                modelFactory, distributedRuntimeConfig, specValidator,
+                new PermissionTemplateResolver()).configureDetailed(spec);
+
+        assertEquals("agent-1", provisioned.agent().getAgentId(),
+                "框架 agentId 须等于 AgentSpec 的 canonical agentId，不得回退框架生成 UUID");
     }
 
     @Test
@@ -231,7 +255,7 @@ class AgentConfigurerTest {
 
         HarnessAgent agent = configurer(configCenter, mcpDirectory, routingPolicy,
                 modelFactory, distributedRuntimeConfig, specValidator,
-                eventPublisher, new PermissionTemplateResolver()).configure(spec);
+                new PermissionTemplateResolver()).configure(spec);
 
         assertNull(agent.getDistributedStore(),
                 "distributedStore 为 null 时应优雅跳过接线");
@@ -253,7 +277,7 @@ class AgentConfigurerTest {
 
         HarnessAgent shared = configurer(configCenter, mcpDirectory, routingPolicy,
                 modelFactory, distributedRuntimeConfig, specValidator,
-                eventPublisher, new PermissionTemplateResolver()).configure(spec);
+                new PermissionTemplateResolver()).configure(spec);
 
         // 行为断言：工作区写入须真正落到共享存储（BaseStore 乐观并发写入），而非本实例本地磁盘
         shared.getWorkspaceManager().getFilesystem()
@@ -278,10 +302,10 @@ class AgentConfigurerTest {
         PermissionTemplateResolver resolver = spy(new PermissionTemplateResolver());
         HarnessAgent agent = configurer(configCenter, mcpDirectory, routingPolicy,
                 modelFactory, distributedRuntimeConfig, specValidator,
-                eventPublisher, resolver).configure(spec);
+                resolver).configure(spec);
 
         assertNotNull(agent, "装配权限上下文后 Agent 须构建成功");
-        verify(resolver, times(1)).resolve(eq(spec.permission()), any());
+        verify(resolver, times(1)).resolve(eq(spec.permission()), anyList(), isNull());
     }
 
     @Test
@@ -297,7 +321,7 @@ class AgentConfigurerTest {
 
         HarnessAgent agent = configurer(configCenter, mcpDirectory, routingPolicy,
                 modelFactory, distributedRuntimeConfig, specValidator,
-                eventPublisher, new PermissionTemplateResolver()).configure(spec);
+                new PermissionTemplateResolver()).configure(spec);
 
         Set<String> toolNames = agent.getToolkit().getToolNames();
         for (String denied : List.of("read_file", "execute", "load_skill_through_path")) {
@@ -316,7 +340,7 @@ class AgentConfigurerTest {
 
         HarnessAgent agent = configurer(configCenter, mcpDirectory, routingPolicy,
                 modelFactory, distributedRuntimeConfig, specValidator,
-                eventPublisher, new PermissionTemplateResolver()).configure(spec);
+                new PermissionTemplateResolver()).configure(spec);
 
         Set<String> toolNames = agent.getToolkit().getToolNames();
         for (String denied : List.of("execute", "write_file", "edit_file", "list_files", "grep_files", "glob_files")) {
@@ -325,6 +349,36 @@ class AgentConfigurerTest {
         }
         assertTrue(toolNames.contains("read_file"),
                 "全局默认 deny 须保留只读 read_file");
+    }
+
+    @Test
+    void configure_attachesCallerPolicyInterceptorToProductionToolkit() {
+        AgentSpec spec = sampleSpec();
+        DistributedStore store = buildStore();
+        stubCollaborators(spec, configCenter, routingPolicy, modelFactory,
+                distributedRuntimeConfig, specValidator, store);
+        CallerPolicy deny = new CallerPolicy("t1", "default", List.of(),
+                List.of(new CallerPolicyRule("echo", null, null)), List.of(),
+                "2026-12-11T00:00:00Z");
+        when(configCenter.getCallerPolicy("t1", "user:u1")).thenReturn(Optional.empty());
+        when(configCenter.getCallerPolicy("t1", "app:app1")).thenReturn(Optional.empty());
+        when(configCenter.getCallerPolicy("t1", "default")).thenReturn(Optional.of(deny));
+
+        HarnessAgent agent = configurer(configCenter, mcpDirectory, routingPolicy,
+                modelFactory, distributedRuntimeConfig, specValidator,
+                new PermissionTemplateResolver()).configure(spec);
+        Toolkit toolkit = agent.getToolkit();
+        toolkit.registerTool(new DenyProbeTool());
+        InvocationContext identity = new InvocationContext(
+                "t1", TenantStatus.ACTIVE, "u1", "app1", null, Map.of());
+
+        ToolResultBlock result = InvocationContext.withContext(toolkit.callTool(
+                        ToolCallParam.builder()
+                                .toolUseBlock(new ToolUseBlock("c1", "echo", Map.of()))
+                                .build()),
+                identity).block(Duration.ofSeconds(5));
+
+        assertEquals(ToolResultState.DENIED, result.getState());
     }
 
     @Test
@@ -342,7 +396,7 @@ class AgentConfigurerTest {
         assertThrows(IllegalStateException.class,
                 () -> configurer(configCenter, mcpDirectory, routingPolicy,
                         modelFactory, distributedRuntimeConfig, specValidator,
-                        eventPublisher, new PermissionTemplateResolver()).configure(spec),
+                        new PermissionTemplateResolver()).configure(spec),
                 "omit execute 的 Agent 必须因未绑定真实沙箱后端而启动失败");
     }
 
@@ -362,7 +416,7 @@ class AgentConfigurerTest {
 
         HarnessAgent agent = configurer(configCenter, mcpDirectory, routingPolicy,
                 modelFactory, distributedRuntimeConfig, specValidator,
-                eventPublisher, new PermissionTemplateResolver()).configure(spec);
+                new PermissionTemplateResolver()).configure(spec);
 
         assertNotNull(agent, "声明 docker 沙箱后端后 execute 应在容器内放行，Agent 构建成功");
         assertTrue(agent.getToolkit().getToolNames().contains("execute"),
@@ -420,7 +474,7 @@ class AgentConfigurerTest {
 
         AgentConfigurer configurer = stubObjectProviders(new AgentConfigurer(
                 configCenter, mcpDirectory, routingPolicy, modelFactory, distributedRuntimeConfig,
-                specValidator, List.of(), List.of(registrar), List.of(), eventPublisher, List.of(),
+                specValidator, List.of(), List.of(registrar), List.of(), List.of(),
                 new SessionToolGroupRegistry(), new PermissionTemplateResolver(), new MemoryProperties(),
                 ".agentscope/workspace/skills", new TenantConfig(false, "default")));
         configurer.configure(spec);
@@ -438,7 +492,7 @@ class AgentConfigurerTest {
 
         AgentConfigurer configurer = stubObjectProviders(new AgentConfigurer(
                 configCenter, mcpDirectory, routingPolicy, modelFactory, distributedRuntimeConfig,
-                specValidator, List.of(), List.of(registrar), List.of(), eventPublisher, List.of(),
+                specValidator, List.of(), List.of(registrar), List.of(), List.of(),
                 new SessionToolGroupRegistry(), new PermissionTemplateResolver(), new MemoryProperties(),
                 ".agentscope/workspace/skills", new TenantConfig(false, "default")));
         configurer.configure(spec);
@@ -452,7 +506,7 @@ class AgentConfigurerTest {
 
     private AgentConfigurer newConfigurer() {
         return configurer(configCenter, mcpDirectory, routingPolicy, modelFactory,
-                distributedRuntimeConfig, specValidator, eventPublisher, new PermissionTemplateResolver());
+                distributedRuntimeConfig, specValidator, new PermissionTemplateResolver());
     }
 
     private static AgentSpec specWithSkill(AgentSpec.SkillMode mode, List<String> skills) {
@@ -567,7 +621,7 @@ class AgentConfigurerTest {
 
     private AgentConfigurer configurerWithExportDir(String dir) {
         return stubObjectProviders(new AgentConfigurer(configCenter, mcpDirectory, routingPolicy, modelFactory,
-                distributedRuntimeConfig, specValidator, List.of(), List.of(), List.of(), eventPublisher, List.of(),
+                distributedRuntimeConfig, specValidator, List.of(), List.of(), List.of(), List.of(),
                 new SessionToolGroupRegistry(), new PermissionTemplateResolver(), new MemoryProperties(), dir,
                 new TenantConfig(false, "default")));
     }
@@ -674,6 +728,38 @@ class AgentConfigurerTest {
         f.set(configurer, value);
     }
 
+    // ---- beta2 动态工具发现（yunxi.tool-search.enabled=true → 框架 ToolSearchMiddleware） ----
+
+    @Test
+    void configure_toolSearchEnabled_registersFrameworkDiscoveryTool() throws Exception {
+        AgentSpec spec = sampleSpec();
+        DistributedStore store = buildStore();
+        stubCollaborators(spec, configCenter, routingPolicy, modelFactory,
+                distributedRuntimeConfig, specValidator, store);
+        AgentConfigurer configurer = newConfigurer();
+        Field f = AgentConfigurer.class.getDeclaredField("toolSearchEnabled");
+        f.setAccessible(true);
+        f.set(configurer, true);
+
+        HarnessAgent agent = configurer.configure(spec);
+
+        assertTrue(agent.getToolkit().getToolNames().contains("tool_search"),
+                "开关开启时应由框架 ToolSearchMiddleware 注册 tool_search 发现工具");
+    }
+
+    @Test
+    void configure_toolSearchDisabledByDefault_registersNoDiscoveryTool() {
+        AgentSpec spec = sampleSpec();
+        DistributedStore store = buildStore();
+        stubCollaborators(spec, configCenter, routingPolicy, modelFactory,
+                distributedRuntimeConfig, specValidator, store);
+
+        HarnessAgent agent = newConfigurer().configure(spec);
+
+        assertFalse(agent.getToolkit().getToolNames().contains("tool_search"),
+                "默认关闭时不引入动态工具发现，保持既有工具面不变");
+    }
+
     /** 注入一个返回 mock 技能仓库的 Git 仓库 provider，保证构建期技能仓库非空（HarnessSkillMiddleware 必注册）。 */
     private AgentConfigurer configurerWithSkillRepository() {
         AgentConfigurer configurer = newConfigurer();
@@ -690,6 +776,25 @@ class AgentConfigurerTest {
             throw new IllegalStateException("注入 gitSkillRepositoryProvider 失败", e);
         }
         return configurer;
+    }
+
+    @Test
+    void configure_registersPerAgentModelRoutingMiddleware() {
+        AgentSpec spec = sampleSpec();
+        ConfigurableModelRoutingPolicy configurable = mock(ConfigurableModelRoutingPolicy.class);
+        when(configurable.route(any(), any(), any(RuntimeContext.class)))
+                .thenReturn(new RoutedModel("unit-test-model", List.of()));
+        when(modelFactory.create(anyString())).thenReturn(mock(Model.class));
+        when(specValidator.validate(any())).thenReturn(AgentSpec.ValidationResult.ok());
+        when(distributedRuntimeConfig.distributedStore()).thenReturn(buildStore());
+        AgentConfigurer agentConfigurer = configurer(configCenter, mcpDirectory, configurable,
+                modelFactory, distributedRuntimeConfig, specValidator, mock(PermissionTemplateResolver.class));
+
+        HarnessAgent agent = agentConfigurer.configure(spec);
+
+        assertTrue(agent.getDelegate().getMiddlewares().stream()
+                        .anyMatch(YunxiModelRoutingMiddleware.class::isInstance),
+                "可配置路由策略下每个 Agent 必须装配逐调用模型路由中间件");
     }
 
     private static io.agentscope.harness.agent.middleware.HarnessSkillMiddleware skillMiddlewareOf(
@@ -863,5 +968,16 @@ class AgentConfigurerTest {
 
         assertTrue(auditWarnings(probe).isEmpty(),
                 "开启 taskList 后 todo_write 是终态实名，不得误报为死名");
+    }
+
+    /** 装配级探针工具：仅返回成功结果，用来观察生产 Toolkit 是否挂载调用者策略拦截器。 */
+    static final class DenyProbeTool implements AgentTool {
+        @Override public String getName() { return "echo"; }
+        @Override public String getDescription() { return "probe"; }
+        @Override public Map<String, Object> getParameters() { return Map.of("type", "object", "properties", Map.of()); }
+        @Override public Mono<ToolResultBlock> callAsync(ToolCallParam param) {
+            return Mono.just(ToolResultBlock.text("ok")
+                    .withIdAndName(param.getToolUseBlock().getId(), getName()));
+        }
     }
 }

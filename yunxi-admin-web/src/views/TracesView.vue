@@ -1,24 +1,31 @@
 <script setup lang="ts">
 import { computed, shallowRef, watch } from 'vue'
 import { ElMessage } from 'element-plus'
+import { adminApi } from '../api/client'
 import { useTraces } from '../composables/useTraces'
-import { useApplications } from '../composables/useApplications'
+import { useTenants } from '../composables/useTenants'
+import TenantSelect from '../components/TenantSelect.vue'
 import { formatDateTime } from '../utils/format'
-import type { TraceRecord } from '../api/types'
+import type { TraceRecord, TraceReplayEvent, TraceReplayResult } from '../api/types'
 
 const { items, pending, error, tenantId, userId, sessionId, reload, loadDetail } = useTraces()
-const { items: applications } = useApplications()
+const { sorted: tenants } = useTenants()
 
 const detailOpen = shallowRef(false)
 const detail = shallowRef<TraceRecord | null>(null)
 const detailPending = shallowRef(false)
 
-const needsTenant = computed(() => !tenantId.value.trim())
-const tenantOptions = computed(() => [...new Set(applications.value.map((item) => item.tenantId))])
+const replayOpen = shallowRef(false)
+const replayTraceId = shallowRef('')
+const replayPending = shallowRef(false)
+const replayEvents = shallowRef<TraceReplayEvent[]>([])
+const replayDone = shallowRef<TraceReplayResult['done'] | null>(null)
 
-// 已注册应用的租户是轨迹查询的默认上下文，避免用户面对空输入框无从下手。
+const needsTenant = computed(() => !tenantId.value.trim())
+
+// 已登记租户是轨迹查询的默认上下文，避免用户面对空输入框无从下手。
 watch(
-  applications,
+  tenants,
   (list) => {
     if (!tenantId.value && list.length) tenantId.value = list[0].tenantId
   },
@@ -37,6 +44,34 @@ async function openDetail(traceId: string) {
     detailPending.value = false
   }
 }
+
+function spanField(span: Record<string, unknown>, key: string): string {
+  const value = span[key]
+  return value === undefined || value === null ? '' : String(value)
+}
+
+function formatOffset(nanos: number): string {
+  if (!Number.isFinite(nanos) || nanos < 0) return '—'
+  return `${(nanos / 1_000_000).toFixed(2)} ms`
+}
+
+async function openReplay(traceId: string) {
+  replayTraceId.value = traceId
+  replayEvents.value = []
+  replayDone.value = null
+  replayPending.value = true
+  replayOpen.value = true
+  try {
+    const result = await adminApi.traces.replay(traceId, tenantId.value.trim())
+    replayEvents.value = result.events
+    replayDone.value = result.done
+  } catch (cause) {
+    replayOpen.value = false
+    ElMessage.error(cause instanceof Error ? cause.message : String(cause))
+  } finally {
+    replayPending.value = false
+  }
+}
 </script>
 
 <template>
@@ -46,12 +81,10 @@ async function openDetail(traceId: string) {
       <el-button :disabled="needsTenant" @click="reload">刷新</el-button>
     </div>
 
-    <p class="hint">轨迹只按租户查询，单条读取也校验归属。典型用法：先选租户，再按用户或会话缩小范围，点击行查看 spans 详情。</p>
+    <p class="hint">轨迹只按租户查询，单条读取也校验归属。典型用法：先选租户，再按用户或会话缩小范围，点击行查看 spans 详情，或在操作列回放该轮次。</p>
 
     <div class="filters">
-      <el-select v-model="tenantId" filterable allow-create clearable class="tenant-select" placeholder="租户 ID（必填）">
-        <el-option v-for="tenant in tenantOptions" :key="tenant" :label="tenant" :value="tenant" />
-      </el-select>
+      <TenantSelect v-model="tenantId" :tenants="tenants" class="tenant-select" placeholder="租户（必填）" />
       <el-input v-model="userId" placeholder="按用户过滤" clearable />
       <el-input v-model="sessionId" placeholder="按会话过滤" clearable />
     </div>
@@ -67,7 +100,12 @@ async function openDetail(traceId: string) {
         <template #default="{ row }">{{ formatDateTime(row.createdAt) }}</template>
       </el-table-column>
       <el-table-column label="Spans" width="90">
-        <template #default="{ row }">{{ row.spans?.length ?? 0 }}</template>
+        <template #default="{ row }">{{ row.spanCount ?? 0 }}</template>
+      </el-table-column>
+      <el-table-column label="操作" width="100">
+        <template #default="{ row }">
+          <el-button size="small" @click.stop="openReplay(row.traceId)">回放</el-button>
+        </template>
       </el-table-column>
     </el-table>
 
@@ -84,18 +122,33 @@ async function openDetail(traceId: string) {
         <el-button @click="detailOpen = false">关闭</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog draggable v-model="replayOpen" :title="`轨迹回放 · ${replayTraceId}`" width="860px">
+      <div v-if="replayDone" class="replay-summary">
+        按 span 发生顺序回放，共 {{ replayDone.spanCount }} 个事件；偏移相对本条轨迹最早有效起始时间。
+      </div>
+      <el-table :data="replayEvents" v-loading="replayPending" stripe empty-text="无回放事件">
+        <el-table-column prop="sequence" label="#" width="70" />
+        <el-table-column label="偏移" width="130">
+          <template #default="{ row }">{{ formatOffset(row.offsetNanos) }}</template>
+        </el-table-column>
+        <el-table-column label="Span">
+          <template #default="{ row }">{{ spanField(row.span, 'name') }}</template>
+        </el-table-column>
+        <el-table-column label="状态" width="120">
+          <template #default="{ row }">{{ spanField(row.span, 'status') }}</template>
+        </el-table-column>
+      </el-table>
+      <template #footer>
+        <el-button @click="replayOpen = false">关闭</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <style scoped>
-.page { padding: 8px; }
-.page-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
-.page-head h2 { margin: 0; }
-.hint { color: #606266; font-size: 13px; margin: 0 0 12px; }
-.filters { display: flex; gap: 12px; margin-bottom: 16px; max-width: 760px; }
-.tenant-select { width: 260px; }
-.alert { margin-bottom: 16px; }
 .detail-desc { margin-bottom: 16px; }
 .spans-title { font-weight: 600; margin-bottom: 8px; }
-.spans { background: #f5f7fa; padding: 12px; border-radius: 4px; max-height: 360px; overflow: auto; font-size: 12px; }
+.spans { background: var(--yunxi-surface-2); padding: 12px; border-radius: var(--yunxi-radius-sm); max-height: 360px; overflow: auto; font-size: 12px; }
+.replay-summary { color: var(--yunxi-ink-2); font-size: 13px; margin-bottom: 12px; }
 </style>

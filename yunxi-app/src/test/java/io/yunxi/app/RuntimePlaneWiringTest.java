@@ -4,7 +4,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.yunxi.fabric.CrossInstanceEventBus;
 import io.yunxi.fabric.InMemoryDistributedRuntimeConfig;
+import io.yunxi.fabric.InProcessMessageBus;
 import io.yunxi.runtime.DistributedRuntimeConfig;
 import io.yunxi.runtime.MuseToolRegistrar;
 import io.yunxi.intelligence.muse.sandbox.DockerSandboxRunner;
@@ -32,7 +34,8 @@ import org.springframework.test.context.TestPropertySource;
 @SpringBootTest
 @TestPropertySource(properties = {
         "yunxi.security.user-name=admin",
-        "yunxi.security.user-password=test-secret"
+        "yunxi.security.user-password=test-secret",
+        "yunxi.security.reset-admin-credential=true"
 })
 class RuntimePlaneWiringTest {
 
@@ -159,5 +162,14 @@ class RuntimePlaneWiringTest {
         SandboxExecutionGuard guard = config.sandboxExecutionGuard();
         assertTrue(!(guard instanceof RedisSandboxExecutionGuard),
                 "缺省/standalone 模式 sandboxExecutionGuard 应为进程内信号量（非 Redis），实际：" + guard.getClass().getName());
+    }
+
+    @Test
+    void standaloneModeRegistersLocalCrossInstanceEventBus() {
+        assertEquals(1, context.getBeanNamesForType(InProcessMessageBus.class).length,
+                "standalone 应装配唯一的进程内瞬时广播后端");
+        assertEquals(1, context.getBeanNamesForType(CrossInstanceEventBus.class).length,
+                "standalone 与 cluster 必须各自提供唯一的事件门面 bean");
+        assertTrue(context.getBean(CrossInstanceEventBus.class) != null, "事件门面必须可注入");
     }
 }

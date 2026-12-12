@@ -1,14 +1,11 @@
 package io.yunxi.integration;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.yunxi.app.observability.RedisAuditSink;
-import io.yunxi.app.observability.RedisTraceStore;
 import io.yunxi.observability.AuditEvent;
-import io.yunxi.observability.TraceRecord;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -24,7 +21,8 @@ import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactor
 import org.springframework.data.redis.core.StringRedisTemplate;
 
 /**
- * 在真实 Redis 上验证审计/轨迹的集群共享语义：实例 A 写入，实例 B 立即读到。
+ * 在真实 Redis 上验证审计的集群共享语义：实例 A 写入，实例 B 立即读到。
+ * 轨迹已改为 JDBC 落库唯一实现（数据库是共享真相源），不再走 Redis，故本测试只覆盖审计。
  *
  * <p>默认不运行。开启：{@code -Dyunxi.redis.it=true -Dtest=ClusterObservabilityRedisE2eTest}。
  */
@@ -61,25 +59,6 @@ class ClusterObservabilityRedisE2eTest {
     }
 
     @Test
-    @DisplayName("轨迹跨实例可见：A 写入 trace，B 读取 + recentTraceIds 可见")
-    void traceSharedAcrossInstances() {
-        ObjectProvider<StringRedisTemplate> provider = provider();
-        RedisTraceStore storeA = new RedisTraceStore(new ObjectMapper(), provider);
-        RedisTraceStore storeB = new RedisTraceStore(new ObjectMapper(), provider);
-        String traceId = testId + "-trace-1";
-        TraceRecord record = new TraceRecord(traceId, "u1", "", "s1", Instant.now(),
-                List.of(Map.of("span", "invoke_agent")));
-
-        storeA.record(record);
-
-        TraceRecord read = storeB.read(traceId);
-        assertNotNull(read, "实例 B 应能读到 A 写入的轨迹");
-        assertEquals(traceId, read.traceId());
-        assertEquals(1, read.spans().size());
-        assertTrue(storeB.recentTraceIds(100).contains(traceId));
-    }
-
-    @Test
     @DisplayName("审计跨实例可见：A emit 的事件 B 侧可从 Redis List 读到")
     void auditSharedAcrossInstances() {
         ObjectProvider<StringRedisTemplate> provider = provider();
@@ -105,9 +84,6 @@ class ClusterObservabilityRedisE2eTest {
     }
 
     private void cleanKeys() {
-        for (String k : template.keys("yunxi:trace:*")) {
-            template.delete(k);
-        }
         template.delete("yunxi:audit:events");
     }
 }

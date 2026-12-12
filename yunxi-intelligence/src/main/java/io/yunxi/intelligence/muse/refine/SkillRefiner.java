@@ -17,7 +17,6 @@ import io.yunxi.intelligence.muse.config.EvolutionConfig;
 import io.yunxi.intelligence.muse.model.EvalReport;
 import io.yunxi.intelligence.muse.storage.SkillContentStore;
 import io.yunxi.runtime.ModelFactory;
-import io.yunxi.runtime.DistributedRuntimeConfig;
 import io.yunxi.intelligence.muse.model.TestCaseResult;
 import java.util.ArrayList;
 import java.util.List;
@@ -47,12 +46,12 @@ public class SkillRefiner {
     private final ObjectProvider<AgentSkillRepository> repoProvider;
     /** MUSE 自进化配置。 */
     private final EvolutionConfig config;
-    /** 分布式运行时配置，提供演进写锁所需的轮次闸门；可为 null。 */
-    private final DistributedRuntimeConfig runtimeConfig;
+    /** 跨实例 keyed 租约锁提供者（框架 SessionTurnGate 语义，cluster 模式装配）；缺失时演进写退化为无锁直写。 */
+    private final ObjectProvider<SessionTurnGate> lockProvider;
     /** 技能正文存储（local=本地文件 / s3=对象存储），统一写路径，避免直写本机磁盘造成集群分叉。 */
     private final SkillContentStore skillContentStore;
 
-    /** 技能演进写锁键前缀：按「技能名」粒度互斥，tenant 前缀位预留（默认 default）。 */
+    /** 技能演进写锁键前缀：按「技能名」粒度互斥；技能为平台共享资产，租户位固定为 default。 */
     private static final String SKILL_LOCK_PREFIX = "muse:skill:default:";
 
     /**
@@ -82,15 +81,15 @@ public class SkillRefiner {
     }
 
     /**
-     * 把修补后的技能正文持久化：按技能名粒度进轮次闸门（多副本演进同一技能互斥，
-     * 防止 last-write-wins 互相覆盖），闸门内写回磁盘并入库。
+     * 把修补后的技能正文持久化：按技能名粒度进跨实例 keyed 租约锁（多副本演进同一技能互斥，
+     * 防止 last-write-wins 互相覆盖），锁内写回磁盘并入库。
      *
      * @return true = 已保存；false = 闸门忙（其他副本正在演进该技能，等待下一轮重试）或写入失败
      */
     public boolean persist(String skillName, String content, String skillDir) {
-        SessionTurnGate gate = runtimeConfig == null ? null : runtimeConfig.sessionTurnGate();
+        SessionTurnGate gate = lockProvider.getIfAvailable();
         if (gate == null) {
-            log.warn("[muse] skill={} 运行时未提供轮次闸门（gate 缺失），退化为无锁直写（多副本部署可能互相覆盖）", skillName);
+            log.warn("[muse] skill={} 运行时未提供演进锁（standalone 部署），退化为无锁直写（多副本部署可能互相覆盖）", skillName);
             writeAll(skillName, content, skillDir);
             return true;
         }

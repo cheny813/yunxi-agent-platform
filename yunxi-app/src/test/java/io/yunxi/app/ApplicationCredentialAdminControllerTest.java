@@ -35,7 +35,7 @@ class ApplicationCredentialAdminControllerTest {
                 new ApplicationCredentialAdminController.RotationKeyFactory() {
                     @Override public String newKeyId() { return "key-2"; }
                     @Override public String newSecret() { return "secret-2"; }
-                });
+                }, new SecurityProperties());
     }
 
     @Test

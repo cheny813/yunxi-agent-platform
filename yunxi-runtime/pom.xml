@@ -125,18 +125,18 @@
             <artifactId>agentscope-extensions-skill-git-repository</artifactId>
             <version>${agentscope.version}</version>
         </dependency>
-        <!-- JDBC 技能后端数据源与驱动（复用调度 MySQL）：HikariCP 提供 DataSource 实现，MySQL 驱动运行时加载。
+        <!-- JDBC 技能后端数据源与驱动（复用调度 PostgreSQL）：HikariCP 提供 DataSource 实现，PostgreSQL 驱动运行时加载。
              spring-jdbc（JdbcTemplate）由 agentscope-core 经 Spring Boot 传递引入。 -->
         <dependency>
             <groupId>com.zaxxer</groupId>
             <artifactId>HikariCP</artifactId>
         </dependency>
         <dependency>
-            <groupId>com.mysql</groupId>
-            <artifactId>mysql-connector-j</artifactId>
+            <groupId>org.postgresql</groupId>
+            <artifactId>postgresql</artifactId>
             <scope>runtime</scope>
         </dependency>
-        <!-- 嵌入式 JDBC 测试库：技能使用事件存储（JdbcSkillUseEventStore）单测，MySQL 兼容模式 -->
+        <!-- 嵌入式 JDBC 测试库：技能使用事件存储（JdbcSkillUseEventStore）单测，PostgreSQL 兼容模式 -->
         <dependency>
             <groupId>com.h2database</groupId>
             <artifactId>h2</artifactId>

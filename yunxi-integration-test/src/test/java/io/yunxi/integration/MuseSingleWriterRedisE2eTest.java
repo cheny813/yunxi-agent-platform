@@ -5,7 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.agentscope.core.skill.repository.AgentSkillRepository;
-import io.yunxi.fabric.RedisDistributedRuntimeConfig;
+import io.agentscope.harness.agent.gateway.SessionTurnGate;
 import io.yunxi.fabric.RedisSessionTurnGate;
 import io.yunxi.intelligence.muse.config.EvolutionConfig;
 import io.yunxi.intelligence.muse.refine.SkillRefiner;
@@ -35,9 +35,8 @@ import org.springframework.data.redis.core.StringRedisTemplate;
  * 在真实 Redis 上验证 MUSE 技能演进的跨副本单写者闸门。
  *
  * <p>模拟同一集群内的两个副本：各自持有独立的 Lettuce 连接工厂与
- * {@link RedisDistributedRuntimeConfig}（即独立的 {@link RedisSessionTurnGate}），
- * 但共享同一 Redis 键前缀——这正是多实例部署下的真实形态。并发演进同一技能时，
- * 闸门必须保证互斥：一方持锁写入，另一方快速失败（TurnBusy），且不产生半写。</p>
+ * {@link RedisSessionTurnGate}，但共享同一 Redis 键前缀——这正是多实例部署下的真实形态。
+ * 并发演进同一技能时，闸门必须保证互斥：一方持锁写入，另一方快速失败（TurnBusy），且不产生半写。</p>
  *
  * <p>默认不运行：外部中间件不应成为测试套件的前置依赖。显式开启方式（连接参数取自
  * {@code REDIS_HOST / REDIS_PORT / REDIS_PASSWORD} 系统属性或同名环境变量）：</p>
@@ -72,8 +71,8 @@ class MuseSingleWriterRedisE2eTest {
     private LettuceConnectionFactory factoryB;
     private StringRedisTemplate templateA;
     private StringRedisTemplate templateB;
-    private RedisDistributedRuntimeConfig configA;
-    private RedisDistributedRuntimeConfig configB;
+    private RedisSessionTurnGate gateA;
+    private RedisSessionTurnGate gateB;
     private SkillRefiner refinerA;
     private SkillRefiner refinerB;
     private Path skillDir;
@@ -92,16 +91,16 @@ class MuseSingleWriterRedisE2eTest {
         ping(factoryA);
         ping(factoryB);
 
-        configA = new RedisDistributedRuntimeConfig(templateA, KEY_PREFIX,
-                new io.agentscope.harness.agent.filesystem.remote.store.InMemoryStore());
-        configB = new RedisDistributedRuntimeConfig(templateB, KEY_PREFIX,
-                new io.agentscope.harness.agent.filesystem.remote.store.InMemoryStore());
+        gateA = new RedisSessionTurnGate(templateA, KEY_PREFIX);
+        gateB = new RedisSessionTurnGate(templateB, KEY_PREFIX);
 
         ModelFactory unusedModelFactory = modelId -> null;
         io.yunxi.intelligence.muse.storage.SkillContentStore localStore =
                 new io.yunxi.intelligence.muse.storage.LocalSkillContentStore();
-        refinerA = new SkillRefiner(unusedModelFactory, emptyRepoProvider(), new EvolutionConfig(), configA, localStore);
-        refinerB = new SkillRefiner(unusedModelFactory, emptyRepoProvider(), new EvolutionConfig(), configB, localStore);
+        refinerA = new SkillRefiner(unusedModelFactory, emptyRepoProvider(), new EvolutionConfig(),
+                providerOf(gateA), localStore);
+        refinerB = new SkillRefiner(unusedModelFactory, emptyRepoProvider(), new EvolutionConfig(),
+                providerOf(gateB), localStore);
 
         try {
             skillDir = Files.createTempDirectory("muse-e2e-skill");
@@ -114,8 +113,8 @@ class MuseSingleWriterRedisE2eTest {
     @AfterEach
     void tearDown() {
         cleanKeys();
-        ((RedisSessionTurnGate) configA.sessionTurnGate()).shutdown();
-        ((RedisSessionTurnGate) configB.sessionTurnGate()).shutdown();
+        gateA.shutdown();
+        gateB.shutdown();
         factoryA.destroy();
         factoryB.destroy();
         deleteRecursively(skillDir);
@@ -126,7 +125,7 @@ class MuseSingleWriterRedisE2eTest {
     void crossReplicaPersistMutualExclusion() throws Exception {
         String lockKey = SKILL_LOCK_PREFIX + SKILL_NAME;
 
-        try (var lease = configA.sessionTurnGate().acquire(lockKey)) {
+        try (var lease = gateA.acquire(lockKey)) {
             assertFalse(refinerB.persist(SKILL_NAME, "content-from-B", skillDir.toString()),
                     "replica B must fast-fail while replica A holds the evolution lock");
             assertFalse(Files.exists(skillDir.resolve("SKILL.md")),
@@ -200,6 +199,25 @@ class MuseSingleWriterRedisE2eTest {
         } finally {
             connection.close();
         }
+    }
+
+    private static ObjectProvider<SessionTurnGate> providerOf(SessionTurnGate gate) {
+        return new ObjectProvider<>() {
+            @Override
+            public SessionTurnGate getObject() {
+                return gate;
+            }
+
+            @Override
+            public SessionTurnGate getIfAvailable() {
+                return gate;
+            }
+
+            @Override
+            public SessionTurnGate getIfUnique() {
+                return gate;
+            }
+        };
     }
 
     private static ObjectProvider<AgentSkillRepository> emptyRepoProvider() {

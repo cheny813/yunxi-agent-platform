@@ -28,6 +28,8 @@ public final class JdbcScheduledRunStore implements ScheduledRunStore, AutoClose
     private static final Logger log = LoggerFactory.getLogger(JdbcScheduledRunStore.class);
     /** 表名安全白名单正则：只允许字母/数字/下划线且首字符非数字，防 SQL 注入。 */
     private static final Pattern SAFE_TABLE = Pattern.compile("^[A-Za-z_][A-Za-z0-9_]*$");
+    /** 保留期清理单批行数：分批删除避免大表全量 DELETE 的长事务与长锁。 */
+    static final int PURGE_BATCH_SIZE = 500;
 
     /** MyBatis 会话工厂：复用平台 DataSource。 */
     private final SqlSessionFactory sqlSessionFactory;
@@ -73,11 +75,20 @@ public final class JdbcScheduledRunStore implements ScheduledRunStore, AutoClose
         }
     }
 
-    /** 保留期清理：删除终态早于截止时刻的记录；失败 fail-observable（WARN + 返回 0），不影响调度执行。 */
+    /** 保留期清理：分批删除终态早于截止时刻的记录（截止时刻定宽格式化，与落库列字典序可比），
+     *  返回删除总行数；失败 fail-observable（WARN + 返回 0），不影响调度执行。 */
     @Override
     public int purgeOlderThan(java.time.Instant cutoff) {
         try (SqlSession session = sqlSessionFactory.openSession(true)) {
-            return session.getMapper(ScheduledRunMapper.class).purgeBefore(table, cutoff.toString());
+            ScheduledRunMapper mapper = session.getMapper(ScheduledRunMapper.class);
+            String cutoffText = io.yunxi.observability.IsoTimestamps.fixedWidth(cutoff);
+            int removed = 0;
+            int batch;
+            do {
+                batch = mapper.purgeBefore(table, cutoffText, PURGE_BATCH_SIZE);
+                removed += batch;
+            } while (batch == PURGE_BATCH_SIZE);
+            return removed;
         } catch (RuntimeException e) {
             log.warn("[调度记录] 保留期清理失败: cutoff={} 原因={}", cutoff, e.getMessage());
             return 0;

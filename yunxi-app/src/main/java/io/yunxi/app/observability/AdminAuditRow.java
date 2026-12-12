@@ -6,10 +6,10 @@ import io.yunxi.observability.AdminAuditEvent;
 public record AdminAuditRow(String eventAt, String operator, String tenantId, String action,
         String target, String outcome, String payloadJson) {
 
-    /** 把审计事件与序列化后的 payload 转换为可落库的审计行；各 null 字段规整为空串。 */
+    /** 把审计事件与序列化后的 payload 转换为可落库的审计行；各 null 字段规整为空串，时刻用定宽格式（字典序=时间序）。 */
     public static AdminAuditRow from(AdminAuditEvent event, String payloadJson) {
         return new AdminAuditRow(
-                event.at().toString(),
+                io.yunxi.observability.IsoTimestamps.fixedWidth(event.at()),
                 event.operator() == null ? "" : event.operator(),
                 event.tenantId() == null ? "" : event.tenantId(),
                 event.action() == null ? "" : event.action(),

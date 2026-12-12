@@ -1,0 +1,22 @@
+server:
+  port: ${yunxi.bff.port:8081}
+
+yunxi:
+  bff:
+    # 本文件不含任何凭证值；以下键全部由 BFF 进程环境变量或密钥管理注入。
+    # Spring Boot 宽松绑定映射：
+    #   YUNXI_BFF_BASE_URL                 -> base-url（默认 http://localhost:40001）
+    #   YUNXI_BFF_APP_ID                   -> app-id（必填）
+    #   YUNXI_BFF_KEY_ID                   -> key-id（必填）
+    #   YUNXI_BFF_SECRET                   -> secret（必填）
+    #   YUNXI_BFF_END_USER_ASSERTION_ENABLED -> end-user-assertion-enabled（默认 true）
+    #   YUNXI_BFF_ALLOWED_USER_HEADER      -> allowed-user-header（默认 X-End-User）
+    #   YUNXI_BFF_SESSION_STORE_PATH       -> session-store-path（可选，缺省仅内存）
+    #   YUNXI_BFF_PORT                     -> port（默认 8081，同时决定 server.port）
+    # app-id / key-id / secret 缺一即启动失败，不存在 dev Basic 回退。
+    #
+    # 安全前提（部署必须满足）：终端用户身份来自 allowed-user-header 指定的请求头
+    #   （默认 X-End-User），该头必须是前置网关注入的可信值——部署侧必须在网关层
+    #   剥离外部客户端自带的同名请求头，否则任何直连 BFF 的客户端可自报任意
+    #   userId 冒充他人（签发其名下断言、读写其会话目录）。BFF 自身是面向内网的
+    #   示例应用，不做请求来源校验；把 BFF 直接暴露给不可信来源属于部署错误。

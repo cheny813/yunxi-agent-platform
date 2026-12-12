@@ -17,6 +17,12 @@ public class ModelEntry {
     /** 模型名，例如 qwen3.8-27b / bge-m3 / qwen2.5:7b（ollama 模型名可含冒号）。 */
     private String model;
 
+    /**
+     * 承载端点（base URL）的环境变量名，例如 OPENAI_BASE_URL；未声明时由框架 provider 走自身默认端点。
+     * 与显式端点二选一（同一时刻只声明其中之一）。
+     */
+    private String baseUrlEnv;
+
     /** 承载 API Key 的环境变量名，例如 DASHSCOPE_API_KEY；本地模型（ollama）可空。 */
     private String apiKeyEnv;
 
@@ -59,6 +65,16 @@ public class ModelEntry {
     /** 设置模型名。 */
     public void setModel(String model) {
         this.model = model;
+    }
+
+    /** 获取承载端点（base URL）的环境变量名。 */
+    public String getBaseUrlEnv() {
+        return baseUrlEnv;
+    }
+
+    /** 设置承载端点（base URL）的环境变量名（未声明时走框架 provider 默认端点）。 */
+    public void setBaseUrlEnv(String baseUrlEnv) {
+        this.baseUrlEnv = baseUrlEnv;
     }
 
     /** 获取承载 API Key 的环境变量名。 */

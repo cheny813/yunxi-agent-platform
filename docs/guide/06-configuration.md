@@ -29,7 +29,7 @@
 ```
 
 **说明**：
-- yunxi **不使用** `application-{profile}.yml` 分层文件承载业务配置；所有业务配置片段（`server` / `redis` / `models` / `mcp` / `a2a` / `security` / `observability` / `aistio` 等）均放在 `yunxi-config/src/main/resources/config/`，由 `config/imports.yml` 一次性 `spring.config.import` 全量加载（见 [06. 配置指南 · 配置文件结构](#配置文件结构)）。
+- yunxi **不使用** `application-{profile}.yml` 分层文件承载业务配置；所有业务配置片段（`server` / `redis` / `models` / `mcp` / `a2a` / `security` / `observability` 等）均放在 `yunxi-config/src/main/resources/config/`，由 `config/imports.yml` 一次性 `spring.config.import` 全量加载（见 [06. 配置指南 · 配置文件结构](#配置文件结构)）。
 - `spring.profiles.active` 仅控制带 `@Profile` 注解的 Bean 启用（当前仅 `muse-docker` 等少数 Bean 用它切环境），**不改变**配置文件的加载范围。
 - 越靠近运行时的配置优先级越高（命令行 > 环境变量 > `config/*.yml` > 默认值），高优先级覆盖低优先级。
 
@@ -115,7 +115,7 @@ public DataSource prodDataSource() { }
 
 ### 数据库配置
 
-> **yunxi 平台运行时默认连接 MySQL**（ConfigCenter 默认 `backend=mysql`，库 `yunxi_agent_platform`，见本节末「ConfigCenter 后端配置」）；会话状态、跨实例锁等运行时数据仍走 Redis（见下节，`redis.yml` 以 `spring.data.redis` 前缀配置）；审计与轨迹按部署形态装配：standalone 用内存实现（`InMemoryAuditSink` / `InMemoryTraceStore`），cluster 用 Redis 实现（`RedisAuditSink` / `RedisTraceStore`）。审计已在生产链路写入；轨迹由应用自有 OpenTelemetry SDK 与 `TraceStoreSpanProcessor` 采集桥写入（默认开启），管理端经 `/v1/admin/traces` 查询。`deploy/infra` 编排中的 MySQL 容器同时服务于平台 ConfigCenter（库 `yunxi_agent_platform`）与**可选的** `mcp-nutrition` MCP 服务（独立 Java 进程，库 `yunxi_nutrition`，表结构由 `deploy/infra/init/nutrition-schema.sql` 初始化）。
+> **yunxi 平台运行时默认连接 MySQL**（ConfigCenter 默认 `backend=mysql`，库 `yunxi_agent_platform`，见本节末「ConfigCenter 后端配置」）；会话状态、跨实例锁等运行时数据仍走 Redis（见下节，`redis.yml` 以 `spring.data.redis` 前缀配置）；审计按部署形态装配：standalone 用内存实现（`InMemoryAuditSink`），cluster 用 Redis 实现（`RedisAuditSink`）；轨迹统一走 JDBC 落库（`JdbcTraceStore`，平台共享数据库的 `yunxi_trace` 表，表名经 `yunxi.trace.table` 配置、白名单校验，保留期 `yunxi.trace.retention-days` 默认 30 天、`<=0` 禁用清理），standalone 与 cluster 同一实现，不按模式切换。审计已在生产链路写入；轨迹由应用自有 OpenTelemetry SDK 与 `TraceStoreSpanProcessor` 采集桥写入（默认开启），管理端经 `/v1/admin/traces` 查询。`deploy/infra` 编排中的 MySQL 容器同时服务于平台 ConfigCenter（库 `yunxi_agent_platform`）与**可选的** `mcp-nutrition` MCP 服务（独立 Java 进程，库 `yunxi_nutrition`，表结构由 `deploy/infra/init/nutrition-schema.sql` 初始化）。
 
 **连接池原理（MySQL 适用场景）**：
 ```
@@ -174,7 +174,7 @@ spring:
 
 模型以「命名模型清单」形式外部化配置在 `yunxi-config/src/main/resources/config/models.yml` 的 `yunxi.models` 段，代码与 Agent 定义中均不出现具体模型名。
 
-- `catalog`：命名模型清单，每条声明 `provider` / `model` / `api-key-env` / `type`（`llm` / `decision` / `embedding`）。
+- `catalog`：命名模型清单，每条声明 `provider` / `model` / `api-key-env` / `base-url-env` / `type`（`llm` / `decision` / `embedding`）。`base-url-env` 声明端点来源的环境变量名（如 `OPENAI_BASE_URL`），与显式端点二选一，不声明则走框架 provider 的默认端点。
 - `routing`：将 `agentId` 映射到 `catalog` 中的主模型（`primary`）+ 兜底（`fallbacks`）；未声明路由的 Agent 走**自动选型**（`AutoModelProvider` 按任务信号动态选最便宜且满足能力的模型）。
 - `defaults`：各用途分类默认模型（`llm` / `decision` / `embedding`）。
 
@@ -997,6 +997,8 @@ generate:
 
 **平台级技能动态加载开关**：`config/skills.yml` 的 `yunxi.skill.dynamic.enabled`（环境变量 `YUNXI_SKILL_DYNAMIC_ENABLED`，默认 `true`）保持框架原生逐调用重载语义；设为 `false` 时 `AgentConfigurer` 调框架原生 `disableDynamicSkills()`，在构建期冻结技能仓库为静态快照，适用于技能集稳定、希望避免逐调用重载的部署。它与上面的 `skill.skillMode` 是两层开关：前者是全局加载语义，后者是单 Agent 的技能注入边界。
 
+**动态工具发现开关**：`yunxi.tool-search.enabled`（环境变量 `YUNXI_TOOLSEARCH_ENABLED`，默认 `false`）开启后由框架原生 `ToolSearchMiddleware` 注册 `tool_search` 工具，模型按名称/描述检索当前工具面，非始终可见工具的 schema 延迟加载；工具执行与权限链不变。关闭时工具面与既有语义零变化。该开关是平台级 opt-in，工具集较大、提示词 token 占用成为瓶颈时再开启。
+
 ### 权限模式
 
 `permission` 段**必填**：缺失或写成空壳会让校验失败、定义不加载。不按"未配置即不限制"解释——漏写只能由代码替作者猜模式，猜成全拒（Agent 静默失去全部业务工具）或全放行（限制根本没生效）都不会报错。
@@ -1122,71 +1124,17 @@ MUSE 默认开启，无需改动 Agent 定义 YAML；如需关闭，在 `applica
 
 ---
 
-## AgentScope Service 管控面配置（yunxi 集成模块名 aistio）<a name="aistio"></a>
+## 分片实例 baseUrl 配置
 
-yunxi 通过应用内 `io.yunxi.fabric.aistio` 适配层接入底层框架的 **AgentScope Service** 管控面，补齐 **Agent 管控 / 治理可视化 / 会话干预** 能力。该能力默认关闭，需显式开启并指向一个已运行的 AgentScope Service 控制面（见 [08. 部署指南 · aistio 控制面本地编排](./08-deployment.md#aistio)）。
-
-### 术语对照（yunxi 模块名 ↔ 底层框架官方名）
-
-本章出现的 "aistio" 是 yunxi 对 AgentScope-Java 生态 **AgentScope Service** 管控面的集成模块命名，同时也是 AgentScope Service 后端（`agentscope-service` 仓库）自身的部署代号（Go 二进制 `aistiod`、平面 `aistio-control` / `aistio-data` / `aistio-scheduler` / `aistio-gateway`，容器间经 `BUILDER_DATA_URL=http://aistio-data:8082` 等硬编码主机名互联）。因此代码层沿用 `yunxi.aistio.*` 配置前缀与 `io.yunxi.fabric.aistio` 适配包、docker 服务名沿用 `aistio-gateway` / `aistio-scheduler` / `aistio-data`，以与真实后端保持一致，不可改名。底层框架对外发布的官方产品名为 **AgentScope Service**（官方文档：<https://java.agentscope.io/v2/zh/service>，当前为预览版，且官方站点称 "AgentScope Service"、源码与容器称 "aistio"，二者同源）。yunxi 的 docker-compose 中上述 service 的镜像坐标使用官方发布产物 `as-controlplane` / `as-dataplane` / `as-gateway` / `as-scheduler`（仓库 `sca-registry.cn-hangzhou.cr.aliyuncs.com/agentscope`，为官方预编译镜像，**非** `agentscope-service` 源码构建），详见 [08. 部署指南 · aistio 控制面本地编排](./08-deployment.md#aistio)。为降低开源后的学习门槛，本章行文统一使用框架官方概念名，关键映射如下：
-
-| yunxi 文档用语 | AgentScope Service 官方概念 |
-| --- | --- |
-| aistio 管控面 / 控制面 | AgentScope Service 管控面（Control Plane） |
-| 人工审批节点 | Approval（人工关口） |
-| 命名空间 | Namespace |
-| 控制台 / 网关 | AgentScope Service 控制台 / 网关 |
-
-### 配置项
+分片实例注册到 Nacos 时对外公布的基址由 `yunxi.shard.base-url` 指定；未配置时按 `http://{host}:{port}` 自动推导（与实例身份解析同源）。该基址供其他实例按 `consistentHash(agentId)` 选中 owner 后做 HTTP 转发，包括 AG-UI SSE 的原字节透传；仅在 `yunxi.cluster.mode=cluster` 时生效。旧配置键 `yunxi.aistio.base-url` 已废弃，不再被读取。
 
 ```yaml
 yunxi:
-  aistio:
-    enabled: false                                  # 总开关（默认 false，不连接管控面）
-    control-plane-url: http://localhost:18081        # aistio 控制面 REST/控制台 地址
-    control-plane: ""                                # aistio gRPC 端点（host:port）；仅 start-grpc=true 时需要
-    internal-token: compose-local-internal-token-at-least-32chars   # 与 aistio 各平面 BUILDER_INTERNAL_TOKEN 一致
-    base-url: http://localhost:40001                 # yunxi 数据面对管控面可达的基座地址（裸 host:port）
-    namespace: default                               # 上报至管控面的命名空间
-    instance-key: ""                                 # 实例键；留空自动取 ${app}-${host}-${port} 稳定唯一
-    workspace-root: ${java.io.tmpdir}/yunxi-workspaces  # 工作区定义 Agent 本地根目录
-    contract-http-port: 40001                        # 数据面契约 HTTP 端口
-    enable-events: false                             # Level-2 事件流（当前默认关）
-    start-http-register: true                        # 启动期 HTTP 自注册 + 周期心跳
-    start-grpc: false                                # 是否启用 gRPC 对话流
+  shard:
+    base-url: http://192.168.1.10:40001   # 可选；留空则按 http://{host}:{port} 推导
 ```
 
-### 配置说明
-
-| 配置项 | 默认值 | 说明 |
-|--------|--------|------|
-| `yunxi.aistio.enabled` | `false` | 是否启用管控面接入；开启后平台向 aistio 注册 Agent、上报会话事件并接收干预指令 |
-| `yunxi.aistio.control-plane-url` | — | aistio 控制面地址；`deploy/aistio` 编排默认发布到主机 `18081`，故填 `http://localhost:18081` |
-| `yunxi.aistio.internal-token` | — | 内部令牌，须与 aistio 各平面的 `BUILDER_INTERNAL_TOKEN` 环境变量完全一致（compose 本地默认 `compose-local-internal-token-at-least-32chars`） |
-| `yunxi.aistio.base-url` | `http://localhost:40001` | yunxi 数据面**对管控面可达**的基座地址（裸 host:port，管控面自行拼接 `/agentscope/health` 等），用于两处：① 管控面 prober 轮询 `base-url/agentscope/health` 探活；② 管控面回调本平台会话。注意此处是从**管控面容器视角**解析的地址，**绝不能填 `localhost`**——当管控面运行在 Docker 中、yunxi 运行在宿主机时，容器内的 `localhost` 指向容器自身而非宿主机，prober 连接被拒，Agent 全部显示 `unavailable`。正确填法：Windows/Mac Docker Desktop 用 `http://host.docker.internal:40001`，或宿主机局域网 IP `http://<host-ip>:40001`（如 `http://192.168.x.x:40001`） |
-| `yunxi.aistio.namespace` | `default` | 上报至管控面的命名空间 |
-| `yunxi.aistio.instance-key` | — | 实例键；留空自动取 `${app}-${host}-${port}` 稳定唯一，覆盖框架默认 UUID（对齐实例键稳定唯一约定） |
-| `yunxi.aistio.workspace-root` | `${java.io.tmpdir}/yunxi-workspaces` | 工作区定义 Agent 本地根目录；受控面派发含 `definition` 的任务时启用 |
-| `yunxi.aistio.contract-http-port` | `40001` | 数据面契约 HTTP 端口 |
-| `yunxi.aistio.enable-events` | `false` | Level-2 事件流开关（当前默认关，相关设计规范尚存未决歧义） |
-| `yunxi.aistio.start-http-register` | `true` | 启动期 HTTP 自注册（`HttpSelfRegistration`）+ 周期心跳 |
-| `yunxi.aistio.start-grpc` | `false` | 是否启用 gRPC 对话流（控制面经 gRPC 推对话、yunxi 回传事件） |
-
-> **Agent key 是什么**：管控面「新建 Agent」表单的 **Agent key** 是该 Agent 在 `namespace` 范围内的**稳定身份 slug**，格式仅含小写字母、数字、`-`、`_`（建议 kebab-case，如 `purchase-review-agent`）。它在同一 `namespace` 内唯一，且不随显示名（displayName）变更而变；与后端自动生成的 UUID `id`、显示名均属不同概念。
->
-> - **yunxi 自动注册，通常无需手动建**：开启 `yunxi.aistio.enabled=true` 后，yunxi 在启动期通过 AgentScope-Java 原生 `aistio` 扩展的 `HttpSelfRegistration` 向管控面 `POST /api/v1/agent-registrations` 注册自身数据面，并完成周期心跳与握手身份回填（由 `AistioConnector` 装配 `AistioConfig.startHttpRegister(true)` 触发）。本数据面在管控面目录中的身份由 `HarnessAgent` 的名称与 `yunxi.aistio.instance-key`（默认 `${app}-${host}-${port}`）共同决定，落在 `yunxi.aistio.namespace`（默认 `default`）。因此一般不必在控制台手动新建同名 Agent；该表单用于注册**其他** Agent（托管 Agent 或额外外部数据面）。手动建 Agent 时其 key 不要与 yunxi 默认实例身份冲突，否则会被复用而非新建。
-
-> **Agent 在控制台显示 `unavailable` 的根因**：状态由管控面 **prober 轮询数据面 `base-url/agentscope/health`** 决定，连不通即 `unavailable`，与你在控制台怎么填 Agent key / 显示名无关。最常见原因有二：① `yunxi.aistio.base-url` 填了 `localhost` 而管控面在 Docker 中（见上表，容器内 `localhost` 不等于宿主机）——把 base-url 改为 `host.docker.internal` 或宿主机 IP 后重启 yunxi 即可；② 该 Agent 没有真实运行的数据面认领它（例如仅在控制台建了目录条目、却无 yunxi 或上游 dataplane 实例在跑）。yunxi 自身的 `yunxi-agent-platform` 要 available，前提是 yunxi 已启动且 `yunxi.aistio.enabled=true`，并以容器可达的 base-url 注册。修复后 prober 下一轮轮询才会翻绿，非即时生效。
-
-### 接入步骤（deploy/aistio 方式）
-
-1. 在仓库 `deploy/aistio/` 目录执行 `docker compose up -d` 拉起管控面（详见 [08. 部署指南 · aistio 控制面本地编排](./08-deployment.md#aistio)；生产环境在 `deploy/aistio/` 放置 `.env` 强随机密钥）；
-2. 启动管控面：`cd deploy/aistio && docker compose up -d`；
-3. 在 yunxi 的 `application.yml`（或环境变量）将 `enabled` 置为 `true`，并填好 `control-plane-url` / `internal-token` / `base-url` 等必填项；
-4. 重启 yunxi（`mvn spring-boot:run -pl yunxi-app`），观察启动日志确认 `aistio` 适配层连接成功；
-5. 浏览器访问 `http://localhost:18090`（网关）或 `http://localhost:18081`（控制面）打开管控面，验证 Agent 注册与会话干预。
-
-> 生产环境务必在 `deploy/aistio/` 放置 `.env`（CSPRNG 强随机密钥，文件权限受限且已被 `.gitignore` 忽略），不要沿用内置开发默认值（如 `BUILDER_INTERNAL_TOKEN=compose-local-internal-token-...`、`AISTIO_POSTGRES_PASSWORD=builder`），并避免将 `aistio-db` 的 `5432` 端口直接映射到公网。
+> **框架基线说明**：AgentScope-Java 2.1.0-beta2 已移除旧 AgentScope Service 控制面模块，本平台不再提供 aistio 集成（`yunxi.aistio.*` 配置与相关部署编排均已删除）。A2A 已适配协议 1.0（SDK 1.5.1.Final），MCP SDK 2.0 已重新编译通过。Durable 持久执行层已接入，默认由 `yunxi.durable.enabled=false` 关闭；启用后可通过 `yunxi.durable.cutover-all` 或 `yunxi.durable.cutover-tenants` 按租户切换。
 
 ---
 
@@ -1201,7 +1149,8 @@ yunxi:
 
 **关键说明**：
 - 验签在 `UserIdCaptureFilter`（请求线程）完成，结果暂存请求属性供异步协议线程（AG-UI）安全回读；验签失败返回 empty，由上层按既有认证链路决定拒绝。
-- **认证方式仍为 HTTP Basic**（平台自身访问口令 `yunxi.security.user-password`），identity.mode 管的是"应用调用方身份"，两者不冲突。
+- **认证方式仍为 HTTP Basic**（平台自身访问口令），identity.mode 管的是"应用调用方身份"，两者不冲突。
+- **管理员口令存数据库**：真相源是配置中心 `admin_credential` kind 行（BCrypt 哈希，明文不落库）；`yunxi.security.user-password` 只作首启播种种子，库中已有凭证后该配置不再参与认证，管理端修改的口令重启后依然有效。库中无凭证且配置口令缺失时拒绝启动（fail-closed）。`yunxi.security.reset-admin-credential=true` 且配置口令齐备时，启动期覆盖库中凭证（口令找回通道）。
 - 凭据隔离：JWT 验签公钥从 IdP 的 JWKS URL 加载，不入库、不进源码。按 JWT 头部的 `kid` 动态选取公钥，IdP 密钥轮换后自动刷新（无需重启应用）。
 - 生产/SaaS 切勿用 `dev` 模式（裸头可伪造）；设 `YUNXI_IDENTITY_MODE=jwt` 并配齐 IdP 参数。
 

@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -57,6 +58,31 @@ class KernelBackedA2aAgentRunnerTest {
         ProtocolEnvelope envelope = envelopeCaptor.getValue();
         assertThat(envelope.protocol()).isEqualTo("a2a");
         assertThat(envelope.taskId()).isEqualTo("task-1");
+    }
+
+    @Test
+    void sameTaskIdUsesDifferentRequestIdForEachStreamInvocation() {
+        AgentExecutor kernel = mock(AgentExecutor.class);
+        when(kernel.execute(any(AgentCommand.class), any(ProtocolEnvelope.class)))
+                .thenReturn(Flux.empty());
+        KernelBackedA2aAgentRunner runner = new KernelBackedA2aAgentRunner(
+                "a1", "测试 Agent", "测试职责", kernel);
+        AgentRequestOptions options = new AgentRequestOptions();
+        options.setTaskId("task-1");
+        options.setSessionId("session-1");
+        options.setUserId("user-1");
+        List<Msg> messages = List.of(new UserMessage("hello"));
+
+        runner.streamEvents(messages, options).collectList().block();
+        runner.streamEvents(messages, options).collectList().block();
+
+        ArgumentCaptor<ProtocolEnvelope> envelopeCaptor = ArgumentCaptor.forClass(ProtocolEnvelope.class);
+        verify(kernel, times(2)).execute(any(AgentCommand.class), envelopeCaptor.capture());
+        List<ProtocolEnvelope> envelopes = envelopeCaptor.getAllValues();
+        assertThat(envelopes).allSatisfy(envelope -> assertThat(envelope.taskId()).isEqualTo("task-1"));
+        assertThat(envelopes.get(0).requestId()).isNotBlank();
+        assertThat(envelopes.get(1).requestId()).isNotBlank();
+        assertThat(envelopes.get(0).requestId()).isNotEqualTo(envelopes.get(1).requestId());
     }
 
     @Test

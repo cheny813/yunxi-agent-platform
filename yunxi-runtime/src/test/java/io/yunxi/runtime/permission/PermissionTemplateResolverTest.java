@@ -121,5 +121,95 @@ class PermissionTemplateResolverTest {
         var ctx = resolver.resolve(null);
         assertTrue(ctx.getAllowRules().containsKey("todo_write"), "平台治理工具 todo_write 须放行");
         assertTrue(ctx.getAllowRules().containsKey("muse_skill_eval"), "MUSE 元工具须放行");
+        assertTrue(ctx.getAllowRules().containsKey("tool_search"),
+                "框架原生只读发现工具 tool_search 须随平台工具放行，否则开关开启后无人值守模式一律 DENY");
+    }
+
+    @Test
+    void emptyWhitelistStillAllowsFrameworkToolSearch() {
+        AgentSpec.PermissionConfig cfg = new AgentSpec.PermissionConfig(
+                null, null, List.of(), null);
+        var ctx = resolver.resolve(cfg);
+        assertEquals(PermissionMode.DONT_ASK, ctx.getMode());
+        assertTrue(ctx.getAllowRules().containsKey("tool_search"),
+                "白名单为空只拒绝业务工具，不得连工具发现本身一并拒绝");
+    }
+
+    @Test
+    void ledgerAllow_suppressesTemplateAskAndInjectsAllow() {
+        // 账本 ALLOW 对模板 ASK（toolGate）的覆盖必须在模板构建期完成：框架决策顺序 ask(第2段)
+        // 先于 allow(第4段)，仅追加 ALLOW 无法消除挂起（PermissionEngine 决策段直读）。
+        AgentSpec.PermissionConfig cfg = new AgentSpec.PermissionConfig(
+                new AgentSpec.PermissionConfig.ToolGate(true, List.of("shell")),
+                null, null, null);
+        var ruleset = new io.yunxi.definition.AgentPermissionRuleset("agent-1", List.of(
+                new io.yunxi.definition.AgentPermissionRule("tenant-a", "agent-1", "shell",
+                        io.yunxi.definition.PermissionRuleBehavior.ALLOW, null,
+                        "2026-12-10T00:00:00Z", "admin")),
+                "2026-12-10T00:00:00Z");
+
+        var ctx = resolver.resolve(cfg, List.of(), ruleset);
+
+        assertEquals(PermissionMode.DEFAULT, ctx.getMode());
+        assertFalse(ctx.getAskRules().containsKey("shell"), "账本 ALLOW 须抑制模板 ASK 条目");
+        assertTrue(ctx.getAllowRules().containsKey("shell"), "账本 ALLOW 须注入 ALLOW 规则");
+    }
+
+    @Test
+    void ledgerDeny_inDefaultModeBeatsAsk() {
+        // 框架决策顺序 deny 最高：账本 DENY 注入 DENY 表后，模板 ASK 即使保留也不会命中。
+        AgentSpec.PermissionConfig cfg = new AgentSpec.PermissionConfig(
+                new AgentSpec.PermissionConfig.ToolGate(true, List.of("shell")),
+                null, null, null);
+        var ruleset = new io.yunxi.definition.AgentPermissionRuleset("agent-1", List.of(
+                new io.yunxi.definition.AgentPermissionRule("tenant-a", "agent-1", "shell",
+                        io.yunxi.definition.PermissionRuleBehavior.DENY, null,
+                        "2026-12-10T00:00:00Z", "admin")),
+                "2026-12-10T00:00:00Z");
+
+        var ctx = resolver.resolve(cfg, List.of(), ruleset);
+
+        assertEquals(PermissionMode.DEFAULT, ctx.getMode());
+        assertTrue(ctx.getDenyRules().containsKey("shell"), "账本 DENY 须注入 DENY 表");
+    }
+
+    @Test
+    void ledgerAllow_ignoredInDontAskMode_failClosed() {
+        // 失败封闭：DONT_ASK 白名单是唯一授权权威，账本 ALLOW（陈旧裁决沉淀）不得静默放行
+        // 白名单外的工具；DENY 规则在所有模式仍生效。
+        AgentSpec.PermissionConfig cfg = new AgentSpec.PermissionConfig(
+                null, null, List.of("read_file"), null);
+        var ruleset = new io.yunxi.definition.AgentPermissionRuleset("agent-1", List.of(
+                new io.yunxi.definition.AgentPermissionRule("tenant-a", "agent-1", "write_file",
+                        io.yunxi.definition.PermissionRuleBehavior.ALLOW, null,
+                        "2026-12-10T00:00:00Z", "admin"),
+                new io.yunxi.definition.AgentPermissionRule("tenant-a", "agent-1", "rm",
+                        io.yunxi.definition.PermissionRuleBehavior.DENY, null,
+                        "2026-12-10T00:00:00Z", "admin")),
+                "2026-12-10T00:00:00Z");
+
+        var ctx = resolver.resolve(cfg, List.of(), ruleset);
+
+        assertEquals(PermissionMode.DONT_ASK, ctx.getMode());
+        assertFalse(ctx.getAllowRules().containsKey("write_file"),
+                "非 DEFAULT 模式下账本 ALLOW 必须忽略（失败封闭）");
+        assertTrue(ctx.getDenyRules().containsKey("rm"), "账本 DENY 在所有模式仍生效");
+    }
+
+    @Test
+    void ledgerRules_deduplicatedByFrameworkMerge() {
+        // 模板已有 shell 的 ALLOW（如 allowedTools 声明）+ 账本同工具 ALLOW：框架 withAddedRules
+        // 的 addIfAbsent 语义保证等价规则去重，规则表不膨胀。
+        AgentSpec.PermissionConfig cfg = new AgentSpec.PermissionConfig(
+                null, null, List.of("shell"), null);
+        var ruleset = new io.yunxi.definition.AgentPermissionRuleset("agent-1", List.of(
+                new io.yunxi.definition.AgentPermissionRule("tenant-a", "agent-1", "shell",
+                        io.yunxi.definition.PermissionRuleBehavior.ALLOW, null,
+                        "2026-12-10T00:00:00Z", "admin")),
+                "2026-12-10T00:00:00Z");
+
+        var ctx = resolver.resolve(cfg, List.of(), ruleset);
+
+        assertEquals(1, ctx.getAllowRules().get("shell").size(), "等价规则必须去重，不得重复注入");
     }
 }

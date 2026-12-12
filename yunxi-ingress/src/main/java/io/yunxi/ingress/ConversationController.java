@@ -10,6 +10,7 @@ import java.io.IOException;
 import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.ObjectProvider;
@@ -136,6 +137,7 @@ public class ConversationController {
 
     /** 流式执行主体（自 {@link #stream} 拆出，便于测试注入 emitter 与心跳间隔观察下发行为）。 */
     void runStream(ConversationRequest request, SseEmitter emitter) {
+        sendSession(emitter, request.getSessionId());
         Flux<AgentEvent> events = ingressGateway.stream(request);
         StringBuilder finalText = new StringBuilder();
         // 静默期心跳保活：LLM 推理 / 工具执行期间可能长时间无事件下发，中间层或客户端会把
@@ -178,6 +180,20 @@ public class ConversationController {
                     sendMacroDslMessage(emitter, finalText.toString(), request);
                     emitter.complete();
                 });
+    }
+
+    /**
+     * 流式首帧：命名事件 {@code session}，载荷为 {@code {"sessionId":"..."}}。
+     * 必须在订阅网关事件流之前下发，确保客户端先拿到 canonical 会话标识；客户端断开（发送失败）时静默丢弃，
+     * 不影响后续执行与结算。
+     */
+    private void sendSession(SseEmitter emitter, String sessionId) {
+        try {
+            emitter.send(SseEmitter.event().name("session")
+                    .data(objectMapper.writeValueAsString(Map.of("sessionId", sessionId))));
+        } catch (IOException | IllegalStateException ignored) {
+            // 连接已断开或 emitter 已完成，首帧无法下发；会话标识仍随请求进入执行链，不影响结算。
+        }
     }
 
     /** 静默期保活帧：SSE 注释行，标准解析器忽略；连接不可用 / emitter 已完成时静默丢弃。 */
@@ -250,10 +266,16 @@ public class ConversationController {
      * <p>多租户 admit 段：启用时从入站 HTTP 头经 {@link TenantResolver} 解析租户并写入 {@code request.tenantId}，
      * 未携带头时回落 {@code defaultTenant}；未启用时写入 null（装饰器 pass-through）。租户随后经
      * {@link IngressGateway} 注入响应式链，由存储装饰器在键计算时读取。
+     *
+     * <p>会话标识：显式携带的 {@code sessionId} 原样保留；缺省或空白时生成 {@code sess-<UUID>} 并写回请求，
+     * 保证同步响应与流式首帧取得同一 canonical 值。</p>
      */
     private void normalize(ConversationRequest request) {
         if (request.getProtocol() == null || request.getProtocol().isBlank()) {
             request.setProtocol("web");
+        }
+        if (request.getSessionId() == null || request.getSessionId().isBlank()) {
+            request.setSessionId("sess-" + UUID.randomUUID());
         }
         Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
         request.setUserId(protocolUserIdResolver.resolve(authentication, request.getUserId()));

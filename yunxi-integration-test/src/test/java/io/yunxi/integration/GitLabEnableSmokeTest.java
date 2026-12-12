@@ -22,7 +22,7 @@ import io.yunxi.app.YunxiApplication;
 /**
  * GitLab 渠道启用冒烟测试（仿 GitHubEnableSmokeTest / WeComEnableSmokeTest / FeishuEnableSmokeTest）：
  * 仅验证 buildGitLab → GitLabChannel.fromProperties → GatewayBootstrap.channel(...) → start() 全链路接线可在
- * 2.1.0-BETA1 core 下跑通，不触达真实 GitLab API（token / webhookToken 均为假值，api-base 指向本地死端口，
+ * 当前框架基线 core 下跑通，不触达真实 GitLab API（token / webhookToken 均为假值，api-base 指向本地死端口，
  * 启动期 bot 身份解析 GET /user 快速失败、best-effort 仅告警）。
  *
  * 关键断言信号（与 GitHub / 企微 / 飞书同构范式）：未启用时 webhook 探测为 404（未知 channel），启用注册后
@@ -34,6 +34,7 @@ import io.yunxi.app.YunxiApplication;
         // SecurityConfig 拒绝空口令启动，复用与 ProtocolIngressE2eTest 相同的测试口令。
         "yunxi.security.user-name=health",
         "yunxi.security.user-password=health123",
+        "yunxi.security.reset-admin-credential=true",
         // 启用 GitLab 渠道（其余 IM 关闭；chatui 默认开启不触达执行路径）。
         "yunxi.im.gitlab.enabled=true",
         "yunxi.im.gitlab.channel-id=gitlab-smoke",

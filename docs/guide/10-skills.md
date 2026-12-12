@@ -39,8 +39,8 @@
 │   ├── api-developer/         # API 开发
 │   ├── test-generator/        # 单元测试生成
 │   ├── pdf-extractor/         # PDF 内容抽取
-│   ├── data_stats/            # 数据统计
-│   ├── text_clean/            # 文本清洗
+│   ├── data-stats/            # 数据统计
+│   ├── text-clean/            # 文本清洗
 │   └── ...（其余技能见下方「完整技能列表」）
 └── agents/                    # Agent 工作空间统一目录
     ├── food-chat/             # 饮食问答助手
@@ -93,7 +93,7 @@ skill_propose(name="新技能名", description="技能描述", triggers=["触发
 
 - **内置技能（L2）**：源码在平台仓库 `builtin-skills/`（进 jar），`AgentConfigurer` 经 `ClasspathSkillRepository("builtin-skills")` 从 jar 零复制加载；`BuiltinSkillLoader` 仅把 `builtin-skills/{name}/tests/` 物化到 `.agentscope/workspace/skills` 供 MUSE 评估器执行。框架同名校验「L4 用户 > L3 workspace/MUSE > L2 内置」，内置作底座，MUSE 演进天然覆盖内置。
 - **团队/策展技能（L2，只读）**：`yunxi.skill.git.enabled=true` 后由 `SkillRepositoryConfiguration` 装配框架原生 `GitSkillRepository`（`yunxi.skill.git.url` / `branch` / `localPath` / `autoSync`，读时按需 clone/pull）。**注意它是只读分发，不是可写后端**——写回会静默失败，切勿当可写仓库用。
-- **用户/MUSE 技能（L2 末位，可写 + 版本化）**：`yunxi.skill.jdbc.enabled=true` 后装配框架原生 `JdbcAgentSkillRepository`（复用 MySQL，按 scope/namespace 隔离；须先以 `deploy/infra/init/skill-store.sql` 建表）。该 bean 为 `@Primary`，MUSE 的 `SkillRefiner` 写回落到此处，演进历史可回溯。
+- **用户/MUSE 技能（L2 末位，可写 + 版本化 + 按租户隔离）**：`yunxi.skill.jdbc.enabled=true` 后装配 `TenantRoutingSkillRepository`（框架原生 `JdbcAgentSkillRepository` 的租户路由组合器）：按请求期租户把读写路由到框架原生 namespace scope（每租户一个独立后端实例），无租户上下文落默认 scope；复用 MySQL，须先以 `deploy/infra/init/skill-store.sql` 建表。该 bean 为 `@Primary`，MUSE 的 `SkillRefiner` 写回落到当前租户 scope，演进历史可回溯。
 - **运行时目录（L3）**：MUSE/用户技能默认仍写 `.agentscope/workspace/skills`（gitignored）；开启 JDBC 后写回落到版本化后端。
 
 > 未开启上述开关时，团队/用户技能仍只在运行时目录，跨部署不保留——需要保留请先开启 JDBC 后端（或临时以外部 git 仓管理团队技能子目录）。
@@ -178,8 +178,8 @@ yunxi:
 | logger | 日志分析 | 日志, log error |
 | page-design | 页面设计 | 设计页面, 生成 UI |
 | skill-creator | 技能创建 | 创建技能, SKILL.md |
-| data_stats | 数据统计 | 统计, 数据, 分析 |
-| text_clean | 文本清洗 | 清洗, 预处理, 文本 |
+| data-stats | 数据统计 | 统计, 数据, 分析 |
+| text-clean | 文本清洗 | 清洗, 预处理, 文本 |
 | pdf-extractor | PDF 内容抽取 | pdf, 抽取, 文档解析 |
 
 ---
@@ -312,7 +312,7 @@ MUSE 严格依赖框架的 `AgentSkillRepository` 标准接口读写技能，不
 
 ### 下一步建议
 
-在具备 LLM + 沙箱的运行节点上，对 `data_stats` / `text_clean` 跑通 `muse_skill_evolve` 最小闭环；据真实返回微调 `SkillRefiner` 提示词与 `EvalReport` 解析；接入 `SkillPruner` 的**定时调度**（当前剪枝仅在显式调用 `muse_skill_prune` 时触发，尚未挂定时任务，按使用率/相似度/使用者广度合并剪枝）。
+在具备 LLM + 沙箱的运行节点上，对 `data-stats` / `text-clean` 跑通 `muse_skill_evolve` 最小闭环；据真实返回微调 `SkillRefiner` 提示词与 `EvalReport` 解析；接入 `SkillPruner` 的**定时调度**（当前剪枝仅在显式调用 `muse_skill_prune` 时触发，尚未挂定时任务，按使用率/相似度/使用者广度合并剪枝）。
 
 ---
 

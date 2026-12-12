@@ -15,6 +15,8 @@ import io.agentscope.core.tool.Toolkit;
 import io.agentscope.extensions.jdbc.dialect.AbstractJdbcDialect;
 import io.agentscope.extensions.jdbc.skill.JdbcAgentSkillRepository;
 import io.agentscope.harness.agent.HarnessAgent;
+import io.agentscope.harness.agent.context.HarnessContextBuilder;
+import io.agentscope.harness.agent.context.WorkspaceContextMaterials;
 import io.agentscope.harness.agent.filesystem.local.LocalFilesystem;
 import io.agentscope.harness.agent.middleware.HarnessSkillMiddleware;
 import io.agentscope.harness.agent.skill.runtime.ShellPathPolicy;
@@ -80,16 +82,18 @@ class SkillReadAmplificationProbeTest {
         HarnessSkillMiddleware middleware =
                 new HarnessSkillMiddleware(List.of(builtinLike, jdbcLike), new Toolkit());
 
-        String prompt = middleware.onSystemPrompt(null, ctx("pass-1"), "").block();
+        RuntimeContext runtimeCtx = ctx("pass-1");
+        middleware.onSystemPrompt(null, runtimeCtx, "").block();
 
-        assertNotNull(prompt, "系统提示应生成成功");
+        assertNotNull(runtimeCtx, "系统提示应生成成功");
         assertEquals(1, builtinLike.fullReads(), "每 pass 每层一次全量读");
         assertEquals(1, jdbcLike.fullReads(), "每 pass 每层一次全量读");
         assertEquals(19, builtinLike.rowsRead());
         assertEquals(50, jdbcLike.rowsRead());
         assertEquals(0, builtinLike.pointReads(), "全量读路径不应触发按名读取");
-        assertTrue(prompt.contains("probe-builtin-1"), "19 条内置技能应全部进入提示");
-        assertTrue(prompt.contains("probe-jdbc-50"), "50 条 JDBC 技能应全部进入提示");
+        String catalog = renderedSkillCatalog(runtimeCtx);
+        assertTrue(catalog.contains("probe-builtin-1"), "19 条内置技能应全部进入技能目录");
+        assertTrue(catalog.contains("probe-jdbc-50"), "50 条 JDBC 技能应全部进入技能目录");
 
         report("单 pass / 2 层", 2, 1, 69);
     }
@@ -125,9 +129,11 @@ class SkillReadAmplificationProbeTest {
 
         int passes = 5;
         for (int i = 1; i <= passes; i++) {
-            String prompt = frozen.onSystemPrompt(null, ctx("frozen-" + i), "").block();
-            assertNotNull(prompt);
-            assertTrue(prompt.contains("probe-frozen-1"), "冻结后仍从快照渲染全部技能");
+            RuntimeContext runtimeCtx = ctx("frozen-" + i);
+            frozen.onSystemPrompt(null, runtimeCtx, "").block();
+            assertNotNull(runtimeCtx);
+            assertTrue(renderedSkillCatalog(runtimeCtx).contains("probe-frozen-1"),
+                    "冻结后仍从快照渲染全部技能");
         }
         assertEquals(1, builtinLike.fullReads(), "冻结后 pass 内零仓库读");
 
@@ -281,6 +287,17 @@ class SkillReadAmplificationProbeTest {
 
     private static RuntimeContext ctx(String sessionId) {
         return RuntimeContext.builder().userId("probe-user").sessionId(sessionId).build();
+    }
+
+    /** beta2 起技能目录渲染为 call-scoped workspace material，不再拼进 onSystemPrompt 返回值。 */
+    private static String renderedSkillCatalog(RuntimeContext ctx) {
+        WorkspaceContextMaterials materials = ctx.get(WorkspaceContextMaterials.class);
+        assertNotNull(materials, "技能目录应登记为 workspace context material");
+        return materials.items().stream()
+                .filter(item -> HarnessContextBuilder.SKILL_CATALOG_SOURCE_ID.equals(item.sourceId()))
+                .map(item -> item.content())
+                .findFirst()
+                .orElse("");
     }
 
     private static double averagePassMillis(HarnessSkillMiddleware middleware, int rounds) {

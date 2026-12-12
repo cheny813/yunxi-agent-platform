@@ -28,7 +28,7 @@ public class SchedulerProperties {
     /** Quartz JDBC JobStore 表名前缀。 */
     private String tablePrefix = "QRTZ_";
     /** 调度库 JDBC 驱动类名。 */
-    private String jdbcDriver = "com.mysql.cj.jdbc.Driver";
+    private String jdbcDriver = "org.postgresql.Driver";
     /** 调度库 JDBC URL（外部占位注入）。 */
     private String jdbcUrl = "";
     /** 调度库用户名（外部占位注入）。 */

@@ -20,7 +20,7 @@
         <if test="q.from != null">AND event_at &gt;= #{q.fromText}</if>
         <if test="q.to != null">AND event_at &lt;= #{q.toText}</if>
         ORDER BY event_at DESC
-        LIMIT #{q.offset}, #{q.limit}
+        LIMIT #{q.limit} OFFSET #{q.offset}
     </select>
 
 </mapper>

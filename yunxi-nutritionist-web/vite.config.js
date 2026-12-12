@@ -2,8 +2,8 @@ import { resolve } from 'path';
 import { defineConfig } from 'vite';
 
 // 云曦营养师前端构建配置。
-// dev/prod 统一由 server/bff.js 提供同源入口：dev 用 Vite middleware，prod 托管 dist/。
-// API 凭证注入、SSE 透传、静态资源托管都在 BFF；Vite 只负责模块转译与打包。
+// dev 时 Vite 只服务页面与模块转译；/api、/v1、/js、/bff 代理到 Java BFF（localhost:8081），
+// 由 BFF 注入平台凭证与终端用户断言并透传 SSE。生产同源入口由部署环境提供。
 //
 // 公共层：PageAgentSDK 透传层来自平台仓的 agent-web-sdk（单一源，勿在产品中拷贝）。
 // 产品侧 src/entry.js 通过相对 import 引用 ../agent-web-sdk/src/page-agent-sdk.js，
@@ -31,6 +31,13 @@ export default defineConfig({
     fs: {
       // 允许 Vite 服务兄弟目录的 agent-web-sdk 共享源
       allow: [resolve(__dirname, '..')],
+    },
+    // Java BFF 负责凭证注入、SSE 透传与会话目录；Vite 只做前端开发服务器
+    proxy: {
+      '/api': { target: 'http://localhost:8081', changeOrigin: true },
+      '/v1': { target: 'http://localhost:8081', changeOrigin: true },
+      '/js': { target: 'http://localhost:8081', changeOrigin: true },
+      '/bff': { target: 'http://localhost:8081', changeOrigin: true },
     },
   },
   build: {

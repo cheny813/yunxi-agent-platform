@@ -54,7 +54,7 @@ X-Yunxi-User: user001
 | `agentId` | string | 是 | Agent 唯一标识（对应 AgentSpec 的 `identity.agentId`，如 `example-assistant`） |
 | `text` | string | 是 | 用户消息文本 |
 | `userId` | string | 否 | 用户标识（建议填写，用于身份与多轮隔离；经 `X-Yunxi-User` 头或字段传入均可） |
-| `sessionId` | string | 否 | 会话 ID，缺省由框架自动创建新会话 |
+| `sessionId` | string | 否 | 会话 ID。同一会话多轮请自行生成并复用（响应会原样回显传入值）；不传则服务端不生成随机会话 id，每轮都是全新会话、无历史上下文 |
 | `protocol` | string | 否 | 协议类型，默认 `web`（web / a2a / agui / chat-completions 共用同一请求类型） |
 | `context` | object | 否 | 附加上下文（Map，透传给运行时） |
 
@@ -68,7 +68,8 @@ X-Yunxi-User: user001
   "sessionId": "s-001",
   "text": "你好！有什么可以帮助你的？",
   "status": "OK",
-  "errorCode": null
+  "errorCode": null,
+  "description": null
 }
 ```
 
@@ -152,8 +153,10 @@ Agent 调用需人工确认的工具时（由 Agent 配置的 `extensions.hitl.t
 > 回传确认结果时需要的 `toolCallId` / `toolName` / `input`，即取自 `toolCalls[]` 中的
 > `id` / `name` / `input`。
 
-**恢复方式**：使用**相同的 `conversationId`** 重新调用流式接口，并在请求体中携带
+**恢复方式（入口层尚未接通，见下方边界）**：AgentScope-Java 框架层的恢复契约是——使用**相同的会话**重新调用流式接口，并在请求体中携带
 `confirmResults`（每项对应一个待确认工具调用，字段取自事件中的 `toolCalls[]`）：
+
+> **边界（如实告知）**：平台入口层尚未接通这条回传路径——`ConversationRequest` 没有 `conversationId` / `confirmResults` 字段，协议适配器组装命令时确认结果固定为空、执行门面不消费。当前按本节示例回传 `confirmResults` **不会生效**（请求只会被当作普通文本消息）。若前端始终不回传，会话会停在挂起点——生产环境应确保前端实现确认交互，或将相关工具从确认清单中移除。本节其余内容保留为框架层契约，供入口接线落地后直接使用。
 
 ```http
 POST /api/conversations/stream
@@ -185,44 +188,38 @@ X-Yunxi-User: user001
 
 **说明**：
 
-- 不携带 `confirmResults` 时即普通对话，行为不变；携带后仅用于恢复挂起的调用
+- 不携带 `confirmResults` 时即普通对话；携带后本应用于恢复挂起的调用（当前入口未接线，见上方边界）
 - 拒绝（`approved: false`）时该工具调用被终止，Agent 会收到拒绝结果并继续生成回复
-- 若前端始终不回传，会话会停在挂起点——生产环境应确保前端实现确认交互，或将相关工具从确认清单中移除
-- 框架负责校验（ID 有效性、重复、是否处于待确认状态），平台仅做参数转换
+- 框架负责校验（ID 有效性、重复、是否处于待确认状态）；平台入口当前的参数转换尚未接线（见上方边界）
 
 ### 会话管理
 
+`yunxi-ingress` 的 `ConversationController` 只暴露两个会话端点：
+
 | 方法 | 端点 | 说明 |
 |------|------|------|
-| POST | `/api/conversations` | 创建会话 |
-| GET | `/api/conversations/list?userId=` | 按用户查询会话列表 |
-| GET | `/api/conversations/{conversationId}` | 查询会话信息 |
-| GET | `/api/conversations/{conversationId}/messages` | 查询会话消息列表 |
-| POST | `/api/conversations/{conversationId}/chat` | 追加会话聊天 |
-| POST | `/api/conversations/{conversationId}/stream` | 追加会话流式聊天 |
-| POST | `/api/conversations/cancel/{cancelToken}` | 取消正在执行的任务 |
-| GET | `/api/conversations/requests/active-count` | 当前活跃请求数 |
+| POST | `/api/conversations` | 同步对话（一次性返回 `ConversationResponse`） |
+| POST | `/api/conversations/stream` | 流式对话（SSE，`agent-event` 等命名事件） |
+
+会话列表查询、按会话 id 查消息、子路径追加聊天、取消执行、活跃请求数等端点**当前不存在**——历史文档列过的 `/api/conversations/list`、`/api/conversations/{conversationId}`、`/api/conversations/{conversationId}/messages`、`/api/conversations/{conversationId}/chat`、`/api/conversations/{conversationId}/stream`、`/api/conversations/cancel/{cancelToken}`、`/api/conversations/requests/active-count` 均为未实现的旧契约，使用前请以实际 Controller 为准。会话历史的持久化由框架状态存储承担（standalone 本地文件 / cluster Redis），不经 HTTP 查询端点暴露。
 
 ### Agent 中断控制
 
-| 方法 | 端点 | 说明 |
-|------|------|------|
-| POST | `/api/conversations/agent/{name}/interrupt` | 中断 Agent 执行（一次性暂停信号，框架在本次迭代结束后自动消费） |
-| GET | `/api/conversations/agent/{name}/status` | 查询 Agent 执行状态 |
-| POST | `/api/conversations/agent/{name}/resume` | 恢复 Agent（清除中断状态；框架采用协作式中断、执行会自动继续，此端点兼容保留） |
+`/api/conversations/agent/{name}/interrupt`、`/status`、`/resume` 端点**当前不存在**（历史文档列过，全仓无对应实现）。中断/恢复属 AgentScope-Java 框架层能力，平台入口未暴露 HTTP 端点。
 
 ### 推理轨迹（Trace）
 
-`yunxi-observability` 提供轨迹的**数据模型与存储接口**：`TraceRecord`（`traceId` / `userId` / `sessionId` / `createdAt` / `spans`）、`TraceStore`；存储实现按部署形态装配——standalone 的 `InMemoryTraceStore` 与 cluster 的 `RedisTraceStore`。框架 `OtelTracingMiddleware` 产生 span，平台自有 OpenTelemetry SDK + `TraceStoreSpanProcessor` 把一次 Agent 轮次的 `invoke_agent` / `chat` / `execute_tool` span 聚合写入 `TraceStore`（默认开启，`yunxi.trace.ingest.enabled=false` 可关闭）。
+`yunxi-observability` 提供轨迹的**数据模型与存储接口**：`TraceRecord`（`traceId` / `userId` / `sessionId` / `createdAt` / `spans`）、`TraceSummary`（列表概要投影，`spans` 替换为 `spanCount` 计数）、`TraceStore`；生产唯一存储实现是 `JdbcTraceStore`（平台共享数据库的 `yunxi_trace` 表，standalone 与 cluster 同一实现，写入经有界异步队列、读到刚写入的数据为最终一致）。框架 `OtelTracingMiddleware` 产生 span，平台自有 OpenTelemetry SDK + `TraceStoreSpanProcessor` 把一次 Agent 轮次的 `invoke_agent` / `chat` / `execute_tool` span 聚合写入 `TraceStore`（默认开启，`yunxi.trace.ingest.enabled=false` 可关闭）。
 
-管理端只读查询入口（tenantId 必填，不提供跨租户无过滤全量查询）：
+管理端只读查询入口（tenantId 必填，不提供跨租户无过滤全量查询；列表返回 `TraceSummary` 投影、不含 spans 正文，正文经单条获取）：
 
 ```http
 GET /v1/admin/traces?tenantId=<tenant>&userId=&sessionId=&from=&to=&offset=0&limit=50
 GET /v1/admin/traces/<traceId>?tenantId=<tenant>   # 归属不匹配返回 404
+GET /v1/admin/traces/<traceId>/replay?tenantId=<tenant>   # text/event-stream，只读回放
 ```
 
-SSE / AG-UI 输出仍由框架 Agent 事件流直接产生，不经过轨迹库；轨迹用于事后查询与排障，不提供回放 / 续跑。详见 [14. 可观测](./14-observability.md)。
+回放端点把已落库的 span 按起始时间排序，逐条输出 `event: span`，最后输出 `event: done`；每个 span 事件携带序号、相对偏移与原始 span 字段。它只投影历史轨迹，不重新执行 Agent、模型或工具，也不提供续跑。SSE / AG-UI 实时输出仍由框架 Agent 事件流直接产生，不经过轨迹库。详见 [14. 可观测](./14-observability.md)。
 
 ### 健康检查
 
@@ -258,13 +255,14 @@ Agent 启动时由 `AgentConfigurer` 经 `McpDirectory` 读取 MCP 服务器配�
 ```yaml
 yunxi:
   mcp:
-    static-servers:
-      - name: database
-        enabled: true            # 环境变量：YUNXI_MCP_STATIC_SERVERS_0_ENABLED
-        transport: sse
-        url: http://localhost:40101/mcp/sse
-        timeout: 60000
-        description: "数据库操作 MCP 服务器"
+    nacos:
+      static-servers:
+        - name: database
+          enabled: true            # 环境变量：YUNXI_MCP_STATIC_SERVERS_0_ENABLED
+          transport: sse
+          url: http://localhost:40101/mcp/sse
+          timeout: 60000
+          description: "数据库操作 MCP 服务器"
 ```
 
 ### 配置示例（stdio 模式）
@@ -272,12 +270,13 @@ yunxi:
 ```yaml
 yunxi:
   mcp:
-    static-servers:
-      - name: puppeteer
-        enabled: false
-        transport: stdio
-        command: npx
-        args: ["-y", "@modelcontextprotocol/server-puppeteer"]
+    nacos:
+      static-servers:
+        - name: puppeteer
+          enabled: false
+          transport: stdio
+          command: npx
+          args: ["-y", "@modelcontextprotocol/server-puppeteer"]
 ```
 
 ### 工具调用方式
@@ -289,7 +288,7 @@ yunxi:
 除静态配置外，平台提供运行期动态注册 MCP 服务器的 REST API，适用于「不停机接入新工具」「多实例统一治理」等场景。动态注册以 Nacos 配置中心为协调底座：
 
 - 每个 MCP 服务器作为目录条目持久化到 Nacos `dataId`（默认 `yunxi.mcp-servers.json`，`group` 默认 `YUNXI_MCP_GROUP`），进程重启后目录不丢失；
-- 通过 Nacos Naming 进行服务发现与健康探测，注册实例在协调服务名 `yunxi-mcp-coordinator` 下广播，便于多实例感知；
+- 多实例经同一配置快照对齐目录（各实例监听快照变更实时重建内存权威目录），不使用 Nacos Naming 服务发现；
 - 目标服务器不可达时，该服务器仅 WARN 降级并在下次调用时自动重连，**不会**阻塞 HTTP 请求或抛 500；
 - Nacos 是必备底座，不可达或读写失败即启动失败，不存在本地内存降级路径。
 
@@ -355,18 +354,14 @@ SSE 模式示例：
 curl -X POST "http://localhost:40001/api/mcp/servers?name=nutrition" \
   -H "Content-Type: application/json" \
   -d '{
-    "type": "sse",
+    "transport": "sse",
     "url": "http://localhost:40602/mcp/sse",
     "timeout": 60000,
     "description": "营养计算 MCP 服务器"
   }'
 ```
 
-返回：
-
-```json
-{ "name": "nutrition", "status": "registered", "coordinator": "127.0.0.1:8848" }
-```
+返回 HTTP 200（空响应体）；注册失败（如 Nacos 快照发布失败）返回 5xx 并带错误信息。
 
 注册为异步注入：HTTP 仅创建目录条目并激活工具组，真实连接（含 `initialize` 握手）在后台完成；若目标此刻不可达，仅记录 WARN 并在首次调用时自动重连。
 
@@ -376,11 +371,7 @@ curl -X POST "http://localhost:40001/api/mcp/servers?name=nutrition" \
 DELETE /api/mcp/servers?name={name}
 ```
 
-从目录与 Naming 中移除，并卸载对应工具组。返回：
-
-```json
-{ "name": "nutrition", "status": "unregistered" }
-```
+返回 HTTP 200（空响应体）；从目录移除并卸载对应工具组，全量快照同步回写 Nacos。
 
 ---
 
@@ -417,7 +408,7 @@ Content-Type: application/json
 |------|------|------|
 | `templateAgentId` | 是 | 发布包模板 agentId（不得引用在线定义） |
 | `tenantId` | 是 | 所属租户 |
-| `localName` | 是 | 在线命名空间内的名字，最终 agentId 为 `runtime:<tenantId>:<localName>` |
+| `localName` | 是 | 在线命名空间内的名字，最终 agentId 为 `runtime.<tenantId>.<localName>`（点分命名空间，tenantId 仅允许字母/数字/下划线/连字符，localName 额外允许点） |
 | `displayName` / `description` | 否 | 展示名 / 职责描述覆盖（缺省继承模板） |
 | `skills` | 否 | 技能白名单裁剪（仅模板为白名单模式时允许，且必须是模板子集） |
 | `createdBy` | 是 | 创建者统一身份（审计追溯） |
@@ -435,6 +426,40 @@ GET  /v1/admin/runtime-agents/{agentId}/versions       # 版本历史（按版�
 发布 / 回滚请求体为可选 `{"operator": "...", "note": "..."}`。发布与本实例即时重建（单 Agent 精确重建）；其余实例经配置中心广播失效达成最终一致。
 
 **读侧与灰度**：仅 `PUBLISHED` 状态的定义进入装配；DRAFT 不进装配，ARCHIVED / 摘除随下次全量装配移除。灰度分发复用既有租户 → Agent 分配：在线定义不进入分配即对该租户不可见，进入即放量。在线定义读取失败 fail-open（只装配发布包定义，不拖垮既有 Agent）。
+
+## 管理员账号（管理端）
+
+平台管理员口令存数据库（配置中心 `admin_credential` kind 行，BCrypt 哈希，明文不落库）；`yunxi.security.user-password` 只作首启播种种子，库中已有凭证后该配置不再参与认证。修改口令须先验证当前口令，新口令长度不得少于 8 位且不得与当前口令相同：
+
+```http
+POST /v1/admin/account/password
+Content-Type: application/json
+
+{
+  "currentPassword": "yunxi-dev-pass",
+  "newPassword": "new-pass-1234"
+}
+```
+
+成功返回 `200 {"changed": true}`；当前口令错误、新口令强度不足或与当前相同返回 `400 {"error": "..."}`。变更即时全局生效（认证路径直读数据库，多实例部署下改密即时一致）。管理控制台「账号安全」页调用同一端点。忘记口令时用 `yunxi.security.reset-admin-credential=true`（须同时配置 `yunxi.security.user-password`）启动期覆盖库中凭证。
+
+## Durable 执行内核管理端点（管理端）
+
+Durable 统一执行内核（`yunxi.durable.enabled=true` 时装配）的管理面入口，复用 `/v1/admin/**` 认证与 RBAC；Durable 未启用时返回 404。会话 / 线程 / Turn / 事件查询以 `tenantId` 必填红线作用于租户键空间；工具执行结果不可确认（UNKNOWN）时经宿主证据对账恢复：
+
+```http
+POST /v1/admin/durable/{sessionId}/threads/{threadId}/turns/{turnId}/reconciliation
+```
+
+HITL 待审与裁决回流：工具触发 HITL 确认时 Turn 进入 `WAITING` 并持久化待审交互，服务重启后由其他实例接管，不丢审批：
+
+```http
+GET  /v1/admin/durable/pending-interactions?tenantId=<tenant>[&sessionId=<session>]
+POST /v1/admin/durable/{sessionId}/threads/{threadId}/turns/{turnId}/interactions/{interactionId}/respond
+```
+
+- 待审查询返回定位键（sessionId/threadId/turnId）、等待条件与 pending 交互清单（`interactionId` / `kind` / `status` / `call`）；automatic 与已应答交互被过滤。提供 `sessionId` 时只枚举该会话（大会话量租户建议收窄查询）。
+- 裁决提交请求体 `{"requestId": "resp-1", "approved": true}`（confirmation 交互要求 boolean）。`requestId` 为幂等键，重试沿用原值；重复裁决、已应答或 Worker 托管的交互由框架拒绝（409/400/404 语义映射）。裁决值原样透传框架，拒绝与恢复语义由框架权限引擎保证；每次提交（含拒绝）落管理审计 `durable.interaction.respond`。
 
 ## 错误码
 
@@ -463,40 +488,37 @@ GET  /v1/admin/runtime-agents/{agentId}/versions       # 版本历史（按版�
 
 ## SDK 使用
 
-平台提供官方 **JavaScript/TypeScript SDK**（`agent-web-sdk`，npm 包 `@yunxi/web-sdk`），支持 Node.js 与浏览器。当前无官方 Java SDK，Java 侧可直接调用上文 REST 端点。
+平台前端 SDK 是 **`agent-web-sdk`**（源码共享形态，非 npm 发布包）：消费方经构建别名引用同一份源码，页面即挂载 `window.yunxiChat` / `window.resetYunxiConversation` 全局接口。当前无官方 Java/Android/iOS SDK，App 与业务后端直接调用上文 REST 端点。
 
-### JavaScript SDK（推荐）
+### 前端 SDK（浏览器）
 
 ```javascript
-const AgentClient = require('yunxi-agent-client');
+import '@web-sdk/yunxi-chat.js';   // 挂载 window.yunxiChat / window.resetYunxiConversation
 
-// 创建客户端
-const client = new AgentClient('http://localhost:40001', {
-    defaultUserId: 'user001',   // 默认用户 ID（对应 X-Yunxi-User 请求头）
-    defaultAgentName: 'general-assistant'
+// 流式对话（默认模式）：事件级回调
+window.yunxiChat({
+  agentId: 'example-assistant',     // Agent 唯一标识（必填）
+  text: '你好，请介绍一下自己',
+  userId: 'user001',                // 可选：终端用户标识
+  // sessionId 省略时 SDK 自动生成并跨轮复用（autoManageConversation 默认开）
+  onDelta: (delta, full) => console.log('[回复]', full),
+  onTodo:  (todos, meta) => console.log('[任务]', todos),
+  onA2ui:  (payload) => console.log('[A2UI]', payload),
+  onDone:  (full) => console.log('[结束]', full)
 });
 
-// 同步对话：等待完整回复后返回
-const response = await client.chatSync('你好，请介绍一下自己');
-console.log(response);
+// 同步对话：一次性返回完整文本
+const text = await window.yunxiChat({ agentId: 'example-assistant', text: '你好', mode: 'sync' });
 
-// 流式对话：逐块输出
-await client.chatStream('写一个冒泡排序', (chunk) => {
-    console.log(chunk);
-});
-
-// 结构化事件：可渲染思考过程、工具调用卡片
-await client.chatStreamEvents('查询今天天气', {
-    onText:     (s) => console.log('[回复]', s),
-    onThinking: (s) => console.log('[思考]', s),
-    onToolCall: (t) => console.log('[工具]', t.toolCallName),
-    onDone:     () => console.log('[结束]')
-});
+// 新开一轮对话：重置自动管理的会话
+window.resetYunxiConversation();
 ```
 
-**常用方法**：`chatSync(message, options)`、`chatStream(message, onChunk, options)`、`chatStreamIterator`、`chatStreamEvents`、`chatStructured(message, schema)`、`isAvailable()`、`getServiceInfo()`。
+- `opts` 请求体字段与后端 `ConversationRequest` 一一对应：`agentId` / `text` / `sessionId` / `userId` / `context`；另支持 `mode: 'stream'`（默认）| `'sync'` 与 `autoManageConversation: false`（关闭会话自动管理）
+- 回调：`onDelta(delta, fullSoFar)`、`onTodo(todos, meta)`、`onA2ui(payload)`、`onMacroDsl(dsl)`、`onDone(fullText)`、`onError(err)`
+- SDK 自身不注入认证头：同源部署依赖浏览器既有会话，第三方跨域场景由 BFF 注入凭证三头（见 [第三方应用接入](./20-third-party-integration.md)）
 
-浏览器中也可直接使用内置静态资源（`http://localhost:40001/static/js/AgentClient.js`），完整 API 见 [agent-web-sdk/README.md](../../agent-web-sdk/README.md)。
+完整 API 见 [agent-web-sdk/README.md](../../agent-web-sdk/README.md)。
 
 ---
 

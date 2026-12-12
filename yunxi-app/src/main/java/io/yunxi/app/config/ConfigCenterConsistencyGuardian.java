@@ -22,7 +22,7 @@ import org.springframework.stereotype.Component;
  *   <li>enforced=true：直接 fail-closed，避免多副本部署在定义不共享时静默运行。</li>
  * </ul>
  *
- * <p>修复手段是让部署显式装配共享配置中心后端（{@code yunxi.config.backend=mysql}），
+ * <p>修复手段是让部署显式装配共享配置中心后端（{@code yunxi.config.backend=postgres}），
  * 而非本护栏兜底。与 {@code CrossInstanceTurnGateGuardian} 同口径：默认可观测、强制时拒绝启动。
  */
 @Component
@@ -59,10 +59,10 @@ public class ConfigCenterConsistencyGuardian implements ApplicationRunner {
             // 写入真正落共享存储，定义跨实例一致。
             return;
         }
-        // 生产唯一真相源是 MySQL；走到这里说明装配的不是 MySQL 实现（例如测试替身被误用于 cluster 上下文）。
-        String guidance = "当前为 cluster 部署，但配置中心未跨实例共享（非 MySQL 实现）；"
+        // 生产唯一真相源是 PostgreSQL；走到这里说明装配的不是 PostgreSQL 实现（例如测试替身被误用于 cluster 上下文）。
+        String guidance = "当前为 cluster 部署，但配置中心未跨实例共享（非 PostgreSQL 实现）；"
                 + "Agent 定义不跨实例共享，运行期创建的 Agent 只在单实例生效，各副本定义目录将静默分叉。"
-                + "生产请确保 RuntimeConfiguration 的 MySQL ConfigCenter 正常装配（检查 MYSQL_JDBC_URL）。";
+                + "生产请确保 RuntimeConfiguration 的 PostgreSQL ConfigCenter 正常装配（检查 POSTGRES_JDBC_URL）。";
         if (consistencyEnforced) {
             throw new IllegalStateException(
                     "Agent 定义未跨实例共享却要求强制（yunxi.config.consistency.enforced=true）：" + guidance);

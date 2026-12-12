@@ -7,7 +7,7 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * 每个 Agent 在 build 期装配的「yunxi 托管工具组」登记处（单次写入、调用期只读）。
  *
- * <p>AgentScope-Java 2.1.0-BETA1 把工具组作为框架原生概念：{@code Toolkit.registration().group(name)} 即创建一个组，
+ * <p>AgentScope-Java 把工具组作为框架原生概念：{@code Toolkit.registration().group(name)} 即创建一个组，
  * 每次调用的工具面由会话级 {@code AgentState.toolContext} 的激活组决定（{@code ReActAgent#activateSlotForContext}
  * 加载会话状态后，工具解析读取 {@code state.getToolContext().getActivatedGroups()}，全程不触碰共享 {@code Toolkit}
  * 的可变激活标志）。

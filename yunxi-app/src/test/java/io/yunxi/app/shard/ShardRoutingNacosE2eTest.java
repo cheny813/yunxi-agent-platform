@@ -43,12 +43,21 @@ import org.springframework.web.client.RestTemplate;
  * 真实 HTTP 端点由 JDK 内置 HttpServer 充当。分片路由机制（发现/哈希环/转发/重平衡）均为真实执行。
  * 两节点各用独立 NamingService：nacos gRPC 临时实例按 (连接, 服务) 单槽位发布，同一连接
  * 对同一服务重复注册会替换前一实例。</p>
+ *
+ * <p>服务名隔离与实例集精确断言：本测试注册到专用服务名（含随机后缀），不复用生产服务名——
+ * 同 JVM 内若存在已加载的应用上下文（其平台实例注册在生产服务名下），专用服务名保证测试视图
+ * 不被外来实例污染。可见性等待与下线等待均按「实例端口集合精确等于预期集合」判断，
+ * 不用数量判断；等待超时跳过时，消息中列出当前可见实例（ip:port/instanceId），便于区分
+ * 外来实例混入与注册传播失败。</p>
  */
 class ShardRoutingNacosE2eTest {
 
-    private static final String SERVICE = "yunxi-runtime";
+    private static final String SERVICE =
+            "yunxi-runtime-shard-e2e-" + java.util.UUID.randomUUID().toString().substring(0, 8);
     private static final String NACOS_ADDR = System.getProperty("nacos.e2e.addr", "127.0.0.1:8848");
     private static final int OWNER_HTTP_PORT = 18081;
+    private static final int NODE_B_HTTP_PORT = 18082;
+    private static final Set<Integer> BOTH_NODE_PORTS = Set.of(OWNER_HTTP_PORT, NODE_B_HTTP_PORT);
     private static final String NODE_A = "node-a";
     private static final String NODE_B = "node-b";
     private static final int VNODES = 160;
@@ -84,7 +93,7 @@ class ShardRoutingNacosE2eTest {
         // 同一连接重复注册会替换前一个实例，与生产每实例一客户端的形态一致。
         try {
             registerNode(nodeAClient, NODE_A, OWNER_HTTP_PORT, "http://127.0.0.1:" + OWNER_HTTP_PORT);
-            registerNode(nodeBClient, NODE_B, 18082, "http://127.0.0.1:18082");
+            registerNode(nodeBClient, NODE_B, NODE_B_HTTP_PORT, "http://127.0.0.1:18082");
         } catch (Exception e) {
             Assumptions.assumeTrue(false, "Nacos 不可达/注册失败，跳过 e2e：" + e);
             return;
@@ -97,15 +106,18 @@ class ShardRoutingNacosE2eTest {
             // 订阅失败不阻断，降级为轮询查询
         }
 
-        // 等待实例集经 Nacos 可见（注册传播 + 推送通道）
+        // 等待实例集经 Nacos 可见（注册传播 + 推送通道）：按端口集合精确等于判断，
+        // 外来实例（端口不同）会使集合不等，超时跳过并在消息中列出可见实例。
         boolean visible = pollUntil(() -> {
             try {
-                return namingService.getAllInstances(SERVICE).size() == 2;
+                return visiblePorts().equals(BOTH_NODE_PORTS);
             } catch (Exception e) {
                 return false;
             }
         }, 30_000);
-        Assumptions.assumeTrue(visible, "Nacos 注册实例未在 30s 内可见，跳过 e2e：确认 Nacos 在线且暴露 gRPC 9848/9849");
+        Assumptions.assumeTrue(visible,
+                "专用服务的预期实例未在 30s 内可见（须恰好含 127.0.0.1:18081/18082），跳过 e2e："
+                        + "确认 Nacos 在线且暴露 gRPC 9848/9849。当前可见实例: " + safeVisibleInstances());
 
         // 真实 owner HTTP 端点（node-a）
         ownerServer = HttpServer.create(new InetSocketAddress(OWNER_HTTP_PORT), 0);
@@ -215,16 +227,18 @@ class ShardRoutingNacosE2eTest {
         }
         Assertions.assertTrue(ownedByBBefore.size() > 0, "下线前 node-b 应拥有部分 agent");
 
-        // 下线 node-b
+        // 下线 node-b：按端口集合精确等于判断（仅剩 node-a），外来实例混入不会满足条件
         deregisterNode(nodeBClient, NODE_B);
         boolean shrunk = pollUntil(() -> {
             try {
-                return namingService.getAllInstances(SERVICE).size() == 1;
+                return visiblePorts().equals(Set.of(OWNER_HTTP_PORT));
             } catch (Exception e) {
                 return false;
             }
         }, 8_000);
-        Assumptions.assumeTrue(shrunk, "node-b 下线未在 8s 内被 Nacos 反映");
+        Assumptions.assumeTrue(shrunk,
+                "node-b 下线未在 8s 内被 Nacos 反映（须仅剩 127.0.0.1:18081）。当前可见实例: "
+                        + safeVisibleInstances());
         // 给订阅回调重建环留时间
         Thread.sleep(1_000);
 
@@ -262,6 +276,7 @@ class ShardRoutingNacosE2eTest {
 
     private void registerNode(NamingService client, String instanceId, int port, String baseUrl) throws NacosException {
         Instance inst = new Instance();
+        inst.setServiceName(SERVICE);
         inst.setInstanceId(instanceId);
         inst.setIp("127.0.0.1");
         inst.setPort(port);
@@ -273,11 +288,35 @@ class ShardRoutingNacosE2eTest {
 
     private void deregisterNode(NamingService client, String instanceId) throws NacosException {
         Instance inst = new Instance();
+        inst.setServiceName(SERVICE);
         inst.setInstanceId(instanceId);
         inst.setIp("127.0.0.1");
-        inst.setPort(instanceId.equals(NODE_A) ? OWNER_HTTP_PORT : 18082);
+        inst.setPort(instanceId.equals(NODE_A) ? OWNER_HTTP_PORT : NODE_B_HTTP_PORT);
         inst.setClusterName("DEFAULT");
         client.deregisterInstance(SERVICE, inst);
+    }
+
+    /** 当前专用服务下可见实例的端口集合（唯一性以端口为准，测试内端口即实例身份）。 */
+    private Set<Integer> visiblePorts() throws Exception {
+        Set<Integer> ports = new HashSet<>();
+        for (Instance inst : namingService.getAllInstances(SERVICE)) {
+            ports.add(inst.getPort());
+        }
+        return ports;
+    }
+
+    /** 当前专用服务下可见实例的可读清单（ip:port/instanceId），供跳过消息诊断使用。 */
+    private String safeVisibleInstances() {
+        try {
+            StringBuilder sb = new StringBuilder();
+            for (Instance inst : namingService.getAllInstances(SERVICE)) {
+                sb.append(inst.getIp()).append(':').append(inst.getPort())
+                        .append('/').append(inst.getInstanceId()).append(' ');
+            }
+            return sb.toString().trim();
+        } catch (Exception e) {
+            return "<实例查询失败: " + e.getMessage() + ">";
+        }
     }
 
     private boolean pollUntil(java.util.function.BooleanSupplier cond, long timeoutMs) {

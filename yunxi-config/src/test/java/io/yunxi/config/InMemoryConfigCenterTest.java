@@ -2,7 +2,6 @@ package io.yunxi.config;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -14,9 +13,7 @@ import org.junit.jupiter.api.Test;
 import io.yunxi.definition.AgentSpec;
 
 /**
- * {@link InMemoryConfigCenter} 单元测试：片段注册时强制校验、按 id 读取、
- * Agent 规格注册 / 查询 / 移除，以及 {@code resolve} 把 {@code AgentSpec.state()}
- * 映射为扁平配置图（其余字段默认空）。
+ * {@link InMemoryConfigCenter} 单元测试：片段注册时强制校验、按 id 读取、Agent 规格注册 / 查询 / 移除。
  */
 class InMemoryConfigCenterTest {
 
@@ -26,13 +23,6 @@ class InMemoryConfigCenterTest {
                 null, null,
                 new AgentSpec.StateConfig(store, persist),
                 null, null,
-                new AgentSpec.SubagentsConfig(List.of()), null);
-    }
-
-    private static AgentSpec specWithoutState() {
-        return new AgentSpec(
-                new AgentSpec.Identity("a1", "name", "desc"),
-                null, null, null, null, null,
                 new AgentSpec.SubagentsConfig(List.of()), null);
     }
 
@@ -55,22 +45,6 @@ class InMemoryConfigCenterTest {
     void getFragmentUnknownThrows() {
         assertThrows(IllegalArgumentException.class,
                 () -> new InMemoryConfigCenter().getFragment("missing"));
-    }
-
-    @Test
-    void resolveMapsStateFields() {
-        InMemoryConfigCenter center = new InMemoryConfigCenter();
-        ResolvedConfig resolved = center.resolve(specWithState("redis", true));
-        assertEquals(Map.of("store", "redis", "persist", true), resolved.state());
-        // 未提供模型配置的规格，解析后 primaryModel 为 null。
-        assertNull(resolved.primaryModel());
-    }
-
-    @Test
-    void resolveWithNullStateYieldsEmptyMap() {
-        InMemoryConfigCenter center = new InMemoryConfigCenter();
-        ResolvedConfig resolved = center.resolve(specWithoutState());
-        assertEquals(Map.of(), resolved.state());
     }
 
     @Test

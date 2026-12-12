@@ -9,7 +9,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  *
  * <p>三层结构：
  * <ul>
- *     <li>{@code catalog}：命名模型清单（provider / model / apiKeyEnv / type）；</li>
+ *     <li>{@code catalog}：命名模型清单（provider / model / apiKeyEnv / baseUrlEnv / type）；</li>
  *     <li>{@code routing}：agentId → 主模型 + 兜底；</li>
  *     <li>{@code defaults}：各用途分类的默认模型（llm / decision / embedding）。</li>
  * </ul>
@@ -19,7 +19,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @ConfigurationProperties(prefix = "yunxi.models")
 public class ModelProperties {
 
-    /** 命名模型清单：key=逻辑名，value=模型元数据（provider / model / apiKeyEnv / type 等）。 */
+    /** 命名模型清单：key=逻辑名，value=模型元数据（provider / model / apiKeyEnv / baseUrlEnv / type 等）。 */
     private Map<String, ModelEntry> catalog = new HashMap<>();
 
     /** 静态路由表：key=agentId，value=主模型 + 兜底序列。 */

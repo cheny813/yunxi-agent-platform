@@ -53,14 +53,18 @@ public class ApplicationCredentialAdminController {
     private final ApplicationCredentialAuthenticator authenticator;
     /** 密钥生成工厂：创建与轮换时生成 keyId/secret。 */
     private final RotationKeyFactory keyFactory;
+    /** 平台安全属性：读取凭证轮换 GRACE 宽限窗口（分钟）。 */
+    private final io.yunxi.app.SecurityProperties securityProperties;
 
-    /** 注入配置中心、审计出口、验签服务与密钥工厂；版本递增由 ConfigCenter 写路径统一负责。 */
+    /** 注入配置中心、审计出口、验签服务、密钥工厂与安全属性；版本递增由 ConfigCenter 写路径统一负责。 */
     public ApplicationCredentialAdminController(ConfigCenter configCenter, AdminAuditSink auditSink,
-            ApplicationCredentialAuthenticator authenticator, RotationKeyFactory keyFactory) {
+            ApplicationCredentialAuthenticator authenticator, RotationKeyFactory keyFactory,
+            io.yunxi.app.SecurityProperties securityProperties) {
         this.configCenter = configCenter;
         this.auditSink = auditSink;
         this.authenticator = authenticator;
         this.keyFactory = keyFactory;
+        this.securityProperties = securityProperties;
     }
 
     /** 创建凭证：secret 服务端安全随机生成，明文仅此一次返回；落库仅存前缀 + hash。 */
@@ -86,7 +90,8 @@ public class ApplicationCredentialAdminController {
 
     /**
      * 双密钥 GRACE 轮换：新密钥 ACTIVE，旧密钥转 GRACE（仍可验签）并记血缘，明文仅此一次返回。
-     * 旧密钥通过 DELETE 端点可提前结束宽限期。
+     * 旧密钥按 {@code yunxi.security.credential-grace-minutes}（默认 1440）携带过期时间，到期由
+     * 凭证过期扫描自动转 REVOKED；配置 <=0 时宽限期无界，仅可通过 DELETE 端点提前结束宽限期。
      */
     @PostMapping("/{appId}/{keyId}/rotate")
     public ResponseEntity<Object> rotate(@PathVariable String appId, @PathVariable String keyId) {
@@ -100,6 +105,10 @@ public class ApplicationCredentialAdminController {
         String newKeyId = keyFactory.newKeyId();
         String newSecret = keyFactory.newSecret();
         ApplicationCredential graced = old.withStatus(ApplicationCredentialStatus.GRACE, newKeyId);
+        if (securityProperties.getCredentialGraceMinutes() > 0) {
+            graced = graced.withExpiry(java.time.Instant.now()
+                    .plusSeconds(securityProperties.getCredentialGraceMinutes() * 60L).toString());
+        }
         ApplicationCredential fresh = ApplicationCredential.active(
                 appId, newKeyId,
                 newSecret.substring(0, Math.min(8, newSecret.length())),

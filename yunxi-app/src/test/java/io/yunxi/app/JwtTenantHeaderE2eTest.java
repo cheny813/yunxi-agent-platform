@@ -15,10 +15,10 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -33,6 +33,7 @@ import org.springframework.web.bind.annotation.RestController;
 @TestPropertySource(properties = {
         "yunxi.security.user-name=admin",
         "yunxi.security.user-password=test-secret",
+        "yunxi.security.reset-admin-credential=true",
         "yunxi.identity.mode=jwt"
 })
 class JwtTenantHeaderE2eTest {
@@ -40,7 +41,7 @@ class JwtTenantHeaderE2eTest {
     @Autowired
     private MockMvc mockMvc;
 
-    @MockBean
+    @MockitoBean
     private TenantIdentityResolver identityResolver;
 
     @Test

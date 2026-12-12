@@ -39,7 +39,7 @@ class DefaultExecutionFacadeIdentityTest {
                     seen.set(InvocationContext.current());
                     return Flux.empty();
                 }));
-        DefaultExecutionFacade facade = new DefaultExecutionFacade(gateway);
+        DefaultExecutionFacade facade = new DefaultExecutionFacade(gateway, id -> true);
 
         InvocationContext identity = new InvocationContext(
                 "tenant-x", TenantStatus.ACTIVE, "user-1", "app-1", "trace-1", Map.of());
@@ -66,7 +66,7 @@ class DefaultExecutionFacadeIdentityTest {
                     seenTenant.set(TenantContext.current());
                     return Flux.empty();
                 }));
-        DefaultExecutionFacade facade = new DefaultExecutionFacade(gateway);
+        DefaultExecutionFacade facade = new DefaultExecutionFacade(gateway, id -> true);
 
         InvocationContext identity = new InvocationContext(
                 "tenant-y", TenantStatus.SUSPENDED, "user-2", "app-2", null, Map.of());
@@ -93,7 +93,7 @@ class DefaultExecutionFacadeIdentityTest {
                     seen.set(InvocationContext.current());
                     return Flux.empty();
                 }));
-        DefaultExecutionFacade facade = new DefaultExecutionFacade(gateway);
+        DefaultExecutionFacade facade = new DefaultExecutionFacade(gateway, id -> true);
 
         AgentCommand command = new AgentCommand(
                 "a1", null, "user-3", "s1", List.of(), Map.of(), Map.of(), Map.of(),

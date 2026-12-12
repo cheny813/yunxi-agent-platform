@@ -17,7 +17,8 @@ import org.springframework.test.annotation.DirtiesContext;
         "yunxi.scheduler.backend=xxl-job",
         "yunxi.scheduler.xxl-admin-addresses=",
         "yunxi.security.user-name=admin",
-        "yunxi.security.user-password=test-secret"
+        "yunxi.security.user-password=test-secret",
+        "yunxi.security.reset-admin-credential=true"
 })
 @DirtiesContext
 class SchedulerXxlBackendWiringTest {

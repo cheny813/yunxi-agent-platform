@@ -16,6 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
         "spring.data.redis.port=6379",
         "llm.api-key=dummy",
         "yunxi.security.user-password=test-password",
+        "yunxi.security.reset-admin-credential=true",
         "logging.level.root=ERROR"
 })
 class DistributedResilienceWiringTest {

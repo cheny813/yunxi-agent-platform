@@ -23,13 +23,13 @@ import org.junit.jupiter.api.Test;
 class JdbcBackedConfigCenterAtomicSignalTest {
 
     private static final String JDBC_URL =
-            "jdbc:h2:mem:config-center-atomic;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE";
+            "jdbc:postgresql://127.0.0.1:5432/yunxi_test_config";
 
     private DataSource dataSource;
 
     @BeforeEach
     void setUp() throws Exception {
-        dataSource = new SimpleDriverDataSource(JDBC_URL, "sa", "");
+        dataSource = new SimpleDriverDataSource(JDBC_URL, "postgres", "postgres");
         try (Connection c = dataSource.getConnection(); Statement st = c.createStatement()) {
             st.execute("CREATE TABLE IF NOT EXISTS yunxi_atomic_config ("
                     + "kind VARCHAR(64) NOT NULL, item_id VARCHAR(255) NOT NULL, "

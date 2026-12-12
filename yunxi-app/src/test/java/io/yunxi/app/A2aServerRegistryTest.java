@@ -3,7 +3,10 @@ package io.yunxi.app;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
@@ -54,5 +57,25 @@ class A2aServerRegistryTest {
         registry.registerFactory("a1", () -> lazy);
         registry.register("a1", eager);
         assertSame(eager, registry.get("a1"));
+    }
+
+    @Test
+    void evictClosesRemovedServer() throws InterruptedException {
+        // 测试用短宽限期，避免等待生产默认的 10 秒；用 latch 确定性等待关闭发生。
+        A2aServerRegistry registry = new A2aServerRegistry(2_000L);
+        YunxiA2aServer server = Mockito.mock(YunxiA2aServer.class);
+        CountDownLatch closed = new CountDownLatch(1);
+        Mockito.doAnswer(invocation -> {
+            closed.countDown();
+            return null;
+        }).when(server).close();
+        registry.register("a1", server);
+
+        registry.evict("a1");
+
+        assertNull(registry.get("a1"), "驱逐后须立即从索引移除，不再路由到旧实例");
+        Mockito.verify(server, Mockito.never()).close();
+        assertTrue(closed.await(5, TimeUnit.SECONDS), "宽限期后应关闭被驱逐实例");
+        Mockito.verify(server).close();
     }
 }

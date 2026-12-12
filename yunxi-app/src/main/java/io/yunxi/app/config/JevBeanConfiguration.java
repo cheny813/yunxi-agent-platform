@@ -54,7 +54,7 @@ public class JevBeanConfiguration {
     private static final String MODE_REMOTE = "remote-systemone";
 
     /**
-     * JEV 专用审计出口：装饰底层 sink，把判定事件额外写 MySQL 决策表。
+     * JEV 专用审计出口：装饰底层 sink，把判定事件额外写 PostgreSQL 决策表。
      *
      * <p>不作为 @Primary 注入主链路——业务侧注入的仍是原 sink（内存 / Redis），
      * 仅 JEV Middleware 与 TraceEval 注入本 bean，避免改变既有审计出口类型契约。

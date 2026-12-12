@@ -25,7 +25,18 @@
 
   <!-- 工作台 -->
   <main class="workbench">
-    <!-- 左栏：目标表单 -->
+    <!-- 会话列表侧栏：会话记录由第三方 BFF 维护，平台只返回 canonical sessionId -->
+    <aside class="panel session-panel" id="session-panel">
+      <div class="session-head">
+        <h2 class="panel-title">会话列表</h2>
+        <button type="button" class="session-new" id="session-new" title="新建会话">＋</button>
+      </div>
+      <div class="session-list" id="session-list">
+        <p class="session-empty">暂无会话。首轮对话后自动登记。</p>
+      </div>
+    </aside>
+
+    <!-- 中栏：目标表单 -->
     <section class="panel form-panel">
       <h2 class="panel-title">配餐目标</h2>
       <form id="recipe-form" class="goal-form">
@@ -167,6 +178,28 @@
     /* 生成方案按钮 loading 态 */
     .btn-primary:disabled { opacity:.7; cursor:not-allowed; }
     .result-area.result-loading { opacity:.6; transition:opacity .2s; }
+
+    /* ── 会话列表侧栏（记录由第三方 BFF 的 /bff/sessions 维护）── */
+    .workbench { grid-template-columns:240px 1fr 1fr; }
+    .session-panel { display:flex; flex-direction:column; min-height:520px; max-height:78vh; }
+    .session-head { display:flex; align-items:center; justify-content:space-between; gap:8px; padding-bottom:10px; border-bottom:1px solid var(--border); }
+    .session-head .panel-title { margin:0; font-size:16px; }
+    .session-new { width:30px; height:30px; border:1px solid rgba(57,182,255,.45); background:rgba(57,182,255,.12); color:var(--primary); border-radius:8px; font-size:18px; cursor:pointer; }
+    .session-list { flex:1; overflow-y:auto; padding-top:10px; display:flex; flex-direction:column; gap:8px; }
+    .session-empty { font-size:12px; color:var(--text-muted); }
+    .session-item { display:flex; align-items:center; gap:6px; border:1px solid var(--border); border-radius:10px; padding:8px 10px; background:var(--surface-2); }
+    .session-item.active { border-color:var(--primary); background:rgba(57,182,255,.12); }
+    .session-open { flex:1; min-width:0; text-align:left; border:none; background:transparent; color:var(--text); font-size:13px; cursor:pointer; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .session-time { flex:0 0 auto; font-size:10px; color:var(--text-muted); }
+    .session-delete { flex:0 0 auto; border:none; background:transparent; color:var(--text-muted); font-size:16px; cursor:pointer; }
+    @media (max-width: 1100px) {
+      .workbench { grid-template-columns:1fr 1fr; }
+      .session-panel { grid-column:1 / -1; min-height:0; max-height:220px; }
+    }
+    @media (max-width: 860px) {
+      .workbench { grid-template-columns:1fr; }
+      .session-panel { grid-column:auto; }
+    }
 
     /* ── 营养方案卡片（路线 A：结构化 JSON 渲染）── */
     .result-area { font-size:14px; }
@@ -317,6 +350,101 @@
     const chatInput = $('chat-input');
     const chatSend = $('chat-send');
 
+    // ── 会话列表：记录由第三方 BFF 维护，平台返回的 canonical sessionId 只用于登记 ──
+    // BFF 从 X-End-User 读取终端用户，未带该头时用 demo-user；页面保持同一取值。
+    const END_USER_ID = 'demo-user';
+    let activeSessionId = null;
+    let lastSentSessionId = null;
+    let pendingTitle = '';
+
+    function sessionHeaders() {
+      return { 'X-End-User': END_USER_ID };
+    }
+
+    async function loadSessions() {
+      const list = $('session-list');
+      if (!list) return;
+      try {
+        const res = await fetch('/bff/sessions?userId=' + encodeURIComponent(END_USER_ID), { headers: sessionHeaders() });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const entries = await res.json();
+        if (!Array.isArray(entries) || entries.length === 0) {
+          list.innerHTML = '<p class="session-empty">暂无会话。首轮对话后自动登记。</p>';
+          return;
+        }
+        list.innerHTML = '';
+        for (const entry of entries) {
+          const item = document.createElement('div');
+          item.className = 'session-item' + (entry.id === activeSessionId ? ' active' : '');
+          const open = document.createElement('button');
+          open.type = 'button';
+          open.className = 'session-open';
+          open.textContent = entry.title || entry.id;
+          open.title = entry.title || entry.id;
+          open.addEventListener('click', () => switchSession(entry.id));
+          const time = document.createElement('span');
+          time.className = 'session-time';
+          time.textContent = entry.updatedAt ? entry.updatedAt.slice(5, 16).replace('T', ' ') : '';
+          const del = document.createElement('button');
+          del.type = 'button';
+          del.className = 'session-delete';
+          del.textContent = '×';
+          del.title = '删除会话';
+          del.addEventListener('click', () => removeSession(entry.id));
+          item.append(open, time, del);
+          list.appendChild(item);
+        }
+      } catch (err) {
+        list.innerHTML = '<p class="session-empty">会话列表加载失败：' + escapeHtml(err.message) + '</p>';
+      }
+    }
+
+    async function registerSession(sessionId, title) {
+      try {
+        await fetch('/bff/sessions', {
+          method: 'POST',
+          headers: Object.assign({ 'Content-Type': 'application/json' }, sessionHeaders()),
+          body: JSON.stringify({ sessionId: sessionId, title: title || '', userId: END_USER_ID })
+        });
+      } catch (_) {
+        // 登记失败不影响对话主流程，列表下一次刷新会重试读取
+      }
+      await loadSessions();
+    }
+
+    async function removeSession(id, keepActive) {
+      try {
+        await fetch('/bff/sessions/' + encodeURIComponent(id) + '?userId=' + encodeURIComponent(END_USER_ID), {
+          method: 'DELETE', headers: sessionHeaders()
+        });
+      } catch (_) {
+        // 删除失败时下一次刷新仍以 BFF 记录为准
+      }
+      if (!keepActive && activeSessionId === id) {
+        activeSessionId = null;
+        if (typeof window.resetYunxiConversation === 'function') window.resetYunxiConversation();
+      }
+      await loadSessions();
+    }
+
+    function switchSession(id) {
+      activeSessionId = id;
+      chatBody.innerHTML = '';
+      addMsg('ai', '已切换到会话：' + id);
+      loadSessions();
+    }
+
+    $('session-new').addEventListener('click', () => {
+      activeSessionId = null;
+      lastSentSessionId = null;
+      if (typeof window.resetYunxiConversation === 'function') window.resetYunxiConversation();
+      chatBody.innerHTML = '';
+      addMsg('ai', '已新建会话，首轮对话后自动登记。');
+      loadSessions();
+    });
+
+    loadSessions();
+
     async function sendMessage() {
       const text = chatInput.value.trim();
       if (!text) return;
@@ -427,6 +555,9 @@
         crowd: fd.get('crowd'), goal: fd.get('goal'),
         allergy: fd.getAll('allergy'), avoid: fd.get('avoid'), calorie: fd.get('calorie')
       };
+      pendingTitle = [payload.crowd, payload.goal].filter(Boolean).join(' · ') || '配餐方案';
+      lastSentSessionId = activeSessionId || (globalThis.crypto && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID() : 'session-' + Date.now());
 
       // 立即给出交互反馈：禁用按钮 + 文案变「生成中…」+ 结果区进入加载态
       generateBtn.disabled = true;
@@ -453,6 +584,9 @@
           context: { profile: 'recipe-make' },
           mode: 'stream',
           autoManageConversation: true,
+          userId: END_USER_ID,
+          // 切换会话后显式携带；首轮由 SDK 生成临时编号，平台返回 canonical 编号后再登记。
+          sessionId: lastSentSessionId,
           text: '根据以下目标生成营养配餐方案（含食谱卡片与微量营养素评分）：' + JSON.stringify(payload),
           onDelta: (delta, full) => {
             // 流式实时渲染：说明卡片（prose）逐字长出 + 下方骨架占位预示「食谱卡片即将生成」，
@@ -499,7 +633,19 @@
           },
           // 任务清单透出：Agent 调用 todo_write 工具时，框架透出 TOOL_RESULT 事件，
           // SDK 还原结构化任务列表后回调此处（纯前端识别，后端零改动）。
-          onTodo: (todos) => renderTodoPanel(todos)
+          onTodo: (todos) => renderTodoPanel(todos),
+          // 平台返回的 canonical sessionId：登记到 BFF 会话列表，并清掉首轮临时编号。
+          onSession: (sessionId) => {
+            if (!sessionId) return;
+            const isNew = activeSessionId !== sessionId;
+            activeSessionId = sessionId;
+            if (!isNew) { loadSessions(); return; }
+            registerSession(sessionId, pendingTitle).then(() => {
+              if (lastSentSessionId && lastSentSessionId !== sessionId) {
+                removeSession(lastSentSessionId, true);
+              }
+            });
+          }
         });
       } catch (err) {
         area.innerHTML = '<p class="result-empty">生成失败：' + err.message + '</p>';

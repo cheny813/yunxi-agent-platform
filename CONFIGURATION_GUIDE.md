@@ -85,28 +85,27 @@ $env:MILVUS_USERNAME = "root"
 $env:MILVUS_PASSWORD = "Milvus"
 ```
 
-### aistio 管控面（可选）
+### 分片实例基址（可选）
+
+框架基线已升级至 2.1.0-beta2，旧 AgentScope Service 控制面模块已移除，平台不再提供 aistio 集成与相关环境变量。集群模式下分片实例对外基址改用：
 
 ```powershell
-$env:YUNXI_AISTIO_ENABLED = "true"
-$env:YUNXI_AISTIO_CONTROL_PLANE_URL = "http://localhost:18081"
-$env:YUNXI_AISTIO_BASE_URL = "http://localhost:40001"
-$env:YUNXI_AISTIO_INTERNAL_TOKEN = "compose-local-internal-token-at-least-32chars"
+$env:YUNXI_SHARD_BASEURL = "http://localhost:40001"
 ```
 
-## 关于 MySQL
+## 关于 PostgreSQL
 
-**平台应用以 MySQL 为唯一配置真相源**：ConfigCenter 的生产装配无条件走 MySQL（`MYSQL_JDBC_URL`），`yunxi_config` 单表承载 AgentSpec、租户、租户 → Agent 分配、应用凭证、身份绑定、调用者策略等全部运行期状态；数据库不可达或表缺失即 fail-fast，不存在 Nacos 后端或内存降级路径。
+**平台应用以 PostgreSQL 为唯一配置真相源**：ConfigCenter 的生产装配只接受 `yunxi.config.backend=postgres`（连接参数来自 `POSTGRES_JDBC_URL` / `POSTGRES_USER` / `POSTGRES_PASSWORD`），`yunxi_config` 单表承载 AgentSpec、租户、租户 → Agent 分配、应用凭证、身份绑定、调用者策略等全部运行期状态；数据库不可达或表缺失即 fail-fast，不存在 Nacos 后端或内存降级路径。`mysql` / `nacos` / `memory` 均被显式拒绝。
 
-`deploy/infra` 中的 MySQL 容器同时服务于 `mcp-nutrition` MCP 服务（库 `yunxi_nutrition`，由 `deploy/infra/init/nutrition-schema.sql` 初始化表结构）——那是 MCP 服务自己的业务库，与平台配置库分属不同 schema，互不混淆。建表统一由 `deploy/infra/init/*.sql` 管理，平台代码不在启动时自动建表。
+`deploy/infra` 中另有 MySQL 容器（`mysql-nutrition`），仅服务 `mcp-nutrition` MCP 服务（库 `yunxi_nutrition`，由 `deploy/infra/init/nutrition-schema.sql` 初始化表结构）——那是 MCP 服务自己的业务库，不属于平台自有持久化，与平台配置库分属不同实例，互不混淆。建表统一由 `deploy/infra/init/*.sql` 管理，平台代码不在启动时自动建表。平台主库使用 `postgres:19-alpine`，数据卷挂载 `/var/lib/postgresql`（官方镜像 18+ 的 PGDATA 为 `/var/lib/postgresql/19/docker`）。
 
 ## 租户级 Agent 分配（Per-Tenant Allocation）
 
-yunxi 提供「租户 → Agent」分配能力，用于多租户场景下按租户隔离可被调用的 Agent。分配关系存配置中心（`yunxi_config` 表的 `tenant_allocation` 类别），与 Agent 定义（`agent_spec`）物理隔离但共享同一 MySQL 真相源与变更广播失效路径。
+yunxi 提供「租户 → Agent」分配能力，用于多租户场景下按租户隔离可被调用的 Agent。分配关系存配置中心（`yunxi_config` 表的 `tenant_allocation` 类别），与 Agent 定义（`agent_spec`）物理隔离但共享同一 PostgreSQL 真相源与变更广播失效路径。
 
 ### 存储与写入
 
-- **唯一真相源**：MySQL `yunxi_config` 表，`kind=tenant_allocation`，一条记录一个租户的允许名单；
+- **唯一真相源**：PostgreSQL `yunxi_config` 表，`kind=tenant_allocation`，一条记录一个租户的允许名单；
 - **写入方式**：管理端接口或启动期种子导入，经 ConfigCenter 原子 upsert；跨实例通过 `CrossInstanceEventBus` 广播失效，各实例内存镜像按需重载，无需重启；
 - **无 Nacos 控制台这一层**：Nacos 只做服务发现与 MCP 目录快照，不承载租户分配数据。
 

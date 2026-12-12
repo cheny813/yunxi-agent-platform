@@ -99,18 +99,12 @@ const counterGroups = computed(() => {
 </template>
 
 <style scoped>
-.page { padding: 8px; }
-.page-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
-.page-head h2 { margin: 0; }
 .head-meta { display: flex; align-items: center; gap: 12px; }
-.captured { color: #909399; font-size: 12px; }
-.hint { color: #606266; font-size: 13px; margin: 0 0 12px; }
-.alert { margin-bottom: 16px; }
-.section-title { font-weight: 600; margin: 16px 0 8px; }
+.captured { color: var(--yunxi-muted); font-size: 12px; }
 .counter-group { margin-bottom: 12px; }
-.group-title { font-size: 13px; color: #606266; margin-bottom: 6px; }
+.group-title { font-size: 13px; color: var(--yunxi-ink-2); margin-bottom: 6px; }
 .key-cards { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 8px; }
 .key-card { min-width: 160px; }
 .key-value { font-size: 22px; font-weight: 600; }
-.key-name { color: #606266; font-size: 12px; margin-top: 4px; }
+.key-name { color: var(--yunxi-ink-2); font-size: 12px; margin-top: 4px; }
 </style>

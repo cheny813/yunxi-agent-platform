@@ -27,6 +27,7 @@ class AdminConsoleHostingE2eTest {
     static void securityProperties(DynamicPropertyRegistry registry) {
         registry.add("yunxi.security.user-name", () -> "admin");
         registry.add("yunxi.security.user-password", () -> "test-secret");
+        registry.add("yunxi.security.reset-admin-credential", () -> "true");
     }
 
     @Test

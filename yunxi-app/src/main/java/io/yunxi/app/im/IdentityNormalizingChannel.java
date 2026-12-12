@@ -28,13 +28,17 @@ public final class IdentityNormalizingChannel implements Channel {
     private final ChannelIdentityNormalizer normalizer;
     /** 租户生命周期服务：供 Gateway 构造完整身份取实时 status。 */
     private final TenantLifecycleService lifecycle;
+    private final io.yunxi.app.DurableExecutionRouter durableRouter;
+    private final String defaultAgentId;
 
-    /** 注入租户生命周期服务的构造器。 */
     public IdentityNormalizingChannel(Channel delegate, ChannelIdentityNormalizer normalizer,
-            TenantLifecycleService lifecycle) {
+            TenantLifecycleService lifecycle, io.yunxi.app.DurableExecutionRouter durableRouter,
+            String defaultAgentId) {
         this.delegate = delegate;
         this.normalizer = normalizer;
         this.lifecycle = lifecycle;
+        this.durableRouter = durableRouter;
+        this.defaultAgentId = defaultAgentId;
     }
 
     /** 返回真实渠道 ID。 */
@@ -52,7 +56,8 @@ public final class IdentityNormalizingChannel implements Channel {
     /** 拦截网关注入：真实渠道此后收到的所有 run / runStream 调用均先经身份归一。 */
     @Override
     public void init(Gateway gateway) {
-        delegate.init(new IdentityNormalizingGateway(gateway, normalizer, lifecycle));
+        delegate.init(new IdentityNormalizingGateway(
+                gateway, normalizer, lifecycle, durableRouter, defaultAgentId));
     }
 
     /** 启动真实渠道。 */

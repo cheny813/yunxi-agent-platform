@@ -22,7 +22,7 @@ import reactor.core.publisher.Flux;
 /**
  * 意图信号透传：IntentSignalMiddleware 把入口写入 RuntimeContext 属性 {@code yunxi.intent.label}
  * 的意图标签搬到模型调用 options 的 {@code yunxi_user_intent}（TaskSignals 消费键），
- * 使 AutoModelProvider 的按请求选型能拿到意图信号。标签缺失或空白时不得改写任何 options
+ * 使逐调用模型路由中间件的选型能拿到意图信号。标签缺失或空白时不得改写任何 options
  * （fail-open：规则式选型不受影响）。
  */
 class IntentSignalMiddlewareTest {

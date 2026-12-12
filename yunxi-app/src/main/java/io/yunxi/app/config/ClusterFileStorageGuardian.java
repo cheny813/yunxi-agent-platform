@@ -13,7 +13,7 @@ import org.springframework.stereotype.Component;
  * 技能正文）必须由所有实例共享的后端承载——即 {@code s3} 或 {@code cos}。若仍用 {@code local}
  * （进程内 {@code InMemoryStore}），各副本文件目录会静默分叉，产生双份真相。
  *
- * <p>本校验无条件 fail-closed（用户 2026-11-30 裁决"cluster 必须强制显式配 s3/cos"）：
+ * <p>本校验无条件 fail-closed：cluster 形态必须强制显式配置 s3/cos 共享后端，
  * cluster + local/空 → 启动即拒。standalone 形态不检查（单机 local 合法）。
  */
 @Component

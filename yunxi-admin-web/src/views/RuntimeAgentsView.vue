@@ -129,7 +129,7 @@ async function onRemove(row: RuntimeAgentDefinition) {
       </div>
     </div>
 
-    <p class="hint">在线定义与发布包物理隔离，agentId 强制 runtime:&lt;租户&gt;:&lt;名称&gt; 命名空间。能力段全部继承模板，仅展示字段与白名单内技能可覆盖；发布通过门禁后读侧可见。</p>
+    <p class="hint">在线定义与发布包物理隔离，agentId 强制 runtime.&lt;租户&gt;.&lt;名称&gt; 点分命名空间。能力段全部继承模板，仅展示字段与白名单内技能可覆盖；发布通过门禁后读侧可见。</p>
 
     <el-alert v-if="error" :title="error" type="error" show-icon class="alert" />
 
@@ -187,11 +187,5 @@ async function onRemove(row: RuntimeAgentDefinition) {
 </template>
 
 <style scoped>
-.page { padding: 8px; }
-.page-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
-.page-head h2 { margin: 0; }
-.head-actions { display: flex; gap: 8px; }
-.hint { color: #606266; font-size: 13px; margin: 0 0 12px; }
-.alert { margin-bottom: 16px; }
-.yaml-view { margin: 0; max-height: 60vh; overflow: auto; padding: 12px; background: #f5f7fa; border-radius: 4px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; line-height: 1.5; white-space: pre; }
+.yaml-view { margin: 0; max-height: 60vh; overflow: auto; padding: 12px; background: var(--yunxi-surface-2); border-radius: var(--yunxi-radius-sm); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; line-height: 1.5; white-space: pre; }
 </style>

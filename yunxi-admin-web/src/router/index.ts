@@ -20,6 +20,11 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '租户管理' },
   },
   {
+    path: '/quota',
+    component: () => import('../views/QuotaView.vue'),
+    meta: { title: '配额管理' },
+  },
+  {
     path: '/identity-links',
     component: () => import('../views/IdentityLinksView.vue'),
     meta: { title: '渠道身份绑定' },
@@ -28,6 +33,16 @@ const routes: RouteRecordRaw[] = [
     path: '/runtime-agents',
     component: () => import('../views/RuntimeAgentsView.vue'),
     meta: { title: '在线 Agent 管理' },
+  },
+  {
+    path: '/model-catalog',
+    component: () => import('../views/ModelCatalogView.vue'),
+    meta: { title: '模型目录' },
+  },
+  {
+    path: '/model-bindings',
+    component: () => import('../views/ModelBindingsView.vue'),
+    meta: { title: '租户模型绑定' },
   },
   {
     path: '/audit',
@@ -45,9 +60,19 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '运行指标' },
   },
   {
+    path: '/scheduled-runs',
+    component: () => import('../views/ScheduledRunsView.vue'),
+    meta: { title: '调度执行记录' },
+  },
+  {
     path: '/system',
     component: () => import('../views/SystemView.vue'),
     meta: { title: '系统状态' },
+  },
+  {
+    path: '/account',
+    component: () => import('../views/AccountView.vue'),
+    meta: { title: '账号安全' },
   },
 ]
 

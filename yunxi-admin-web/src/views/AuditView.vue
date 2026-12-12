@@ -1,22 +1,22 @@
 <script setup lang="ts">
 import { computed, watch } from 'vue'
 import { useAdminAudit } from '../composables/useAdminAudit'
-import { useApplications } from '../composables/useApplications'
+import { useTenants } from '../composables/useTenants'
+import TenantSelect from '../components/TenantSelect.vue'
 import { formatDateTime } from '../utils/format'
 import type { AdminAuditEvent } from '../api/types'
 
 const { items, pending, error, tenantId, action, operator, reload } = useAdminAudit()
-const { items: applications } = useApplications()
+const { sorted: tenants } = useTenants()
 
 const outcomeTagType = (outcome: AdminAuditEvent['outcome']): 'success' | 'danger' | 'warning' =>
   outcome === 'SUCCESS' ? 'success' : outcome === 'DENIED' ? 'danger' : 'warning'
 
 const needsTenant = computed(() => !tenantId.value.trim())
-const tenantOptions = computed(() => [...new Set(applications.value.map((item) => item.tenantId))])
 
-// 已注册应用的租户是审计查询的默认上下文，避免用户面对空输入框无从下手。
+// 已登记租户是审计查询的默认上下文，避免用户面对空输入框无从下手。
 watch(
-  applications,
+  tenants,
   (list) => {
     if (!tenantId.value && list.length) tenantId.value = list[0].tenantId
   },
@@ -34,9 +34,7 @@ watch(
     <p class="hint">操作追溯只按租户查询，不提供跨租户全量入口。先选租户再查；可按动作与操作者收窄。</p>
 
     <div class="filters">
-      <el-select v-model="tenantId" filterable allow-create clearable class="tenant-select" placeholder="租户 ID（必填）">
-        <el-option v-for="tenant in tenantOptions" :key="tenant" :label="tenant" :value="tenant" />
-      </el-select>
+      <TenantSelect v-model="tenantId" :tenants="tenants" class="tenant-select" placeholder="租户（必填）" />
       <el-input v-model="action" placeholder="按动作过滤" clearable />
       <el-input v-model="operator" placeholder="按操作者过滤" clearable />
     </div>
@@ -60,12 +58,3 @@ watch(
   </div>
 </template>
 
-<style scoped>
-.page { padding: 8px; }
-.page-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
-.page-head h2 { margin: 0; }
-.hint { color: #606266; font-size: 13px; margin: 0 0 12px; }
-.filters { display: flex; gap: 12px; margin-bottom: 16px; max-width: 760px; }
-.tenant-select { width: 260px; }
-.alert { margin-bottom: 16px; }
-</style>

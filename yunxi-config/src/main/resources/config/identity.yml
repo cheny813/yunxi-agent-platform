@@ -24,3 +24,9 @@ yunxi:
     # import:
     #   csv-path: /path/to/identity-links.csv
     #   source-name: static
+
+    # 终端用户断言（默认关：仅当应用注册记录显式开启 endUserAssertionEnabled 时才接受断言，失败 401）
+    # 签名密钥是已通过凭证验签的入站明文 secret，规范串为去掉 sig 后的原样前缀。
+    # max-ttl-seconds 默认 300，上限 600。
+    # end-user-assertion:
+    #   max-ttl-seconds: ${YUNXI_END_USER_ASSERTION_MAX_TTL_SECONDS:300}

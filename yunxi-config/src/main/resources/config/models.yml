@@ -1,34 +1,65 @@
 # 模型目录与路由（外部化配置：代码中不出现具体模型名）。
-# catalog 为命名模型清单；routing 为 agentId → 主模型 + 兜底；defaults 为各用途分类默认模型。
+#   catalog  ：命名模型清单（逻辑名 → provider / model / 凭据来源）
+#   routing  ：agentId → 固定主模型；未声明的 agent 走自动选型
+#   defaults ：各用途分类的默认模型
 #
-# 拓扑约定（启动期强制校验，ConfigurableModelRoutingPolicy 构造期执行）：
-#   - llm 类（对话 / 推理主模型）一律走远程（DashScope 等），本地不承载对话生成；
-#   - decision 类为本地决策模型（文本决策 tev1:0.8b、图片决策 clef-flash），仅用于专项决策节点；
-#   - embedding 类为本地矢量模型（bge-m3），仅用于检索 embedding。
-# 因此 defaults.llm 必须指向真正的对话模型，绝不可把 decision / embedding 模型当 llm 默认。
-# 离线演示等确有理由的场景可用 allow-local-llm: true 显式豁免校验（生产不得打开）。
-# 本地 provider 族由 local-providers 声明（默认仅 ollama）；接入新本地 provider 承载 llm 前须在此登记。
+# 拓扑约定（启动期强制校验，见 ConfigurableModelRoutingPolicy 构造期）：
+#   - llm 类（对话 / 推理）一律远程，本地 provider 不承载对话生成；
+#   - decision / embedding 类为本地模型，仅供专项决策与检索；
+#   - defaults.llm 必须指向真正的对话模型；
+#   - 离线演示可用 allow-local-llm: true 显式豁免（生产不得开启）；
+#   - 本地 provider 族由 local-providers 声明，接入新的本地 provider 承载 llm 前须先登记。
 yunxi:
   models:
     allow-local-llm: false
     local-providers:
       - ollama
     catalog:
-      # 远程对话 / 推理模型（DashScope，密钥经 DASHSCOPE_API_KEY 注入）。
-      # qwen4-max 只提供 OpenAI 兼容端点：走框架原生 OpenAIModelProvider，
-      # base-url/key 由 OPENAI_BASE_URL / OPENAI_API_KEY 注入（见 start-yunxi.ps1）。
+      # 远程对话模型（密钥经 DASHSCOPE_API_KEY 注入，端点经 OPENAI_BASE_URL 注入）。
       qwen3:
         provider: openai
-        model: qwen4-35b-a3b
+        model: kimi-k3.1-pro
         api-key-env: DASHSCOPE_API_KEY
+        base-url-env: OPENAI_BASE_URL
         type: llm
+      # 轻量纯文本对话模型：自动选型中成本档最低的一档（纯文本请求默认选中）。
+      # 键含点号，必须用引号括号记法：绑定器的 Map 键遇到裸点号会按嵌套分隔符拆分，
+      # 条目被静默丢弃（该键曾因此长期未进运行期目录）。
+      "[qwen3.8-flash]":
+        provider: openai
+        model: qwen3.8-flash
+        api-key-env: DASHSCOPE_API_KEY
+        base-url-env: OPENAI_BASE_URL
+        type: llm
+        cost-tier: cheap
+      # 仅提供 OpenAI 兼容端点的对话模型（base-url / key 由 OPENAI_BASE_URL / OPENAI_API_KEY 注入，见 start-yunxi.ps1）。
       qwen4-max:
         provider: openai
         model: qwen4-max
         api-key-env: OPENAI_API_KEY
+        base-url-env: OPENAI_BASE_URL
         type: llm
-      # 以下为本地 Ollama 模型（需本机已拉取且 ollama 服务在 OLLAMA_BASE_URL 默认 http://localhost:11434 可达）。
-      # 模型名带 :latest 等标签时原样透传给 Ollama，无需去除冒号。
+      # 多模态（图文 + 视频）对话模型：图片 / 视频请求的自动选型分支（键含点号，须括号记法，见上）。
+      "[qwen3.8-omni-flash]":
+        provider: openai
+        model: qwen3.8-omni-flash
+        api-key-env: DASHSCOPE_API_KEY
+        base-url-env: OPENAI_BASE_URL
+        type: llm
+        cost-tier: standard
+        strengths: [vision, video, fast]
+        context-window: 131072
+      # 多模态翻译（图文 + 多语）对话模型：多语言输入的自动选型分支。
+      qwen-mt-uni:
+        provider: openai
+        model: qwen-mt-uni
+        api-key-env: DASHSCOPE_API_KEY
+        base-url-env: OPENAI_BASE_URL
+        type: llm
+        cost-tier: standard
+        strengths: [vision, multilingual]
+        context-window: 32768
+      # 本地 Ollama 模型（需本机已拉取且 ollama 服务可达；模型名带 :latest 等标签原样透传）。
       # 本地模型只做决策 / 矢量，不参与对话生成（type 不得为 llm）。
       local-decision:
         provider: ollama
@@ -42,64 +73,21 @@ yunxi:
         provider: ollama
         model: bge-m3:latest
         type: embedding
-      # 开发测试用阿里 DashScope 的 fast LLM；自动选型在能力满足时默认选成本档 cheap 的最便宜候选。
-      qwen3.8-flash:
-        provider: openai
-        model: qwen3.8-flash
-        api-key-env: DASHSCOPE_API_KEY
-        type: llm
-        cost-tier: cheap
-        strengths: [fast]
-        context-window: 131072
-      # 多模态（图文 + 视频）对话 LLM，用于用户请求含图片 / 视频输入时的自动选型分支。
-      qwen3.8-omni-flash:
-        provider: openai
-        model: qwen3.8-omni-flash
-        api-key-env: DASHSCOPE_API_KEY
-        type: llm
-        cost-tier: standard
-        strengths: [vision, video, fast]
-        context-window: 131072
-      # 多模态翻译（图文 + 多语）对话 LLM，用于多语言输入场景的自动选型分支。
-      qwen-mt-uni:
-        provider: openai
-        model: qwen-mt-uni
-        api-key-env: DASHSCOPE_API_KEY
-        type: llm
-        cost-tier: standard
-        strengths: [vision, multilingual]
-        context-window: 32768
     routing:
-      # 系统默认即「自动选型」：ConfigurableModelRoutingPolicy.route() 对未显式声明路由的 agent
-      # 直接返回 auto（由 AutoModelProvider 按任务信号动态选最便宜且满足能力的模型）。
-      # 整个系统所有 agent 均动态选模型；如需固定模型，在此为该 agent 显式声明 primary 覆盖默认即可。
-      # （原 auto-assistant 仅为动态选型的测试载体，已删除；动态选型现对所有 agent 生效。）
-      example-assistant:
-        primary: auto
-        fallbacks:
-          # 兜底模型须为 catalog 内已声明的逻辑名（未知名会在模型工厂处被静默丢弃，
-          # 不产生报错——命名错误只能靠人工核对，故此处以注释显式约束）。
-          - qwen3.8-flash
+      # 未在此声明的 agent 走自动选型（按任务信号动态选最便宜且满足能力的模型）。
+      # resident-nutrition-assistant 显式固定轻量对话模型，绕开多模态分支。
       resident-nutrition-assistant:
-        # 显式绑定轻量对话模型：绕开 auto 自动选型的视觉分支（原生多模态端点免费额度耗尽 403）。
-        # 注意：qwen3.8-27b 免费额度已耗尽（403 FreeTierOnly），需在 DashScope 控制台
-        # 充值或关闭「仅用免费额度」模式后可用。
         primary: qwen3
-        fallbacks: []
     defaults:
-      # defaults.llm 仅作为 AutoModelProvider 候选池耗尽时的最终兜底（见 ConfigurableModelRoutingPolicy.resolveAuto），
-      # 不得设为 auto（否则 toFrameworkId("auto") 会抛异常）；保持为真实对话模型。
+      # defaults.llm 是自动选型候选池耗尽时的最终兜底，不得设为 auto。
       llm: qwen3
       decision: local-decision
       embedding: local-embedding
-    # 自动选型精排（可选增强）：开启后由决策模型对候选做二次排序；
-    # 决策模型不可用或打分失败时自动回退到规则式（能力满足 + 成本最低）。
-    # 精排通道（impl 二选一）：
-    #   systemone —— 经共享 SystemOne 判定客户端直连商业决策模型 decision-model（见 jev.yml），
-    #                候选逻辑名即闭集选项，按校准概率分布降序产出偏好序列（最优提首 + 缺失按原序补位）；
-    #   chat      —— 经 chat 契约用本地决策模型（model-id 须支持 chat/completions），
-    #                调用带 think=false 关闭思考（思考型模型回答不落在 content 内则解析恒为空）。
-    # 两通道语义对齐（「提首 + 补位」），对自动选型透明可替换。
+    # 自动选型精排（可选增强）：决策模型不可用或打分失败时自动回退规则式。
+    # impl 二选一：
+    #   systemone —— 直连商业决策模型（见 jev.yml），候选逻辑名即闭集选项，按校准概率降序产出偏好序列；
+    #   chat      —— 经 chat 契约用本地决策模型（model-id 须支持 chat/completions，调用带 think=false）。
+    # 两通道语义对齐（最优提首 + 缺失按原序补位），对自动选型透明可替换。
     auto:
       fine-ranking:
         enabled: true

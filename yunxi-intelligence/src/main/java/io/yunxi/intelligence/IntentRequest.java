@@ -6,7 +6,7 @@ package io.yunxi.intelligence;
  *
  * @param text          本轮用户文本（原始文本，引擎内部负责归一化）
  * @param tenantId      租户 id；为空表示未启用多租户（候选不按租户过滤）
- * @param sessionId     会话 id（预留多轮上下文；v1 不消费）
+ * @param sessionId     会话关联 id（写入意图审计事件；分类逻辑不消费，多轮指代消解未启用）
  * @param maxCandidates 候选上限；0 表示用引擎配置的默认值
  */
 public record IntentRequest(String text, String tenantId, String sessionId, int maxCandidates) {

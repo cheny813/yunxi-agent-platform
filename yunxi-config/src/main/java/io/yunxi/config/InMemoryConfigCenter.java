@@ -1,7 +1,9 @@
 package io.yunxi.config;
 
+import io.yunxi.definition.AgentPermissionRuleset;
 import io.yunxi.definition.AgentSpec;
 import io.yunxi.definition.CallerPolicy;
+import io.yunxi.definition.CapabilityFragment;
 import io.yunxi.definition.IdentityLink;
 import io.yunxi.definition.ApplicationCredential;
 import io.yunxi.definition.RegisteredApplication;
@@ -30,16 +32,32 @@ public class InMemoryConfigCenter implements ConfigCenter {
     private final Map<String, RegisteredApplication> applications = new ConcurrentHashMap<>();
     /** 应用凭证表：key=appId:keyId（即 credential.itemId()），value=凭证。 */
     private final Map<String, ApplicationCredential> credentials = new ConcurrentHashMap<>();
+    /** 管理员凭证表：key=用户名，value=口令凭证（BCrypt 哈希）。 */
+    private final Map<String, io.yunxi.definition.AdminCredential> adminCredentials = new ConcurrentHashMap<>();
     /** 渠道身份绑定表：key=tenantId:channel:externalUserKey（即 link.itemId()），value=身份绑定。 */
     private final Map<String, IdentityLink> identityLinks = new ConcurrentHashMap<>();
     /** 调用者策略表：key=tenantId:scope（即 policy.itemId()），value=调用者策略。 */
     private final Map<String, CallerPolicy> callerPolicies = new ConcurrentHashMap<>();
+    /** 租户配额覆盖表：key=tenantId（即 config.itemId()），value=配额覆盖。 */
+    private final Map<String, io.yunxi.definition.TenantQuotaConfig> tenantQuotaConfigs = new ConcurrentHashMap<>();
+    /** 用户级配额覆盖表：key=tenantId:userId（即 config.itemId()），value=配额覆盖。 */
+    private final Map<String, io.yunxi.definition.UserQuotaConfig> userQuotaConfigs = new ConcurrentHashMap<>();
+    /** Agent 长期权限规则集表：key=agentId（即 ruleset.itemId()），value=权限规则集。 */
+    private final Map<String, AgentPermissionRuleset> permissionRulesets = new ConcurrentHashMap<>();
+    /** 模型目录条目表：key=逻辑名（即 entry.itemId()），value=目录条目。 */
+    private final Map<String, io.yunxi.definition.ModelCatalogEntry> modelCatalog =
+            new ConcurrentHashMap<>();
+    /** 租户模型绑定表：key=tenantId（即 binding.itemId()），value=绑定。 */
+    private final Map<String, io.yunxi.definition.ModelBinding> modelBindings =
+            new ConcurrentHashMap<>();
     /** 在线定义 head 行表：key=在线 agentId，value=定义 head 行（与发布包 agentSpecs 物理隔离）。 */
     private final Map<String, io.yunxi.definition.RuntimeAgentDefinition> runtimeAgents =
             new ConcurrentHashMap<>();
     /** 在线定义版本历史表：key=agentId:vN（即 version.itemId()），value=版本行（只追加、不覆盖）。 */
     private final Map<String, io.yunxi.definition.RuntimeAgentVersion> runtimeAgentVersions =
             new ConcurrentHashMap<>();
+    /** 能力片段表：key=tenantId:fragmentId:vN，value=不可变片段版本。 */
+    private final Map<String, CapabilityFragment> capabilityFragments = new ConcurrentHashMap<>();
     /** 配置片段结构校验器，写入片段表前调用。 */
     private final FragmentValidator validator;
     /** 全局唯一的租户 → Agent 分配快照；volatile 保证写入对读线程即时可见，初始为空分配。 */
@@ -192,6 +210,18 @@ public class InMemoryConfigCenter implements ConfigCenter {
         credentials.remove(appId + ":" + keyId);
     }
 
+    /** 注册（或覆盖）平台管理员口令凭证（按用户名覆盖，最新胜出）。 */
+    @Override
+    public void registerAdminCredential(io.yunxi.definition.AdminCredential credential) {
+        adminCredentials.put(credential.username(), credential);
+    }
+
+    /** 按用户名读取管理员口令凭证；不存在返回 {@link Optional#empty()}。 */
+    @Override
+    public Optional<io.yunxi.definition.AdminCredential> getAdminCredential(String username) {
+        return Optional.ofNullable(adminCredentials.get(username));
+    }
+
     /** 注册（覆盖）渠道身份绑定（按 tenantId:channel:externalUserKey 复合键覆盖，最新胜出）。 */
     @Override
     public void registerIdentityLink(IdentityLink link) {
@@ -241,6 +271,122 @@ public class InMemoryConfigCenter implements ConfigCenter {
         callerPolicies.remove(tenantId + ":" + scope);
     }
 
+    /** 注册（覆盖）租户配额覆盖（按 tenantId 覆盖，最新胜出）。 */
+    @Override
+    public void registerTenantQuotaConfig(io.yunxi.definition.TenantQuotaConfig config) {
+        tenantQuotaConfigs.put(config.itemId(), config);
+    }
+
+    /** 按租户读取配额覆盖；未设置返回 empty（不限额，fail-open）。 */
+    @Override
+    public Optional<io.yunxi.definition.TenantQuotaConfig> getTenantQuotaConfig(String tenantId) {
+        return Optional.ofNullable(tenantQuotaConfigs.get(tenantId));
+    }
+
+    /** 返回全部租户配额覆盖（不可变快照）。 */
+    @Override
+    public List<io.yunxi.definition.TenantQuotaConfig> listTenantQuotaConfigs() {
+        return List.copyOf(tenantQuotaConfigs.values());
+    }
+
+    /** 按租户移除配额覆盖（若存在），该租户回到不限额。 */
+    @Override
+    public void removeTenantQuotaConfig(String tenantId) {
+        tenantQuotaConfigs.remove(tenantId);
+    }
+
+    /** 注册（覆盖）用户级配额覆盖（按 tenantId:userId 覆盖，最新胜出）。 */
+    @Override
+    public void registerUserQuotaConfig(io.yunxi.definition.UserQuotaConfig config) {
+        userQuotaConfigs.put(config.itemId(), config);
+    }
+
+    /** 按租户 + 用户读取配额覆盖；未设置返回 empty（不限额，fail-open）。 */
+    @Override
+    public Optional<io.yunxi.definition.UserQuotaConfig> getUserQuotaConfig(String tenantId, String userId) {
+        return Optional.ofNullable(userQuotaConfigs.get(tenantId + ":" + userId));
+    }
+
+    /** 列出指定租户下的全部用户级配额覆盖（不可变快照）。 */
+    @Override
+    public List<io.yunxi.definition.UserQuotaConfig> listUserQuotaConfigs(String tenantId) {
+        return userQuotaConfigs.values().stream()
+                .filter(config -> config.tenantId().equals(tenantId))
+                .toList();
+    }
+
+    /** 按租户 + 用户移除用户级配额覆盖（若存在），该用户回到不限额。 */
+    @Override
+    public void removeUserQuotaConfig(String tenantId, String userId) {
+        userQuotaConfigs.remove(tenantId + ":" + userId);
+    }
+
+    /** 注册（覆盖）模型目录条目（按逻辑名覆盖，最新胜出）。 */
+    @Override
+    public void registerModelCatalogEntry(io.yunxi.definition.ModelCatalogEntry entry) {
+        modelCatalog.put(entry.itemId(), entry);
+    }
+
+    /** 按逻辑名读取模型目录条目；未注册返回 empty。 */
+    @Override
+    public Optional<io.yunxi.definition.ModelCatalogEntry> getModelCatalogEntry(String logicalName) {
+        return Optional.ofNullable(modelCatalog.get(logicalName));
+    }
+
+    /** 返回全部模型目录条目（不可变快照）。 */
+    @Override
+    public List<io.yunxi.definition.ModelCatalogEntry> listModelCatalogEntries() {
+        return List.copyOf(modelCatalog.values());
+    }
+
+    /** 按逻辑名移除模型目录条目（若存在）。 */
+    @Override
+    public void removeModelCatalogEntry(String logicalName) {
+        modelCatalog.remove(logicalName);
+    }
+
+    /** 注册（覆盖）租户级模型绑定（按租户覆盖，最新胜出）。 */
+    @Override
+    public void registerModelBinding(io.yunxi.definition.ModelBinding binding) {
+        modelBindings.put(binding.itemId(), binding);
+    }
+
+    /** 按租户读取模型绑定；未绑定返回 empty（回落平台静态路由）。 */
+    @Override
+    public Optional<io.yunxi.definition.ModelBinding> getModelBinding(String tenantId) {
+        return Optional.ofNullable(modelBindings.get(tenantId));
+    }
+
+    /** 返回全部租户模型绑定（不可变快照）。 */
+    @Override
+    public List<io.yunxi.definition.ModelBinding> listModelBindings() {
+        return List.copyOf(modelBindings.values());
+    }
+
+    /** 按租户移除模型绑定（若存在），该租户回落平台静态路由。 */
+    @Override
+    public void removeModelBinding(String tenantId) {
+        modelBindings.remove(tenantId);
+    }
+
+    /** 注册（覆盖）Agent 长期权限规则集（按 agentId 整份原子替换，最新胜出）。 */
+    @Override
+    public void registerPermissionRuleset(AgentPermissionRuleset ruleset) {
+        permissionRulesets.put(ruleset.itemId(), ruleset);
+    }
+
+    /** 按 agentId 读取长期权限规则集；未设置返回 empty（该 Agent 无账本规则）。 */
+    @Override
+    public Optional<AgentPermissionRuleset> getPermissionRuleset(String agentId) {
+        return Optional.ofNullable(permissionRulesets.get(agentId));
+    }
+
+    /** 按 agentId 移除长期权限规则集（若存在），该 Agent 回到无账本规则。 */
+    @Override
+    public void removePermissionRuleset(String agentId) {
+        permissionRulesets.remove(agentId);
+    }
+
     /** 注册（覆盖）在线创建 Agent 定义 head 行（按 agentId 覆盖，最新胜出）。 */
     @Override
     public void registerRuntimeAgent(io.yunxi.definition.RuntimeAgentDefinition definition) {
@@ -280,6 +426,34 @@ public class InMemoryConfigCenter implements ConfigCenter {
         return runtimeAgentVersions.values().stream()
                 .filter(v -> v.agentId().equals(agentId))
                 .sorted(java.util.Comparator.comparingInt(io.yunxi.definition.RuntimeAgentVersion::version))
+                .collect(java.util.stream.Collectors.toUnmodifiableList());
+    }
+
+    /** 写入不可变能力片段版本；同键同内容幂等，同键不同内容拒绝。 */
+    @Override
+    public void registerCapabilityFragment(CapabilityFragment fragment) {
+        CapabilityFragment prior = capabilityFragments.putIfAbsent(fragment.itemId(), fragment);
+        if (prior != null && !prior.equals(fragment)) {
+            throw new IllegalArgumentException("capability_fragment 版本内容不可变（同版本内容不同）: "
+                    + fragment.itemId());
+        }
+    }
+
+    /** 按租户 + 片段标识 + 版本读取能力片段；未知返回 empty。 */
+    @Override
+    public Optional<CapabilityFragment> findCapabilityFragment(String tenantId, String fragmentId, int version) {
+        String tenant = tenantId == null ? "" : tenantId;
+        String id = fragmentId == null ? "" : fragmentId;
+        return Optional.ofNullable(capabilityFragments.get(tenant + ":" + id + ":v" + version));
+    }
+
+    /** 返回指定租户下的全部能力片段版本（按片段标识与版本号排序）。 */
+    @Override
+    public List<CapabilityFragment> listCapabilityFragments(String tenantId) {
+        return capabilityFragments.values().stream()
+                .filter(fragment -> fragment.tenantId().equals(tenantId))
+                .sorted(java.util.Comparator.comparing(CapabilityFragment::fragmentId)
+                        .thenComparingInt(CapabilityFragment::version))
                 .collect(java.util.stream.Collectors.toUnmodifiableList());
     }
 }

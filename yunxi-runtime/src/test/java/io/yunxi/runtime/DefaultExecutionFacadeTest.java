@@ -24,7 +24,7 @@ class DefaultExecutionFacadeTest {
     @Test
     void executeDelegatesToGatewayWithoutOwnAuthorization() {
         HarnessGateway gateway = Mockito.mock(HarnessGateway.class);
-        DefaultExecutionFacade facade = new DefaultExecutionFacade(gateway);
+        DefaultExecutionFacade facade = new DefaultExecutionFacade(gateway, id -> true);
 
         AgentCommand command = new AgentCommand(
                 "a2", null, "u1", "s1", List.of(), Map.of(), null, Map.of(), null, null, null, null, null,
@@ -34,6 +34,25 @@ class DefaultExecutionFacadeTest {
                 () -> TenantContext.withTenant(facade.execute(command), "t1").blockFirst());
         // 未知 agent 仍由网关注册表解析拒绝（存在性检查），不再由门面做租户分配断言。
         Mockito.verify(gateway).findAgent("a2");
+    }
+
+    @Test
+    void executeRejectsAgentRemovedFromDefinitionEvenIfGatewayStillHoldsIt() {
+        // 框架 HarnessGateway 无 unregister：删除的 Agent 仍留在网关注册表。
+        // 执行期必须用定义存在性谓词兜底，防止已删 Agent 经 web/Chat Completions 被调用。
+        HarnessGateway gateway = Mockito.mock(HarnessGateway.class);
+        Mockito.when(gateway.findAgent("deleted")).thenReturn(Mockito.mock(HarnessAgent.class));
+        DefaultExecutionFacade facade = new DefaultExecutionFacade(gateway, id -> false);
+
+        AgentCommand command = new AgentCommand(
+                "deleted", null, "u1", "s1", List.of(), Map.of(), null, Map.of(), null, null, null, null, null,
+                ProtocolEnvelope.system());
+
+        assertThrows(NoSuchAgentException.class,
+                () -> TenantContext.withTenant(facade.execute(command), "t1").blockFirst());
+        // 谓词先于网关委托：已删 Agent 不应触发真正的推理。
+        Mockito.verify(gateway, Mockito.never()).runStream(
+                Mockito.any(), Mockito.anyList(), Mockito.any(), Mockito.any());
     }
 
     @Test
@@ -47,7 +66,7 @@ class DefaultExecutionFacadeTest {
                         Mockito.any(),
                         callerCaptor.capture()))
                 .thenReturn(Flux.empty());
-        DefaultExecutionFacade facade = new DefaultExecutionFacade(gateway);
+        DefaultExecutionFacade facade = new DefaultExecutionFacade(gateway, id -> true);
 
         AgentCommand command = new AgentCommand(
                 "a1", null, "u1", "s1", List.of(), Map.of(), Map.of(), null, null, "翻译", null, null, null,
@@ -66,7 +85,7 @@ class DefaultExecutionFacadeTest {
         Mockito.when(gateway.runStream(ctxCaptor.capture(), Mockito.anyList(),
                         Mockito.any(), Mockito.any()))
                 .thenReturn(Flux.empty());
-        DefaultExecutionFacade facade = new DefaultExecutionFacade(gateway);
+        DefaultExecutionFacade facade = new DefaultExecutionFacade(gateway, id -> true);
 
         AgentCommand web = new AgentCommand(
                 "a1", null, "u1", "s1", List.of(), Map.of(), Map.of(), null, null, null, null, null, null,
@@ -93,7 +112,7 @@ class DefaultExecutionFacadeTest {
                         Mockito.any(),
                         callerCaptor.capture()))
                 .thenReturn(Flux.empty());
-        DefaultExecutionFacade facade = new DefaultExecutionFacade(gateway);
+        DefaultExecutionFacade facade = new DefaultExecutionFacade(gateway, id -> true);
 
         AgentCommand command = new AgentCommand(
                 "a1", null, "u1", "s1", List.of(), Map.of(), Map.of(), null, null, null, null, null, null,

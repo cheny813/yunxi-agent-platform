@@ -1,9 +1,13 @@
 <script setup lang="ts">
 import { ref, shallowRef, watch } from 'vue'
+import { useTenants } from '../composables/useTenants'
+import TenantSelect from './TenantSelect.vue'
 import type { RuntimeAgentDeriveRequest } from '../api/types'
 
 /** 派生对话框：只提交可覆盖字段；能力段全部继承模板、不接受 override。 */
 const props = defineProps<{ modelValue: boolean }>()
+
+const { sorted: tenants } = useTenants()
 const emit = defineEmits<{
   'update:modelValue': [value: boolean]
   submit: [dto: RuntimeAgentDeriveRequest]
@@ -36,7 +40,14 @@ watch(
 const valid = () => {
   const f = form.value
   // 后端同样强制 templateAgentId / tenantId / localName / createdBy 四项非空，前端校验须同口径。
-  return !!(f.templateAgentId.trim() && f.tenantId.trim() && f.localName.trim() && f.createdBy.trim())
+  if (!(f.templateAgentId.trim() && f.tenantId.trim() && f.localName.trim() && f.createdBy.trim())) {
+    return false
+  }
+  // 字符集与后端同口径：tenantId 不得含点（点为命名空间分隔符），localName 额外允许点，
+  // 两者均不得越出框架 agentId 字符集（字母/数字/下划线/连字符）。
+  const tenantOk = /^[A-Za-z0-9_-]+$/.test(f.tenantId.trim())
+  const localOk = /^[A-Za-z0-9._-]+$/.test(f.localName.trim())
+  return tenantOk && localOk
 }
 
 function close() {
@@ -72,12 +83,12 @@ function submit() {
       <el-form-item label="模板 Agent ID" required>
         <el-input v-model="form.templateAgentId" placeholder="发布包中已有的 agentId" />
       </el-form-item>
-      <el-form-item label="租户 ID" required>
-        <el-input v-model="form.tenantId" placeholder="tenant-a" />
+      <el-form-item label="租户" required>
+        <TenantSelect v-model="form.tenantId" :tenants="tenants" placeholder="从已登记租户中选择" :clearable="false" />
       </el-form-item>
       <el-form-item label="本地名" required>
         <el-input v-model="form.localName" placeholder="helper" />
-        <div class="field-hint">最终 agentId = runtime:{{ form.tenantId || '租户' }}:{{ form.localName || '名称' }}</div>
+        <div class="field-hint">最终 agentId = runtime.{{ form.tenantId || '租户' }}.{{ form.localName || '名称' }}</div>
       </el-form-item>
       <el-form-item label="展示名">
         <el-input v-model="form.displayName" placeholder="选填，默认沿用模板" />

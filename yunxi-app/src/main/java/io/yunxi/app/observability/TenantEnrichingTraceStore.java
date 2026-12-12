@@ -3,6 +3,7 @@ package io.yunxi.app.observability;
 import io.yunxi.observability.TraceQuery;
 import io.yunxi.observability.TraceRecord;
 import io.yunxi.observability.TraceStore;
+import io.yunxi.observability.TraceSummary;
 import io.yunxi.runtime.tenant.InvocationContext;
 import java.util.List;
 
@@ -15,7 +16,7 @@ import java.util.List;
  * 必填，空租户轨迹会沦为查询不可达的死数据；默认租户与入站解析的回落语义同源
  * （{@code TenantConfig#defaultTenant()}）。</p>
  *
- * <p>读路径（read / recentTraceIds / query）原样委托：查询侧的 tenantId 由管理端点强制传入，
+ * <p>读路径（read / query）原样委托：查询侧的 tenantId 由管理端点强制传入，
  * 不从 ThreadLocal 推断，避免管理面查询被当前请求身份意外收窄。</p>
  */
 public final class TenantEnrichingTraceStore implements TraceStore {
@@ -57,12 +58,23 @@ public final class TenantEnrichingTraceStore implements TraceStore {
     }
 
     @Override
-    public List<String> recentTraceIds(int limit) {
-        return delegate.recentTraceIds(limit);
+    public List<TraceSummary> query(TraceQuery query) {
+        return delegate.query(query);
     }
 
+    /** 保留期清理原样委托：清理是全表运维操作，与租户维度无关。 */
     @Override
-    public List<TraceRecord> query(TraceQuery query) {
-        return delegate.query(query);
+    public int purgeOlderThan(java.time.Instant cutoff) {
+        return delegate.purgeOlderThan(cutoff);
+    }
+
+    /**
+     * 关闭时委托关闭被包装的真实后端：Spring 按推断的 destroy 方法名调用本方法，
+     * 使异步落库实现在停机前排干写队列（本装饰器自身无状态，关闭即透传）。
+     */
+    public void close() throws Exception {
+        if (delegate instanceof AutoCloseable closeable) {
+            closeable.close();
+        }
     }
 }

@@ -4,14 +4,21 @@ import io.yunxi.config.ConfigCenter;
 import io.yunxi.config.ConfigFragment;
 import io.yunxi.config.ConfigRevisionGate;
 import io.yunxi.config.TenantAgentAllocation;
+import io.yunxi.definition.AdminCredential;
+import io.yunxi.definition.AgentPermissionRuleset;
 import io.yunxi.definition.AgentSpec;
 import io.yunxi.definition.CallerPolicy;
+import io.yunxi.definition.CapabilityFragment;
 import io.yunxi.definition.IdentityLink;
 import io.yunxi.definition.ApplicationCredential;
+import io.yunxi.definition.ModelBinding;
+import io.yunxi.definition.ModelCatalogEntry;
 import io.yunxi.definition.RegisteredApplication;
 import io.yunxi.definition.RuntimeAgentDefinition;
 import io.yunxi.definition.RuntimeAgentVersion;
 import io.yunxi.definition.Tenant;
+import io.yunxi.definition.TenantQuotaConfig;
+import io.yunxi.definition.UserQuotaConfig;
 import io.yunxi.fabric.CrossInstanceEventBus;
 import io.yunxi.fabric.CrossInstanceEvent;
 import io.yunxi.fabric.CrossInstanceEventType;
@@ -32,18 +39,18 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * 应用平面。基于 MySQL 的 {@link ConfigCenter} 实现：三类配置（Agent 定义 / 租户→Agent 分配 /
- * 租户定义与状态）与配置片段的<strong>唯一真相源</strong>落平台自有 MySQL 库，进程内镜像为读穿透缓存。
+ * 应用平面。基于 PostgreSQL 的 {@link ConfigCenter} 实现：三类配置（Agent 定义 / 租户→Agent 分配 /
+ * 租户定义与状态）与配置片段的<strong>唯一真相源</strong>落平台自有 PostgreSQL 库，进程内镜像为读穿透缓存。
  *
  * <p>设计要点：
  * <ul>
  *   <li>单表 {@code <prefix>config}（kol/…）：{@code (kind, item_id)} 主键 + JSON payload，
- *       MySQL {@code INSERT ... ON DUPLICATE KEY UPDATE} 原子 upsert，多实例并发写由唯一键仲裁，不新造锁；</li>
+ *       PostgreSQL {@code INSERT ... ON CONFLICT DO UPDATE} 原子 upsert，多实例并发写由唯一键仲裁，不新造锁；</li>
  *   <li>启动期 {@link #loadImage()} 一次性全量加载三类到内存镜像，{@code admit()/getAgentSpec()} 等
  *       热路径只读内存、不查库；</li>
  *   <li>写入落库后更新本实例镜像，并经 {@link CrossInstanceEventBus} 广播失效——其它实例收到事件后
  *       从共享库重读对应类别镜像（最终一致，事件为信号不携带数据）；总线不可达时 fail-open，仅 WARN；</li>
- *   <li>{@link #isSharedAcrossInstances()} 恒为 true：MySQL 写入跨实例可见，供一致性护栏判定。</li>
+ *   <li>{@link #isSharedAcrossInstances()} 恒为 true：PostgreSQL 写入跨实例可见，供一致性护栏判定。</li>
  * </ul>
  *
  * <p>生产配置的唯一 ConfigCenter 实现（全局唯一 Bean）；进程内实现仅用于测试代码，不在生产装配路径。
@@ -53,7 +60,7 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
     /** 配置中心加载/广播日志入口。 */
     private static final Logger log = LoggerFactory.getLogger(JdbcBackedConfigCenter.class);
 
-    /** MySQL 单表中 Agent 定义行的 kind 值。 */
+    /** PostgreSQL 单表中 Agent 定义行的 kind 值。 */
     private static final String KIND_AGENT_SPEC = "agent_spec";
     /** 租户→Agent 分配行的 kind 值（全局单行）。 */
     private static final String KIND_ALLOCATION = "tenant_allocation";
@@ -63,20 +70,35 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
     private static final String KIND_APPLICATION = "registered_application";
     /** 应用凭证行的 kind 值。 */
     private static final String KIND_APPLICATION_CREDENTIAL = "application_credential";
+    /** 平台管理员口令凭证行的 kind 值（BCrypt 哈希；认证路径恒走后端直读，不进镜像）。 */
+    private static final String KIND_ADMIN_CREDENTIAL = "admin_credential";
     /** 渠道身份绑定行的 kind 值。 */
     private static final String KIND_IDENTITY_LINK = "identity_link";
     /** 调用者策略行的 kind 值。 */
     private static final String KIND_CALLER_POLICY = "caller_policy";
+
+    /** kind：租户配额覆盖（管理端写入，运行时 TenantQuotaMiddleware 读）。 */
+    private static final String KIND_TENANT_QUOTA = "tenant_quota";
+    /** kind：用户级配额覆盖（管理端写入，运行时 TenantQuotaMiddleware 读）。 */
+    private static final String KIND_USER_QUOTA = "user_quota";
+    /** kind：模型目录条目（管理端写入，运行时经框架 ModelRegistry 翻译注册）。 */
+    private static final String KIND_MODEL_CATALOG = "model_catalog";
+    /** kind：租户级模型绑定（管理端写入，逐调用路由读）。 */
+    private static final String KIND_MODEL_BINDING = "model_binding";
+    /** kind：Agent 长期权限规则集（HITL 裁决沉淀，构建期合并进权限上下文）。 */
+    private static final String KIND_PERMISSION_RULE = "permission_rule";
     /** 在线创建 Agent 定义 head 行的 kind 值。 */
     private static final String KIND_RUNTIME_AGENT = "runtime_agent";
     /** 在线定义版本历史行的 kind 值（只追加）。 */
     private static final String KIND_RUNTIME_AGENT_VERSION = "runtime_agent_version";
     /** 配置片段行的 kind 值。 */
     private static final String KIND_FRAGMENT = "fragment";
+    /** 能力片段行的 kind 值（版本化、租户隔离、不可变）。 */
+    private static final String KIND_CAPABILITY_FRAGMENT = "capability_fragment";
     /** 全局单行分配记录固定使用的 itemId。 */
     private static final String ALLOCATION_ID = "__global__";
 
-    /** 平台数据源（MySQL 连接由 Spring 管理）。 */
+    /** 平台数据源（PostgreSQL 连接由 Spring 管理）。 */
     private final DataSource dataSource;
     /** 跨实例失效事件总线；null（standalone/测试）时跳过广播。 */
     private final CrossInstanceEventBus eventBus;
@@ -112,8 +134,19 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
     private static final long LOG_CHECK_INTERVAL_NANOS = 100_000_000L;
     /** 在线定义 head 镜像：key=agentId。 */
     private volatile Map<String, RuntimeAgentDefinition> runtimeAgents = Map.of();
+    private volatile Map<String, AgentPermissionRuleset> permissionRulesets = Map.of();
+    /** 租户配额覆盖镜像：key=tenantId。 */
+    private volatile Map<String, TenantQuotaConfig> tenantQuotaConfigs = Map.of();
+    /** 用户级配额覆盖镜像：key=tenantId:userId。 */
+    private volatile Map<String, UserQuotaConfig> userQuotaConfigs = Map.of();
+    /** 模型目录镜像：key=逻辑名。 */
+    private volatile Map<String, ModelCatalogEntry> modelCatalog = Map.of();
+    /** 租户模型绑定镜像：key=tenantId。 */
+    private volatile Map<String, ModelBinding> modelBindings = Map.of();
     /** 配置片段镜像：key=fragmentId。 */
     private volatile Map<String, ConfigFragment> fragments = Map.of();
+    /** 能力片段镜像：key=tenantId:fragmentId:vN。 */
+    private volatile Map<String, CapabilityFragment> capabilityFragments = Map.of();
     /** 失效事件订阅句柄列表，供 close 时释放。 */
     private volatile List<reactor.core.Disposable> invalidationHandles = List.of();
 
@@ -178,9 +211,22 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
         agentSpecs = loadAll(KIND_AGENT_SPEC, AgentSpec.class, s -> s.identity().agentId());
         runtimeAgents = loadAll(KIND_RUNTIME_AGENT, RuntimeAgentDefinition.class,
                 RuntimeAgentDefinition::agentId);
+        permissionRulesets = loadAll(KIND_PERMISSION_RULE,
+                AgentPermissionRuleset.class,
+                AgentPermissionRuleset::itemId);
+        tenantQuotaConfigs = loadAll(KIND_TENANT_QUOTA, TenantQuotaConfig.class,
+                TenantQuotaConfig::itemId);
+        userQuotaConfigs = loadAll(KIND_USER_QUOTA, UserQuotaConfig.class,
+                UserQuotaConfig::itemId);
+        modelCatalog = loadAll(KIND_MODEL_CATALOG, ModelCatalogEntry.class,
+                ModelCatalogEntry::itemId);
+        modelBindings = loadAll(KIND_MODEL_BINDING, ModelBinding.class,
+                ModelBinding::itemId);
         fragments = loadAll(KIND_FRAGMENT, ConfigFragment.class, ConfigFragment::id);
+        capabilityFragments = loadAll(KIND_CAPABILITY_FRAGMENT, CapabilityFragment.class,
+                CapabilityFragment::itemId);
         tenantImage = loadTenantImage();
-        log.info("[ConfigCenter] 已从 MySQL 加载配置镜像：AgentSpec={} 租户={} 片段={} 身份绑定={} 在线定义={}",
+        log.info("[ConfigCenter] 已从 PostgreSQL 加载配置镜像：AgentSpec={} 租户={} 片段={} 身份绑定={} 在线定义={}",
                 agentSpecs.size(), tenantImage.tenants().size(), fragments.size(),
                 tenantImage.identityLinks().size(), runtimeAgents.size());
         // 冷启动已全量加载，游标从当前日志末尾开始，避免启动即重复回放历史信号。
@@ -193,7 +239,7 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
         }
     }
 
-    /** 从 MySQL 载入完整租户配置族，构建单一不可变快照。 */
+    /** 从 PostgreSQL 载入完整租户配置族，构建单一不可变快照。 */
     private TenantImage loadTenantImage() {
         Map<String, Tenant> tenants = loadAll(KIND_TENANT, Tenant.class, Tenant::tenantId);
         Map<String, RegisteredApplication> applications =
@@ -210,22 +256,6 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
             allocation = parse(allocationJson, TenantAgentAllocation.class);
         }
         return new TenantImage(tenants, applications, credentials, identityLinks, callerPolicies, allocation);
-    }
-
-    /**
-     * 版本栅栏触发的 [JVM] 凭证快照重载：从 [MySQL] 重新读取 credential kind，整体替换本实例内存快照。
-     * 与启动期 loadImage 的区别：只重载凭证一类，不打断其它热路径镜像。
-     */
-    @Override
-    public void reloadCredentials() {
-        Map<String, ApplicationCredential> credentials = loadAll(KIND_APPLICATION_CREDENTIAL,
-                ApplicationCredential.class, ApplicationCredential::itemId);
-        synchronized (tenantImageLock) {
-            TenantImage current = this.tenantImage;
-            this.tenantImage = new TenantImage(current.tenants(), current.applications(), credentials,
-                    current.identityLinks(), current.callerPolicies(), current.allocation());
-        }
-        log.info("[ConfigCenter] 版本栅栏已从 MySQL 重载凭证快照：count={}", credentials.size());
     }
 
     /** 全量读取并构建不可变快照，整体替换镜像——避免"只 put 不 remove"导致删除跨实例残留。 */
@@ -260,7 +290,7 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
         return Map.copyOf(next);
     }
 
-    /** 按 kind + itemId 从 MySQL 读取单条 payload JSON；不存在返回 null。 */
+    /** 按 kind + itemId 从 PostgreSQL 读取单条 payload JSON；不存在返回 null。 */
     private String readOne(String kind, String id) {
         try (SqlSession session = sqlSessionFactory.openSession(true)) {
             return session.getMapper(ConfigCenterMapper.class).readOne(table, kind, id);
@@ -270,7 +300,7 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
     }
 
     /**
-     * 通用安全直读：绕过本实例 JVM 镜像，直读 MySQL 真相源的单行。
+     * 通用安全直读：绕过本实例 JVM 镜像，直读 PostgreSQL 真相源的单行。
      *
      * <p>专供安全闸门在 follower / 版本栅栏落后时使用——此时镜像可能仍显示 ACTIVE，
      * 而其它实例已提交 SUSPENDED/REVOKED；直接查库才能即时拒绝。DB 不可读时 fail-fast
@@ -288,26 +318,26 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
         }
     }
 
-    /** 安全直读租户：绕过镜像直查 MySQL。 */
+    /** 安全直读租户：绕过镜像直查 PostgreSQL。 */
     @Override
     public java.util.Optional<Tenant> getTenantDirect(String tenantId) {
         return readDirect(KIND_TENANT, tenantId, Tenant.class);
     }
 
-    /** 安全直读应用：绕过镜像直查 MySQL。 */
+    /** 安全直读应用：绕过镜像直查 PostgreSQL。 */
     @Override
     public java.util.Optional<RegisteredApplication> getApplicationDirect(String appId) {
         return readDirect(KIND_APPLICATION, appId, RegisteredApplication.class);
     }
 
-    /** 安全直读凭证：绕过镜像直查 MySQL（键为 appId:keyId）。 */
+    /** 安全直读凭证：绕过镜像直查 PostgreSQL（键为 appId:keyId）。 */
     @Override
     public java.util.Optional<ApplicationCredential> getCredentialDirect(String appId, String keyId) {
         return readDirect(KIND_APPLICATION_CREDENTIAL, appId + ":" + keyId, ApplicationCredential.class);
     }
 
     /**
-     * 原子 upsert 单条 payload 到 MySQL，并在同一事务内追加变更信号。
+     * 原子 upsert 单条 payload 到 PostgreSQL，并在同一事务内追加变更信号。
      *
      * <p>数据行与变更日志同生共死：任一步失败则整体回滚，
      * 绝不留下"数据已变、信号永缺"导致其它实例永久陈旧的孤行。</p>
@@ -319,7 +349,7 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
                 "写入 ConfigCenter 失败 kind=" + kind + " id=" + id);
     }
 
-    /** 按 kind + itemId 删除单条 MySQL 行，并在同一事务内追加变更信号。 */
+    /** 按 kind + itemId 删除单条 PostgreSQL 行，并在同一事务内追加变更信号。 */
     private void delete(String kind, String id) {
         writeWithSignal(kind, id, "DELETE", mapper -> mapper.delete(table, kind, id),
                 "删除 ConfigCenter 行失败 kind=" + kind + " id=" + id);
@@ -340,10 +370,15 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
 
     /** 事件总线非空时发布失效事件（信号不携带数据）；null 时跳过（standalone/测试）。 */
     private void broadcast(CrossInstanceEventType type) {
+        broadcast(type, Map.of());
+    }
+
+    /** 带载荷的定点事件（如 AGENT_REMOVED 携带 agentId），供订阅方做精确处理。 */
+    private void broadcast(CrossInstanceEventType type, Map<String, Object> payload) {
         if (eventBus == null) {
             return;
         }
-        eventBus.publish(CrossInstanceEvent.of(type, Map.of(), null));
+        eventBus.publish(CrossInstanceEvent.of(type, payload, null));
     }
 
     /**
@@ -442,17 +477,20 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
         lastSeenSeq = maxSeq;
     }
 
-    /** 租户族 kind 判定（与 reloadTenantImage 覆盖的 6 类一致）。 */
+    /** 租户族 kind 判定（与 reloadTenantImage 覆盖的 10 类一致）。 */
     private static boolean isTenantKind(String kind) {
         return KIND_TENANT.equals(kind) || KIND_APPLICATION.equals(kind)
                 || KIND_APPLICATION_CREDENTIAL.equals(kind) || KIND_IDENTITY_LINK.equals(kind)
-                || KIND_CALLER_POLICY.equals(kind) || KIND_ALLOCATION.equals(kind);
+                || KIND_CALLER_POLICY.equals(kind) || KIND_ALLOCATION.equals(kind)
+                || KIND_TENANT_QUOTA.equals(kind) || KIND_USER_QUOTA.equals(kind)
+                || KIND_MODEL_CATALOG.equals(kind) || KIND_MODEL_BINDING.equals(kind);
     }
 
     /** Agent 族 kind 判定（与 reloadAgentAndFragmentImage 覆盖的 3 类一致）。 */
     private static boolean isAgentKind(String kind) {
         return KIND_AGENT_SPEC.equals(kind) || KIND_RUNTIME_AGENT.equals(kind)
-                || KIND_RUNTIME_AGENT_VERSION.equals(kind) || KIND_FRAGMENT.equals(kind);
+                || KIND_RUNTIME_AGENT_VERSION.equals(kind) || KIND_FRAGMENT.equals(kind)
+                || KIND_CAPABILITY_FRAGMENT.equals(kind);
     }
 
     /** 写入口：数据已落库且本实例镜像已更新后，递增对应 kind 的版本号。 */
@@ -478,7 +516,7 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
         }
     }
 
-    /** 恒为 true：MySQL 写入跨实例可见，供一致性护栏判定。 */
+    /** 恒为 true：PostgreSQL 写入跨实例可见，供一致性护栏判定。 */
     @Override
     public boolean isSharedAcrossInstances() {
         return true;
@@ -538,6 +576,7 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
         delete(KIND_AGENT_SPEC, agentId);
         agentSpecs = minus(agentSpecs, agentId);
         broadcast(CrossInstanceEventType.AGENT_DEF_CHANGED);
+        broadcast(CrossInstanceEventType.AGENT_REMOVED, Map.of("agentId", agentId));
         bumpRevision(ConfigRevisionGate.GROUP_AGENT);
     }
 
@@ -606,6 +645,27 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
         }
         broadcast(CrossInstanceEventType.TENANT_CONFIG_CHANGED);
         bumpRevision(ConfigRevisionGate.GROUP_TENANT);
+    }
+
+    /** 注册（或覆盖）平台管理员口令凭证：落库到独立 kind 行（按用户名 upsert，最新胜出）。 */
+    @Override
+    public void registerAdminCredential(AdminCredential credential) {
+        upsert(KIND_ADMIN_CREDENTIAL, credential.username(), credential);
+    }
+
+    /**
+     * 管理员凭证不做镜像：口令变更须跨实例即时生效，认证路径恒走后端直读（管理面认证为低频路径，
+     * 单次 DB RTT 可接受，换取「改密即全局生效」的确定性）。本方法与直读同语义。
+     */
+    @Override
+    public Optional<AdminCredential> getAdminCredential(String username) {
+        return getAdminCredentialDirect(username);
+    }
+
+    /** 从后端权威存储直读管理员凭证；行不存在返回 empty。 */
+    @Override
+    public Optional<AdminCredential> getAdminCredentialDirect(String username) {
+        return readDirect(KIND_ADMIN_CREDENTIAL, username, AdminCredential.class);
     }
 
     /** 按 appId 从快照取应用；不存在返回 empty。 */
@@ -780,6 +840,177 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
         bumpRevision(ConfigRevisionGate.GROUP_TENANT);
     }
 
+    /** 注册（覆盖）租户配额覆盖：落库 + 更新镜像 + 广播 + 递增租户配置族版本（最新胜出）。 */
+    @Override
+    public void registerTenantQuotaConfig(TenantQuotaConfig config) {
+        upsert(KIND_TENANT_QUOTA, config.itemId(), config);
+        synchronized (tenantImageLock) {
+            tenantQuotaConfigs = plus(tenantQuotaConfigs, config.itemId(), config);
+        }
+        broadcast(CrossInstanceEventType.TENANT_CONFIG_CHANGED);
+        bumpRevision(ConfigRevisionGate.GROUP_TENANT);
+    }
+
+    /** 按租户读取配额覆盖（热路径只读内存镜像）；未设置返回 empty（该租户不限额，fail-open）。 */
+    @Override
+    public Optional<TenantQuotaConfig> getTenantQuotaConfig(String tenantId) {
+        ensureTenantFresh();
+        return Optional.ofNullable(tenantQuotaConfigs.get(tenantId));
+    }
+
+    /** 返回全部租户配额覆盖（不可变快照）。 */
+    @Override
+    public List<TenantQuotaConfig> listTenantQuotaConfigs() {
+        ensureTenantFresh();
+        return List.copyOf(tenantQuotaConfigs.values());
+    }
+
+    /** 按租户移除配额覆盖：删库 + 更新镜像 + 广播 + 递增租户配置族版本，该租户回到不限额。 */
+    @Override
+    public void removeTenantQuotaConfig(String tenantId) {
+        delete(KIND_TENANT_QUOTA, tenantId);
+        synchronized (tenantImageLock) {
+            tenantQuotaConfigs = minus(tenantQuotaConfigs, tenantId);
+        }
+        broadcast(CrossInstanceEventType.TENANT_CONFIG_CHANGED);
+        bumpRevision(ConfigRevisionGate.GROUP_TENANT);
+    }
+
+    /** 注册（覆盖）用户级配额覆盖：落库 + 更新镜像 + 广播 + 递增租户配置族版本（最新胜出）。 */
+    @Override
+    public void registerUserQuotaConfig(UserQuotaConfig config) {
+        upsert(KIND_USER_QUOTA, config.itemId(), config);
+        synchronized (tenantImageLock) {
+            userQuotaConfigs = plus(userQuotaConfigs, config.itemId(), config);
+        }
+        broadcast(CrossInstanceEventType.TENANT_CONFIG_CHANGED);
+        bumpRevision(ConfigRevisionGate.GROUP_TENANT);
+    }
+
+    /** 按租户 + 用户读取配额覆盖（热路径只读内存镜像）；未设置返回 empty（该用户不限额，fail-open）。 */
+    @Override
+    public Optional<UserQuotaConfig> getUserQuotaConfig(String tenantId, String userId) {
+        ensureTenantFresh();
+        return Optional.ofNullable(userQuotaConfigs.get(tenantId + ":" + userId));
+    }
+
+    /** 列出指定租户下的全部用户级配额覆盖（不可变快照）。 */
+    @Override
+    public List<UserQuotaConfig> listUserQuotaConfigs(String tenantId) {
+        ensureTenantFresh();
+        return userQuotaConfigs.values().stream()
+                .filter(config -> config.tenantId().equals(tenantId))
+                .toList();
+    }
+
+    /** 按租户 + 用户移除用户级配额覆盖：删库 + 更新镜像 + 广播 + 递增租户配置族版本，该用户回到不限额。 */
+    @Override
+    public void removeUserQuotaConfig(String tenantId, String userId) {
+        delete(KIND_USER_QUOTA, tenantId + ":" + userId);
+        synchronized (tenantImageLock) {
+            userQuotaConfigs = minus(userQuotaConfigs, tenantId + ":" + userId);
+        }
+        broadcast(CrossInstanceEventType.TENANT_CONFIG_CHANGED);
+        bumpRevision(ConfigRevisionGate.GROUP_TENANT);
+    }
+
+    /** 注册（覆盖）模型目录条目：落库 + 更新镜像 + 广播 + 递增租户配置族版本（最新胜出）。 */
+    @Override
+    public void registerModelCatalogEntry(ModelCatalogEntry entry) {
+        upsert(KIND_MODEL_CATALOG, entry.itemId(), entry);
+        synchronized (tenantImageLock) {
+            modelCatalog = plus(modelCatalog, entry.itemId(), entry);
+        }
+        broadcast(CrossInstanceEventType.TENANT_CONFIG_CHANGED);
+        bumpRevision(ConfigRevisionGate.GROUP_TENANT);
+    }
+
+    /** 按逻辑名读取模型目录条目（热路径只读内存镜像）；未注册返回 empty。 */
+    @Override
+    public Optional<ModelCatalogEntry> getModelCatalogEntry(String logicalName) {
+        ensureTenantFresh();
+        return Optional.ofNullable(modelCatalog.get(logicalName));
+    }
+
+    /** 返回全部模型目录条目（不可变快照）。 */
+    @Override
+    public List<ModelCatalogEntry> listModelCatalogEntries() {
+        ensureTenantFresh();
+        return List.copyOf(modelCatalog.values());
+    }
+
+    /** 按逻辑名移除模型目录条目：删库 + 更新镜像 + 广播 + 递增租户配置族版本。 */
+    @Override
+    public void removeModelCatalogEntry(String logicalName) {
+        delete(KIND_MODEL_CATALOG, logicalName);
+        synchronized (tenantImageLock) {
+            modelCatalog = minus(modelCatalog, logicalName);
+        }
+        broadcast(CrossInstanceEventType.TENANT_CONFIG_CHANGED);
+        bumpRevision(ConfigRevisionGate.GROUP_TENANT);
+    }
+
+    /** 注册（覆盖）租户级模型绑定：落库 + 更新镜像 + 广播 + 递增租户配置族版本（最新胜出）。 */
+    @Override
+    public void registerModelBinding(ModelBinding binding) {
+        upsert(KIND_MODEL_BINDING, binding.itemId(), binding);
+        synchronized (tenantImageLock) {
+            modelBindings = plus(modelBindings, binding.itemId(), binding);
+        }
+        broadcast(CrossInstanceEventType.TENANT_CONFIG_CHANGED);
+        bumpRevision(ConfigRevisionGate.GROUP_TENANT);
+    }
+
+    /** 按租户读取模型绑定（热路径只读内存镜像）；未绑定返回 empty（回落平台静态路由）。 */
+    @Override
+    public Optional<ModelBinding> getModelBinding(String tenantId) {
+        ensureTenantFresh();
+        return Optional.ofNullable(modelBindings.get(tenantId));
+    }
+
+    /** 返回全部租户模型绑定（不可变快照）。 */
+    @Override
+    public List<ModelBinding> listModelBindings() {
+        ensureTenantFresh();
+        return List.copyOf(modelBindings.values());
+    }
+
+    /** 按租户移除模型绑定：删库 + 更新镜像 + 广播 + 递增租户配置族版本，该租户回落静态路由。 */
+    @Override
+    public void removeModelBinding(String tenantId) {
+        delete(KIND_MODEL_BINDING, tenantId);
+        synchronized (tenantImageLock) {
+            modelBindings = minus(modelBindings, tenantId);
+        }
+        broadcast(CrossInstanceEventType.TENANT_CONFIG_CHANGED);
+        bumpRevision(ConfigRevisionGate.GROUP_TENANT);
+    }
+
+    /** 注册（覆盖）Agent 长期权限规则集：落库 + 更新镜像 + 广播 + 递增 Agent 族版本（整份原子替换）。 */
+    @Override
+    public void registerPermissionRuleset(AgentPermissionRuleset ruleset) {
+        upsert(KIND_PERMISSION_RULE, ruleset.itemId(), ruleset);
+        permissionRulesets = plus(permissionRulesets, ruleset.itemId(), ruleset);
+        broadcast(CrossInstanceEventType.AGENT_DEF_CHANGED);
+        bumpRevision(ConfigRevisionGate.GROUP_AGENT);
+    }
+
+    /** 按 agentId 读取长期权限规则集（热路径只读内存镜像）；未设置返回 empty。 */
+    @Override
+    public Optional<AgentPermissionRuleset> getPermissionRuleset(String agentId) {
+        ensureAgentFresh();
+        return Optional.ofNullable(permissionRulesets.get(agentId));
+    }
+
+    /** 按 agentId 移除长期权限规则集：删库 + 更新镜像 + 广播 + 递增 Agent 族版本，回到无账本规则。 */
+    @Override
+    public void removePermissionRuleset(String agentId) {
+        delete(KIND_PERMISSION_RULE, agentId);
+        permissionRulesets = minus(permissionRulesets, agentId);
+        broadcast(CrossInstanceEventType.AGENT_DEF_CHANGED);
+        bumpRevision(ConfigRevisionGate.GROUP_AGENT);
+    }
+
     /** 注册（覆盖）在线创建 Agent 定义 head 行：落库 + 更新镜像 + 广播 + 递增 Agent 族版本（最新胜出）。 */
     @Override
     public void registerRuntimeAgent(RuntimeAgentDefinition definition) {
@@ -812,6 +1043,7 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
         delete(KIND_RUNTIME_AGENT, agentId);
         runtimeAgents = minus(runtimeAgents, agentId);
         broadcast(CrossInstanceEventType.AGENT_DEF_CHANGED);
+        broadcast(CrossInstanceEventType.AGENT_REMOVED, Map.of("agentId", agentId));
         bumpRevision(ConfigRevisionGate.GROUP_AGENT);
     }
 
@@ -859,6 +1091,58 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
         return List.copyOf(versions);
     }
 
+    /** 写入不可变能力片段：数据库层原子条件插入仲裁，同内容幂等、同版本不同内容拒绝。 */
+    @Override
+    public void registerCapabilityFragment(CapabilityFragment fragment) {
+        String json = write(fragment);
+        String ts = java.time.Instant.now().toString();
+        boolean inserted;
+        try (SqlSession session = sqlSessionFactory.openSession(false)) {
+            ConfigCenterMapper mapper = session.getMapper(ConfigCenterMapper.class);
+            inserted = mapper.insertIfAbsent(
+                    table, KIND_CAPABILITY_FRAGMENT, fragment.itemId(), json, ts) > 0;
+            if (inserted) {
+                mapper.appendChange(table, KIND_CAPABILITY_FRAGMENT, fragment.itemId(), "UPSERT", ts);
+            }
+            session.commit();
+        } catch (RuntimeException e) {
+            throw new IllegalStateException("原子写入能力片段失败 id=" + fragment.itemId() + ": "
+                    + e.getMessage(), e);
+        }
+        if (!inserted) {
+            String existing = readOne(KIND_CAPABILITY_FRAGMENT, fragment.itemId());
+            CapabilityFragment prior = existing == null ? null : parse(existing, CapabilityFragment.class);
+            if (prior != null && prior.equals(fragment)) {
+                return;
+            }
+            throw new IllegalArgumentException("capability_fragment 版本内容不可变（同版本内容不同）: "
+                    + fragment.itemId());
+        }
+        capabilityFragments = plus(capabilityFragments, fragment.itemId(), fragment);
+        broadcast(CrossInstanceEventType.AGENT_DEF_CHANGED);
+        bumpRevision(ConfigRevisionGate.GROUP_AGENT);
+    }
+
+    /** 按租户 + 片段标识 + 版本读取能力片段（热路径只读内存镜像）。 */
+    @Override
+    public Optional<CapabilityFragment> findCapabilityFragment(String tenantId, String fragmentId, int version) {
+        ensureAgentFresh();
+        String tenant = tenantId == null ? "" : tenantId;
+        String id = fragmentId == null ? "" : fragmentId;
+        return Optional.ofNullable(capabilityFragments.get(tenant + ":" + id + ":v" + version));
+    }
+
+    /** 返回指定租户下的全部能力片段版本（按片段标识与版本号排序）。 */
+    @Override
+    public List<CapabilityFragment> listCapabilityFragments(String tenantId) {
+        ensureAgentFresh();
+        return capabilityFragments.values().stream()
+                .filter(fragment -> fragment.tenantId().equals(tenantId))
+                .sorted(java.util.Comparator.comparing(CapabilityFragment::fragmentId)
+                        .thenComparingInt(CapabilityFragment::version))
+                .collect(java.util.stream.Collectors.toUnmodifiableList());
+    }
+
     /**
      * 订阅失效事件：其它实例写入后，本实例从共享库重读对应类别镜像（最终一致）。
      * 返回订阅句柄供关闭时释放；standalone（eventBus 为 null）返回 no-op。
@@ -882,19 +1166,36 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
         return () -> handles.forEach(reactor.core.Disposable::dispose);
     }
 
-    /** 失效回调：从 MySQL 重载 Agent 定义、在线定义 head 与配置片段镜像。 */
+    /** 失效回调：从 PostgreSQL 重载 Agent 定义、在线定义 head 与配置片段镜像。 */
     private void reloadAgentAndFragmentImage() {
         agentSpecs = loadAll(KIND_AGENT_SPEC, AgentSpec.class, s -> s.identity().agentId());
         runtimeAgents = loadAll(KIND_RUNTIME_AGENT, RuntimeAgentDefinition.class,
                 RuntimeAgentDefinition::agentId);
+        permissionRulesets = loadAll(KIND_PERMISSION_RULE,
+                AgentPermissionRuleset.class,
+                AgentPermissionRuleset::itemId);
         fragments = loadAll(KIND_FRAGMENT, ConfigFragment.class, ConfigFragment::id);
+        capabilityFragments = loadAll(KIND_CAPABILITY_FRAGMENT, CapabilityFragment.class,
+                CapabilityFragment::itemId);
     }
 
-    /** 失效回调：从 MySQL 重载租户族并整体替换快照（原子可见、与写互斥）。 */
+    /** 失效回调：从 PostgreSQL 重载租户族并整体替换快照（原子可见、与写互斥）。 */
     private void reloadTenantImage() {
         TenantImage fresh = loadTenantImage();
+        Map<String, TenantQuotaConfig> freshTenantQuota = loadAll(KIND_TENANT_QUOTA, TenantQuotaConfig.class,
+                TenantQuotaConfig::itemId);
+        Map<String, UserQuotaConfig> freshUserQuota = loadAll(KIND_USER_QUOTA, UserQuotaConfig.class,
+                UserQuotaConfig::itemId);
+        Map<String, ModelCatalogEntry> freshModelCatalog = loadAll(KIND_MODEL_CATALOG,
+                ModelCatalogEntry.class, ModelCatalogEntry::itemId);
+        Map<String, ModelBinding> freshModelBindings = loadAll(KIND_MODEL_BINDING,
+                ModelBinding.class, ModelBinding::itemId);
         synchronized (tenantImageLock) {
             tenantImage = fresh;
+            tenantQuotaConfigs = freshTenantQuota;
+            userQuotaConfigs = freshUserQuota;
+            modelCatalog = freshModelCatalog;
+            modelBindings = freshModelBindings;
         }
     }
 

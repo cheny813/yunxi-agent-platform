@@ -130,10 +130,5 @@ async function copySecret() {
 </template>
 
 <style scoped>
-.page { padding: 8px; }
-.page-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
-.page-head h2 { margin: 0; }
-.alert { margin-bottom: 16px; }
-.secret-value { font-family: monospace; font-size: 15px; word-break: break-all; padding: 12px; background: #f5f7fa; border-radius: 4px; }
-.hint { color: #606266; font-size: 13px; }
+.secret-value { font-family: monospace; font-size: 15px; word-break: break-all; padding: 12px; background: var(--yunxi-surface-2); border-radius: var(--yunxi-radius-sm); }
 </style>

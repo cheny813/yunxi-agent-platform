@@ -13,7 +13,7 @@ import java.util.Map;
  * @param userId    用户标识
  * @param tenantId  租户维度（预留，便捷构造置空字符串；出口不改写）
  * @param sessionId 会话标识
- * @param createdAt 轨迹创建时间（Redis 实现以其 epoch 秒作为索引 score）
+ * @param createdAt 轨迹创建时间（JDBC 存储落为定宽 ISO-8601 字符串列，字典序与时间序一致）
  * @param spans     轨迹跨度列表，每个 span 为一个结构化字段 Map
  */
 public record TraceRecord(

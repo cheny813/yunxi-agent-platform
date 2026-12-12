@@ -59,13 +59,16 @@ public class ApplicationCredentialAuthFilter implements Filter {
     private final ConfigCenter configCenter;
     /** 审计出口：记录认证拒绝事件，null 时跳过。 */
     private final AuditSink auditSink;
+    /** 终端用户断言校验器：纯验签；授权能力由应用注册记录给出。 */
+    private final EndUserAssertionVerifier assertionVerifier;
 
-    /** 注入验签服务、配置中心与审计出口构造 M2M 认证过滤器。 */
+    /** 注入验签服务、配置中心、审计出口与断言校验器构造认证过滤器。 */
     public ApplicationCredentialAuthFilter(ApplicationCredentialAuthenticator authenticator,
-            ConfigCenter configCenter, AuditSink auditSink) {
+            ConfigCenter configCenter, AuditSink auditSink, EndUserAssertionVerifier assertionVerifier) {
         this.authenticator = authenticator;
         this.configCenter = configCenter;
         this.auditSink = auditSink;
+        this.assertionVerifier = assertionVerifier;
     }
 
     /** 三头齐备且无 Bearer 时验签并校验应用注册/ACTIVE；失败 401，成功落认证上下文并放行。 */
@@ -104,8 +107,26 @@ public class ApplicationCredentialAuthFilter implements Filter {
             return;
         }
 
-        // M2M 无自然人，userId 用 appId 占位；tenantId 取注册表而非入站裸头。
-        CallIdentity identity = new CallIdentity(application.tenantId(), appId, appId);
+        String userId = appId;
+        String assertion = request.getHeader(EndUserAssertionVerifier.END_USER_HEADER);
+        if (assertion != null && !application.endUserAssertionEnabled()) {
+            rejectAssertion(response, request, EndUserAssertionVerifier.REASON_FORBIDDEN, appId);
+            return;
+        }
+        if (assertion != null) {
+            EndUserAssertionVerifier.Result result = assertionVerifier.verify(
+                    assertion, appId, secret, Instant.now().getEpochSecond());
+            if (result.reason() != null) {
+                rejectAssertion(response, request, result.reason(), appId);
+                return;
+            }
+            userId = result.userId();
+            audit(new AuditEvent("credential.end_user_assertion_accepted", "platform", Instant.now(),
+                    Map.of("path", String.valueOf(request.getRequestURI()), "appId", appId, "userId", userId)));
+        }
+
+        // 无自然人时 userId 用 appId 占位；断言通过时替换为断言用户。tenantId 始终取注册表。
+        CallIdentity identity = new CallIdentity(application.tenantId(), userId, appId);
         request.setAttribute(BearerIdentityAuthenticationFilter.VERIFIED_IDENTITY_ATTR, identity);
         SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
                 identity, null, java.util.List.of(new SimpleGrantedAuthority("ROLE_PLATFORM"))));
@@ -115,6 +136,19 @@ public class ApplicationCredentialAuthFilter implements Filter {
     /** 记审计并以 401 拒绝请求；reason 作为响应消息，包含请求路径与 appId。 */
     private void reject(HttpServletResponse response, HttpServletRequest request, String reason, String appId) {
         audit(new AuditEvent("credential.auth_rejected", "platform", Instant.now(),
+                Map.of("path", String.valueOf(request.getRequestURI()), "appId", String.valueOf(appId),
+                        "reason", reason)));
+        try {
+            response.sendError(HttpServletResponse.SC_UNAUTHORIZED, reason);
+        } catch (IOException e) {
+            throw new IllegalStateException("无法写入 401 响应", e);
+        }
+    }
+
+    /** 记断言拒绝审计并以 401 拒绝请求；不落定任何身份，禁止降级为 appId。 */
+    private void rejectAssertion(HttpServletResponse response, HttpServletRequest request, String reason,
+            String appId) {
+        audit(new AuditEvent("credential.end_user_assertion_rejected", "platform", Instant.now(),
                 Map.of("path", String.valueOf(request.getRequestURI()), "appId", String.valueOf(appId),
                         "reason", reason)));
         try {

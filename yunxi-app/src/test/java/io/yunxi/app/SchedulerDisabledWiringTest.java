@@ -15,7 +15,8 @@ import org.springframework.test.context.TestPropertySource;
 @SpringBootTest
 @TestPropertySource(properties = {
         "yunxi.security.user-name=admin",
-        "yunxi.security.user-password=test-secret"
+        "yunxi.security.user-password=test-secret",
+        "yunxi.security.reset-admin-credential=true"
 })
 class SchedulerDisabledWiringTest {
 
@@ -35,6 +36,6 @@ class SchedulerDisabledWiringTest {
     @Test
     void disabledContextHasNoQuartzSchedulerBean() {
         assertEquals(0, context.getBeanNamesForType(org.quartz.Scheduler.class).length,
-                "关闭时不得要求 Quartz / MySQL / QRTZ_* 表存在");
+                "关闭时不得要求 Quartz / PostgreSQL / QRTZ_* 表存在");
     }
 }

@@ -123,6 +123,32 @@
             <groupId>io.agentscope</groupId>
             <artifactId>agentscope-admin-spring-boot-starter</artifactId>
         </dependency>
+        <!-- Durable 统一执行内核：starter 提供 servlet Web 端点装配；
+             JDBC starter 提供框架原生 PostgresBackend / LocalBackend；runtime 与 AgentScope adapter
+             由上方 starter 传递，此处显式声明消费端编译期依赖（版本全部由 agentscope-bom 锁定）。 -->
+        <dependency>
+            <groupId>io.agentscope</groupId>
+            <artifactId>agentscope-durable-webmvc-spring-boot-starter</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.agentscope</groupId>
+            <artifactId>agentscope-extensions-durable-jdbc</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.agentscope</groupId>
+            <artifactId>agentscope-durable-runtime</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.agentscope</groupId>
+            <artifactId>agentscope-durable-adapter-harness-agentscope</artifactId>
+        </dependency>
+        <!-- PostgreSQL JDBC 驱动：Durable 集群后端独立连接池与 Quartz JDBC JobStore 共用。
+             版本由 Spring Boot parent 管理，凭证走外部配置；runtime 作用域同时覆盖测试 classpath。 -->
+        <dependency>
+            <groupId>org.postgresql</groupId>
+            <artifactId>postgresql</artifactId>
+            <scope>runtime</scope>
+        </dependency>
         <!-- A2A 目前仅提供 server 库（无独立 web starter）：AgentScopeA2aServer + JSON-RPC 传输，
              yunxi 在自身 Web 容器同端口以 /a2a/{agentId} 路径暴露，复用框架 AgentRegistryService 发布 AgentCard。 -->
         <dependency>
@@ -158,13 +184,6 @@
             <groupId>com.xuxueli</groupId>
             <artifactId>xxl-job-core</artifactId>
         </dependency>
-        <!-- JDBC JobStore 后端所需驱动；版本由 Spring Boot parent 管理，凭证走外部配置。
-             runtime 作用域同时覆盖测试 classpath。 -->
-        <dependency>
-            <groupId>com.mysql</groupId>
-            <artifactId>mysql-connector-j</artifactId>
-            <scope>runtime</scope>
-        </dependency>
         <!-- Quartz JDBC JobStore 默认连接池提供器为 C3p0PoolingConnectionProvider；
              quartz 将 c3p0 声明为 provided（不传递），缺省不进消费模块 classpath，
              会导致生产 JDBC 存储或测试启动 Quartz 时抛
@@ -199,7 +218,7 @@
         </dependency>
         <!-- 企业微信同构于钉钉：经 ChannelManager 接入 AgentScope-Java 原生 WeComChannel，
              收敛到统一 HarnessGateway；框架 WeComCallbackController 提供回调端点，yunxi 显式声明其 Bean。
-             版本钉 2.0.4（与 dingtalk 的 2.1.0-BETA1 跨版本，由根 pom 统一锁定）；已验证可编译且回调端点可用，
+             版本由 AgentScope BOM 统一锁定；已验证可编译且回调端点可用，
              企微默认关闭不触达执行路径。 -->
         <dependency>
             <groupId>io.agentscope</groupId>
@@ -207,7 +226,7 @@
         </dependency>
         <!-- 飞书同构于钉钉 / 企业微信：经 ChannelManager 接入 AgentScope-Java 原生 FeishuChannel，
              收敛到统一 HarnessGateway；框架 FeishuCallbackController 提供回调端点，yunxi 显式声明其 Bean。
-             版本钉 2.0.4（与 dingtalk 的 2.1.0-BETA1 跨版本，由根 pom 统一锁定）；已验证可编译且回调端点可用，
+             版本由 AgentScope BOM 统一锁定；已验证可编译且回调端点可用，
              飞书默认关闭不触达执行路径。
              飞书 FeishuAccessTokenProvider 运行时经 Spring WebClient 拉取 access_token，复用上方已引入的 spring-webflux。 -->
         <dependency>
@@ -216,7 +235,7 @@
         </dependency>
         <!-- GitHub 同构于钉钉 / 企业微信 / 飞书：经 ChannelManager 接入 AgentScope-Java 原生 GitHubChannel，
              收敛到统一 HarnessGateway；框架 GitHubWebhookController 提供 webhook 端点，yunxi 显式声明其 Bean。
-             版本钉 2.0.4（与 dingtalk 的 2.1.0-BETA1 跨版本，由根 pom 统一锁定）；已验证可编译且 webhook 端点可用，
+             版本由 AgentScope BOM 统一锁定；已验证可编译且 webhook 端点可用，
              GitHub 默认关闭不触达执行路径。
              GitHub 出站（评论回写）经 Spring WebClient，复用上方已引入的 spring-webflux。 -->
         <dependency>
@@ -225,7 +244,7 @@
         </dependency>
         <!-- GitLab 同构于钉钉 / 企业微信 / 飞书 / GitHub：经 ChannelManager 接入 AgentScope-Java 原生 GitLabChannel，
              收敛到统一 HarnessGateway；框架 GitLabWebhookController 提供 webhook 端点，yunxi 显式声明其 Bean。
-             版本钉 2.0.4（与 dingtalk 的 2.1.0-BETA1 跨版本，由根 pom 统一锁定）；已验证可编译且 webhook 端点可用，
+             版本由 AgentScope BOM 统一锁定；已验证可编译且 webhook 端点可用，
              GitLab 默认关闭不触达执行路径。
              GitLab 出站（评论回写）与启动期 bot 身份解析均经 Spring WebClient，复用上方已引入的 spring-webflux。 -->
         <dependency>
@@ -236,7 +255,7 @@
              （无 HTTP 入站端点，故 SecurityConfig 无需放行）。凭据为 iLink botToken（固定凭据，非扫码登录），
              经 WeixinCredentialProvider.fixed 注入；状态持久化由 yunxi 自实现 RedisWeixinStateStore 负责
              （复用平台全局 RedisConnectionFactory，重启可恢复 cursor / lease / inbox / context token）。
-             版本钉 2.0.4（与 dingtalk 的 2.1.0-BETA1 跨版本，由根 pom 统一锁定）。Weixin 长轮询与启动期出站
+             版本由 AgentScope BOM 统一锁定。Weixin 长轮询与启动期出站
              均经 Spring WebClient，复用下方已引入的 spring-webflux。 -->
         <dependency>
             <groupId>io.agentscope</groupId>

@@ -16,8 +16,8 @@ import org.springframework.stereotype.Component;
 /**
  * 本实例向 Nacos 注册（携带 {@code baseUrl} metadata，供跨实例转发寻址）。
  *
- * <p>实例身份经 {@link InstanceIdentity}（与 aistio fallback 同款的 {@code app-host-port}）。
- * {@code baseUrl} 优先取 {@code yunxi.aistio.base-url}，否则推导 {@code http://{host}:{port}}（与
+ * <p>实例身份经 {@link InstanceIdentity} 计算 {@code app-host-port}。
+ * {@code baseUrl} 优先取 {@code yunxi.shard.base-url}，否则推导 {@code http://{host}:{port}}（与
  * {@link InstanceIdentity} 的 host 解析同源）。本实例在 Spring 上下文就绪后经 {@link #run(ApplicationArguments)}
  * 自动注册（此前 register() 无调用点，cluster 下 Nacos 服务永远为空、分片降级为单例环却不告警）；
  * 进程退出由 {@link #destroy()}（DisposableBean）触发优雅下线，使其他实例经订阅增量刷新哈希环。</p>
@@ -46,7 +46,7 @@ public class ShardInstanceRegistrar implements ApplicationRunner, DisposableBean
     public ShardInstanceRegistrar(NamingService namingService,
                                   InstanceIdentity identity,
                                   @Value("${yunxi.shard.service-name:yunxi-runtime}") String serviceName,
-                                  @Value("${yunxi.aistio.base-url:}") String configuredBaseUrl,
+                                  @Value("${yunxi.shard.base-url:}") String configuredBaseUrl,
                                   @Value("${yunxi.shard.self-ip:}") String configuredIp,
                                   @Value("${yunxi.shard.self-port:${server.port:8080}}") int port) {
         this.namingService = namingService;

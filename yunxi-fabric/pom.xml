@@ -13,9 +13,7 @@
     <artifactId>yunxi-fabric</artifactId>
     <name>yunxi-fabric</name>
     <description>
-        aistio 控制面 / 数据面接入（AistioConnector）、框架适配桥（YunxiFrameworkAdapter）
-        与分布式运行时后端接线（DistributedRuntimeConfig + SessionTurnGateWiring）。
-        仅本平面依赖 AgentScope-Java 的 aistio 扩展。
+        分布式运行时后端接线（DistributedRuntimeConfig + SessionTurnGateWiring）与跨实例底座。
     </description>
 
     <dependencies>
@@ -42,10 +40,6 @@
         <dependency>
             <groupId>io.agentscope</groupId>
             <artifactId>agentscope-harness</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>io.agentscope</groupId>
-            <artifactId>agentscope-extensions-controlplane</artifactId>
         </dependency>
         <dependency>
             <groupId>io.agentscope</groupId>

@@ -22,8 +22,10 @@ import io.yunxi.definition.AgentSpecValidator;
 import io.yunxi.definition.DefaultAgentSpecValidator;
 import io.yunxi.fabric.InMemoryDistributedRuntimeConfig;
 import io.yunxi.fabric.CrossInstanceEventBus;
+import io.yunxi.fabric.InProcessMessageBus;
 import io.yunxi.fabric.RedisDistributedRuntimeConfig;
 import io.yunxi.fabric.RedisMessageBus;
+import io.yunxi.fabric.RedisSessionTurnGate;
 import io.yunxi.ingress.A2uiStreamProcessor;
 import io.yunxi.ingress.ConversationController;
 import io.yunxi.ingress.IngressGateway;
@@ -31,15 +33,18 @@ import io.yunxi.ingress.MacroDslStreamProcessor;
 import io.yunxi.ingress.ProtocolAdapter;
 import io.yunxi.ingress.WebProtocolAdapter;
 import io.yunxi.app.mcp.McpNacosProperties;
-import io.yunxi.app.config.ConfigCenterMysqlProperties;
+import io.yunxi.app.config.ConfigCenterPostgresProperties;
 import io.yunxi.app.config.IdentityProperties;
 import io.yunxi.app.config.JdbcBackedConfigCenter;
+import io.yunxi.app.config.ModelCatalogRegistryBridge;
+import io.yunxi.app.config.ModelCatalogSeeder;
+import io.yunxi.app.config.ModelCatalogSnapshot;
+import io.yunxi.app.config.ModelCatalogTenantModelResolver;
 import io.yunxi.app.config.ResilienceProperties;
 import io.yunxi.runtime.tenant.HeaderIdentityResolver;
 import io.yunxi.runtime.tenant.JwtIdentityResolver;
 import io.yunxi.runtime.tenant.TenantIdentityResolver;
 import io.yunxi.app.config.TenantProperties;
-import io.yunxi.app.config.TenantQuotaProperties;
 import io.yunxi.app.shard.AgentShardResolver;
 import io.yunxi.app.shard.AgentForwardingRouter;
 import io.yunxi.app.shard.AllOwnsShardResolver;
@@ -58,7 +63,6 @@ import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.yunxi.observability.AuditSink;
 import io.yunxi.observability.InMemoryAuditSink;
-import io.yunxi.observability.InMemoryTraceStore;
 import io.yunxi.observability.MetricRegistry;
 import io.yunxi.observability.MicrometerMetricRegistry;
 import io.yunxi.observability.TraceStore;
@@ -88,6 +92,7 @@ import io.yunxi.runtime.RuntimeAgentCatalog;
 import io.yunxi.runtime.MuseToolRegistrar;
 import io.yunxi.runtime.ProtocolUserIdResolver;
 import io.agentscope.harness.agent.gateway.HarnessGateway;
+import io.agentscope.harness.agent.gateway.SessionTurnGate;
 import io.yunxi.app.im.YunxiChannelRuntimeContextResolver;
 import io.yunxi.runtime.middleware.ChatAuditMiddleware;
 import io.yunxi.runtime.middleware.HitlMiddleware;
@@ -113,7 +118,6 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -128,73 +132,108 @@ import org.springframework.context.annotation.Import;
  * 框架协议层 {@link AguiAgentRegistry}（进程内单例 Agent 真相源），经 {@link AgentLookup} 供执行门面与各协议读取，
  * yunxi 不维护第二份 Agent 注册表。</p>
  *
- * <p>本配置只承接默认（内存 / 单机）实现；生产形态下的 Redis 后端、aistio 接入、真实模型工厂等通过覆盖对应 Bean 注入。</p>
+ * <p>本配置只承接默认（内存 / 单机）实现；生产形态下的 Redis 后端、真实模型工厂等通过覆盖对应 Bean 注入。</p>
  */
 @Configuration
 @Import({IntentEngineConfiguration.class})
 @EnableScheduling
-@EnableConfigurationProperties({ModelProperties.class, McpNacosProperties.class, MemoryProperties.class, ConfigCenterMysqlProperties.class, IdentityProperties.class, TenantProperties.class, TenantQuotaProperties.class, ResilienceProperties.class})
+@EnableConfigurationProperties({ModelProperties.class, McpNacosProperties.class, MemoryProperties.class, ConfigCenterPostgresProperties.class, IdentityProperties.class, TenantProperties.class, ResilienceProperties.class})
 public class RuntimeConfiguration {
 
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(RuntimeConfiguration.class);
 
     /**
-     * 配置中心单一接线点：按 {@code yunxi.config.backend} 三选一，保证全局唯一 ConfigCenter Bean。
+     * 配置中心单一接线点：按 {@code yunxi.config.backend} 选择实现，保证全局唯一 ConfigCenter Bean。
      *
-     * <ul>
-     *   <li>{@code mysql}（推荐）：MySQL 权威 + 内存镜像，连接参数复用 MYSQL_* 环境变量（与调度库同源）；</li>
-     * <p><b>生产只有一个真相源：MySQL</b>。不存在后端开关——配置项 {@code yunxi.config.backend}
-     * 显式传 nacos/memory 会 fail-fast，装配路径无条件走 MySQL，
-     * 避免出现多个 ConfigCenter 实现导致定义与租户状态双份真相。进程内实现仅测试代码直接 new，
-     * 不在生产装配路径上。
+     * <p><b>生产只有一个真相源：PostgreSQL</b>。配置项 {@code yunxi.config.backend} 显式传
+     * nacos/memory/mysql 会 fail-fast，装配路径无条件走 PostgreSQL，避免出现多个 ConfigCenter 实现
+     * 导致定义与租户状态双份真相。进程内实现仅测试代码直接 new，不在生产装配路径上。
      *
-     * <p>集群失效广播经 {@link CrossInstanceEventBus} 扇出，standalone 下 bus 为 null 自动跳过。
+     * <p>失效广播经 {@link CrossInstanceEventBus} 扇出：cluster 走 Redis，standalone 走进程内传输；
+     * 裸上下文装配未提供事件门面时跳过。
      */
     /**
-     * ConfigCenter 与审计共享的 MySQL 连接池；@Primary 使按类型注入的既有消费方
+     * ConfigCenter 与审计共享的 PostgreSQL 连接池；@Primary 使按类型注入的既有消费方
      * （如 JdbcJevDecisionWriter）在 skillStoreDataSource 也启用时仍能确定目标。
      */
     @Bean
     @org.springframework.context.annotation.Primary
-    public javax.sql.DataSource configCenterDataSource(ConfigCenterMysqlProperties mysqlProps) {
-        if (mysqlProps.getJdbcUrl() == null || mysqlProps.getJdbcUrl().isBlank()) {
+    public javax.sql.DataSource configCenterDataSource(ConfigCenterPostgresProperties postgresProps) {
+        if (postgresProps.getJdbcUrl() == null || postgresProps.getJdbcUrl().isBlank()) {
             throw new IllegalStateException(
-                    "未配置 MYSQL_JDBC_URL：ConfigCenter 无法连接 MySQL 权威库");
+                    "未配置 POSTGRES_JDBC_URL：ConfigCenter 无法连接 PostgreSQL 权威库");
         }
         com.zaxxer.hikari.HikariConfig hikari = new com.zaxxer.hikari.HikariConfig();
-        hikari.setJdbcUrl(mysqlProps.getJdbcUrl());
-        hikari.setUsername(mysqlProps.getJdbcUser());
-        hikari.setPassword(mysqlProps.getJdbcPassword());
-        hikari.setDriverClassName("com.mysql.cj.jdbc.Driver");
+        hikari.setJdbcUrl(postgresProps.getJdbcUrl());
+        hikari.setUsername(postgresProps.getJdbcUser());
+        hikari.setPassword(postgresProps.getJdbcPassword());
+        hikari.setDriverClassName("org.postgresql.Driver");
         hikari.setPoolName("yunxi-config-center-pool");
         hikari.setMaximumPoolSize(4);
         return new com.zaxxer.hikari.HikariDataSource(hikari);
     }
 
     /**
-     * 配置中心 bean：按 {@code yunxi.config.backend} 选择实现（当前仅 mysql）。
-     * 生产实现读 MySQL 并维护本实例内存镜像，写后经事件总线广播失效；总线不可达时 fail-open。
+     * 配置中心 bean：按 {@code yunxi.config.backend} 选择实现（当前仅 postgres）。
+     * 生产实现读 PostgreSQL 并维护本实例内存镜像，写后经事件总线广播失效；总线不可达时 fail-open。
      */
     @Bean
     public ConfigCenter configCenter(
-            @Value("${yunxi.config.backend:mysql}") String backend,
-            ConfigCenterMysqlProperties mysqlProps,
+            @Value("${yunxi.config.backend:postgres}") String backend,
+            ConfigCenterPostgresProperties postgresProps,
             javax.sql.DataSource configCenterDataSource,
             ObjectProvider<CrossInstanceEventBus> eventBusProvider,
             ConfigRevisionGate revisionGate) {
-        String mode = backend == null ? "mysql" : backend.trim().toLowerCase();
-        if (!"mysql".equals(mode)) {
+        String mode = backend == null ? "postgres" : backend.trim().toLowerCase();
+        if (!"postgres".equals(mode)) {
             throw new IllegalStateException(
-                    "yunxi.config.backend 只支持 mysql（唯一真相源），收到=" + backend);
+                    "yunxi.config.backend 只支持 postgres（唯一真相源），收到=" + backend);
         }
         CrossInstanceEventBus bus = eventBusProvider.getIfAvailable();
         JdbcBackedConfigCenter center = new JdbcBackedConfigCenter(
-                configCenterDataSource, bus, mysqlProps.getTablePrefix(), revisionGate);
-        // 订阅其它实例的失效广播：从共享库重读镜像（最终一致）；standalone 下 bus 为 null 自动跳过。
+                configCenterDataSource, bus, postgresProps.getTablePrefix(), revisionGate);
+        // 订阅失效广播：从共享库重读镜像（最终一致）；standalone 经进程内事件门面同样订阅。
         center.subscribeInvalidation();
-        log.info("[ConfigCenter] 已装配 MySQL 唯一真相源：table={} 失效广播={}",
-                mysqlProps.getTablePrefix() + "config", bus != null ? "启用" : "关闭（单实例）");
+        log.info("[ConfigCenter] 已装配 PostgreSQL 唯一真相源：table={} 失效广播={}",
+                postgresProps.getTablePrefix() + "config",
+                bus != null ? "启用" : "无事件总线（裸上下文装配）");
         return center;
+    }
+
+    /**
+     * 模型目录首启播种：ConfigCenter 目录为空时把 models.yml 目录段写入共享真相源（升级兼容），
+     * 库中已有条目时忽略 yml（管理端成为唯一维护入口）。随 ConfigCenter 装配立即执行一次。
+     */
+    @Bean
+    public ModelCatalogSeeder modelCatalogSeeder(ConfigCenter configCenter, ModelProperties modelProperties) {
+        ModelCatalogSeeder seeder = new ModelCatalogSeeder(configCenter, modelProperties);
+        seeder.seedIfNeeded();
+        return seeder;
+    }
+
+    /**
+     * 模型目录运行时快照：构造期装载一次，读路径零触达 ConfigCenter；失效广播驱动重载，
+     * 失败 WARN 沿用旧快照。供模型翻译层与逐调用路由消费。
+     */
+    @Bean
+    public ModelCatalogSnapshot modelCatalogSnapshot(
+            ConfigCenter configCenter, ObjectProvider<CrossInstanceEventBus> eventBusProvider) {
+        return new ModelCatalogSnapshot(configCenter, eventBusProvider.getIfAvailable());
+    }
+
+    /**
+     * 模型目录框架翻译层：自定义条目注册为框架创建上下文（组合身份），配置变更随快照重载联动
+     * 重注册（旋转换代热生效）。模型实例解析唯一真相源仍是框架 ModelRegistry。
+     */
+    @Bean
+    public ModelCatalogRegistryBridge modelCatalogRegistryBridge(ModelCatalogSnapshot snapshot) {
+        return new ModelCatalogRegistryBridge(snapshot);
+    }
+
+    /** 租户绑定解析器：逐调用路由点读绑定快照（TenantContext 租户），绑定优先、未绑定回落。 */
+    @Bean
+    public ModelCatalogTenantModelResolver modelCatalogTenantModelResolver(ModelCatalogSnapshot snapshot) {
+        return new ModelCatalogTenantModelResolver(snapshot);
     }
 
     /** 默认内存版 MCP 目录。跨 Agent 共享底层 MCP 客户端连接（clientCache），消灭 N×S 连接爆炸。 */
@@ -231,11 +270,14 @@ public class RuntimeConfiguration {
     @Bean
     public ModelRoutingPolicy modelRoutingPolicy(
             ModelProperties modelProperties,
-            ObjectProvider<FineRankingScorer> fineRankingScorer) {
+            ObjectProvider<FineRankingScorer> fineRankingScorer,
+            ModelCatalogTenantModelResolver tenantModelResolver) {
         // 模型路由全部外部化到 application.yml 的 yunxi.models（catalog / routing / defaults），
         // 代码中不再出现具体模型名；未来新增模型或切换默认模型只需改配置。
+        // 租户绑定解析在 route() 内完成：绑定优先，未绑定/空租户回落静态路由（零行为变化）。
         return new ConfigurableModelRoutingPolicy(
-                modelProperties, fineRankingScorer.getIfAvailable(RuleBasedFineRankingScorer::new));
+                modelProperties, fineRankingScorer.getIfAvailable(RuleBasedFineRankingScorer::new),
+                tenantModelResolver);
     }
 
     /**
@@ -388,14 +430,29 @@ public class RuntimeConfiguration {
     }
 
     /**
-     * standalone（开发/演示）轨迹存储：内存版（保留插入序，供按时间回放）。
-     * cluster 模式由 {@code RedisTraceStore} 提供集群共享实现，互斥装配。
+     * 轨迹存储的唯一生产实现：PostgreSQL 落库（与 ConfigCenter / 审计 / 调度记录共用连接池，同库同拓扑）。
+     * 数据库是集群共享真相源：standalone 与 cluster 同一实现，不按模式切换，杜绝内存/Redis 残留实现
+     * 造成双真相。表名由配置白名单校验，表由部署期 SQL 脚本创建；standalone 也写库。
      */
     @Bean
-    @org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
-            name = "yunxi.cluster.mode", havingValue = "standalone", matchIfMissing = true)
-    public TraceStore traceStore() {
-        return new InMemoryTraceStore();
+    public TraceStore traceStore(
+            @org.springframework.beans.factory.annotation.Qualifier("configCenterDataSource")
+            javax.sql.DataSource dataSource,
+            @org.springframework.beans.factory.annotation.Value(
+                    "${yunxi.trace.table:yunxi_trace}") String table) {
+        return new io.yunxi.app.observability.JdbcTraceStore(dataSource, table);
+    }
+
+    /**
+     * 轨迹保留期清理：按天删除超过保留期的轨迹行，防止 {@code yunxi_trace} 随调用次数无界增长。
+     * {@code yunxi.trace.retention-days<=0} 表示禁用。
+     */
+    @Bean
+    public io.yunxi.app.observability.TraceRetentionCleaner traceRetentionCleaner(
+            TraceStore traceStore,
+            @org.springframework.beans.factory.annotation.Value(
+                    "${yunxi.trace.retention-days:30}") int retentionDays) {
+        return new io.yunxi.app.observability.TraceRetentionCleaner(traceStore, retentionDays);
     }
 
     /**
@@ -426,7 +483,6 @@ public class RuntimeConfiguration {
             SessionToolGroupRegistry sessionToolGroupRegistry, TenantQuotaMiddleware tenantQuotaMiddleware,
             ResilienceProperties resilienceProperties,
             io.yunxi.runtime.middleware.ResilienceState resilienceState,
-            ConfigCenter configCenter,
             TenantAccessGuard tenantAccessGuard,
             org.springframework.beans.factory.ObjectProvider<OpenTelemetry> traceIngestOpenTelemetry,
             ObjectProvider<io.yunxi.runtime.jev.JevGovernanceMiddleware> jevGovernanceMiddleware) {
@@ -452,9 +508,8 @@ public class RuntimeConfiguration {
                 ingestOtel != null ? new OtelTracingMiddleware(ingestOtel) : new OtelTracingMiddleware(),
                 new InvocationMetricsMiddleware(metricRegistry),
                 new HitlMiddleware(auditSink, metricRegistry),
-                // 调用者策略门（order=100 先于其余中间件）：数据驱动的 allow/deny/ask 清单 + 参数级规则，
-                // 策略存配置平面（kind=caller_policy），无策略调用者完全透传、零行为变化。
-                new io.yunxi.runtime.middleware.CallerPolicyMiddleware(configCenter, auditSink),
+                // 调用者策略门已下沉到框架 Toolkit 层 CallerPolicyInterceptor（AgentConfigurer 装配），
+                // 此处不再挂 onActing 中间件——避免判定双实现。
                 // 集群是唯一形态：限流/熔断状态由 RedisResilienceState 单一真相支撑，无进程内兜底。
                 new ResilienceMiddleware(metricRegistry, auditSink, modelRoutingPolicy, resilienceThresholds,
                         resilienceState),
@@ -467,7 +522,7 @@ public class RuntimeConfiguration {
 
     /**
      * 集群模式运行时后端：{@code yunxi.cluster.mode=cluster} 时装配 Redis 分布式后端，
-     * 启用跨实例 CAS 与会话轮次跨副本互斥。纯配置驱动，无需改程序源码。
+     * 启用跨实例 CAS。纯配置驱动，无需改程序源码。
      */
     @Bean
     @ConditionalOnProperty(name = "yunxi.cluster.mode", havingValue = "cluster")
@@ -480,10 +535,22 @@ public class RuntimeConfiguration {
     }
 
     /**
+     * 跨实例 keyed 租约锁（cluster 模式）：MUSE 技能演进等离线批处理按键互斥，
+     * 防多副本 last-write-wins 覆盖。复用全局 Lettuce 工厂与集群 key-prefix；
+     * 仅 cluster 模式装配，standalone 下 MUSE 演进无跨实例互斥需求，锁缺失时消费方安全降级。
+     */
+    @Bean(destroyMethod = "shutdown")
+    @ConditionalOnProperty(name = "yunxi.cluster.mode", havingValue = "cluster")
+    public SessionTurnGate crossInstanceKeyedLeaseLock(
+            StringRedisTemplate redisTemplate,
+            @Value("${yunxi.cluster.key-prefix:yunxi:}") String keyPrefix) {
+        return new RedisSessionTurnGate(redisTemplate, keyPrefix);
+    }
+
+    /**
      * 跨实例事件总线后端（cluster 模式）。复用全局 Lettuce 工厂与集群同一 key-prefix，和
      * RedisDistributedRuntimeConfig 同源共享命名空间，不私建 Redis 连接。
-     * 仅 cluster 模式装配：standalone 无此 bean，AgentConfigurer / YunxiAgentBuilderSupplier
-     * 经 ObjectProvider 安全跳过，agent 仍可布建（fail-open，主流程不阻断）。
+     * 仅 cluster 模式装配 Redis 后端；standalone 使用进程内瞬时广播后端，不依赖 Redis。
      */
     @Bean
     @ConditionalOnProperty(name = "yunxi.cluster.mode", havingValue = "cluster")
@@ -495,13 +562,29 @@ public class RuntimeConfiguration {
 
     /**
      * 跨实例业务事件总线门面（cluster 模式）。封装 {@code clusterMessageBus}（Redis pub/sub），
-     * 提供强类型事件发布 / 订阅与 JSON 路由（事件契约见 {@link CrossInstanceEvent}）。仅 cluster 模式
-     * 装配：standalone 无此 bean，订阅方经 ObjectProvider 安全跳过（fail-open）。
+     * 提供强类型事件发布 / 订阅与 JSON 路由（事件契约见 {@link CrossInstanceEvent}）。standalone 由
+     * {@link #standaloneCrossInstanceEventBus(InProcessMessageBus)} 提供同一契约的进程内门面。
      */
     @Bean
     @ConditionalOnProperty(name = "yunxi.cluster.mode", havingValue = "cluster")
     public CrossInstanceEventBus crossInstanceEventBus(RedisMessageBus clusterMessageBus) {
         return new CrossInstanceEventBus(clusterMessageBus);
+    }
+
+    /**
+     * 单机（默认）瞬时广播后端：进程内投递，不依赖 Redis。删除 Agent 等事件在发布时即可被本进程订阅方收到。
+     */
+    @Bean
+    @ConditionalOnProperty(name = "yunxi.cluster.mode", havingValue = "standalone", matchIfMissing = true)
+    public InProcessMessageBus standaloneMessageBus() {
+        return new InProcessMessageBus();
+    }
+
+    /** 单机事件门面：与 cluster 共用 {@link CrossInstanceEventBus} 契约，仅底层传输不同。 */
+    @Bean
+    @ConditionalOnProperty(name = "yunxi.cluster.mode", havingValue = "standalone", matchIfMissing = true)
+    public CrossInstanceEventBus standaloneCrossInstanceEventBus(InProcessMessageBus standaloneMessageBus) {
+        return new CrossInstanceEventBus(standaloneMessageBus);
     }
 
     /**
@@ -603,7 +686,6 @@ public class RuntimeConfiguration {
             List<MiddlewareBase> protocolAgnosticMiddlewares,
             List<MuseToolRegistrar> museToolRegistrars,
             List<RagToolRegistrar> ragToolRegistrars,
-            ApplicationEventPublisher applicationEventPublisher,
             List<AgentBuildContributor> agentBuildContributors,
             SessionToolGroupRegistry sessionToolGroupRegistry,
             PermissionTemplateResolver permissionTemplateResolver,
@@ -619,7 +701,6 @@ public class RuntimeConfiguration {
                 protocolAgnosticMiddlewares,
                 museToolRegistrars,
                 ragToolRegistrars,
-                applicationEventPublisher,
                 agentBuildContributors,
                 sessionToolGroupRegistry,
                 permissionTemplateResolver,
@@ -650,18 +731,16 @@ public class RuntimeConfiguration {
 
     /**
      * 统一网关核心（AgentScope-Java HarnessGateway）：web / Chat Completions 执行门面经其 runStream 驱动 Agent。
-     * 身份与富化经 {@code ChannelRuntimeContextResolver}（yunxi 实现 YunxiChannelRuntimeContextResolver）收口，
-     * 会话轮次闸门经 {@code setSessionTurnGate} 注入（与 AG-UI 适配器共用同一分布式后端闸门，保证跨协议互斥）；
+     * 身份与富化经 {@code ChannelRuntimeContextResolver}（yunxi 实现 YunxiChannelRuntimeContextResolver）收口；
      * Agent 真相源由 AgentProvisioner 在布建期经 {@code registerAgent} 统一注册进本网关 agentRegistry。
+     * 轮次串行化由 Durable 执行内核的 lease/fencing 承载，网关不再装配会话轮次闸门。
      */
     @Bean
-    public HarnessGateway harnessGateway(ObjectProvider<YunxiChannelRuntimeContextResolver> resolver,
-                                         DistributedRuntimeConfig distributedRuntimeConfig) {
+    public HarnessGateway harnessGateway(ObjectProvider<YunxiChannelRuntimeContextResolver> resolver) {
         // 解析器在完整应用上下文由 @Component 扫描提供；独立装配图（如 ReactorWiringTest 仅注册本配置类、
         // 无组件扫描）场景下回退到直接构造，保证 Bean 可创建、runStream 路径可装配。
         HarnessGateway gw = HarnessGateway.create();
         gw.setRuntimeContextResolver(resolver.getIfAvailable(YunxiChannelRuntimeContextResolver::new));
-        gw.setSessionTurnGate(distributedRuntimeConfig.sessionTurnGate());
         return gw;
     }
 
@@ -701,8 +780,11 @@ public class RuntimeConfiguration {
      * TenantAgentAllocationService 拦截。
      */
     @Bean
-    public DefaultExecutionFacade executionFacade(HarnessGateway harnessGateway) {
-        return new DefaultExecutionFacade(harnessGateway);
+    public DefaultExecutionFacade executionFacade(HarnessGateway harnessGateway, ConfigCenter configCenter) {
+        // 定义存在性谓词兜底框架网关无 unregister：已删 Agent 仍留在网关注册表时，
+        // 执行期按配置中心真相源拒绝，阻断 web / Chat Completions 对已删 Agent 的调用。
+        return new DefaultExecutionFacade(harnessGateway,
+                id -> configCenter.containsAgentSpec(id) || configCenter.findRuntimeAgent(id).isPresent());
     }
 
     /**
@@ -804,14 +886,15 @@ public class RuntimeConfiguration {
     }
 
     /**
-     * 租户配额中间件（协议无关横切闸门）：按租户维度强制执行每日请求数与并发会话数配额。
+     * 租户配额中间件（协议无关横切闸门）：按租户与用户两个维度强制执行每日请求数、并发会话数与
+     * 每日 token 配额。配额覆盖唯一来源是 ConfigCenter（管理端写入、PostgreSQL 持久化）；
      * 复用平台全局 {@code StringRedisTemplate}（经 {@code ObjectProvider} 取用，无 Redis 时 fail-open）；
      * 挂入 {@code protocolAgnosticMiddlewares} 单一接线点，四协议统一生效。
      */
     @Bean
-    public TenantQuotaMiddleware tenantQuotaMiddleware(TenantQuotaProperties properties,
+    public TenantQuotaMiddleware tenantQuotaMiddleware(ConfigCenter configCenter,
             ObjectProvider<StringRedisTemplate> redisTemplateProvider) {
-        return new TenantQuotaMiddleware(properties, redisTemplateProvider);
+        return new TenantQuotaMiddleware(configCenter, redisTemplateProvider);
     }
 
     /** A2UI 流末分流器（传输层）：无配置态，仅在正文含哨兵块时动作。 */

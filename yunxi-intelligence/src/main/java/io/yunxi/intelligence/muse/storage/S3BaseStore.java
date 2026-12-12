@@ -232,9 +232,9 @@ public class S3BaseStore implements BaseStore {
         s3Client.deleteObject(b -> b.bucket(bucketName).key(versionObjectKey(namespace, key)));
     }
 
-    /** S3 对象存储天然支持跨节点共享，会话存储原子性由上层单写者闸门保证。 */
+    /** S3 对象存储天然支持跨节点共享，日志存储原子性由上层单写者闸门保证。 */
     @Override
-    public boolean supportsAtomicSessionStorage() {
+    public boolean supportsAtomicJournalStorage() {
         return false;
     }
 

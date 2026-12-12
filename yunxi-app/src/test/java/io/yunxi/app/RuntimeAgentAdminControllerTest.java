@@ -1,27 +1,34 @@
 package io.yunxi.app;
 
 import static org.hamcrest.Matchers.containsString;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import io.yunxi.app.AgentProvisioner;
 import io.yunxi.app.admin.RuntimeAgentAdminController;
 import io.yunxi.definition.AgentSpec;
+import io.yunxi.definition.CapabilityFragmentRef;
 import io.yunxi.definition.RuntimeAgentDefinition;
 import io.yunxi.definition.RuntimeAgentVersion;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 /** 在线 Agent 定义 YAML 只读端点契约测试。 */
 class RuntimeAgentAdminControllerTest {
 
-    private static final String AGENT_ID = "runtime:tenant-a:helper";
+    private static final String AGENT_ID = "runtime.tenant-a.helper";
 
     private RuntimeAgentCatalogStub catalog;
     private MockMvc mockMvc;
@@ -35,13 +42,35 @@ class RuntimeAgentAdminControllerTest {
     }
 
     @Test
+    void deriveBindsCapabilityFragmentRefsFromHttpBody() throws Exception {
+        when(catalog.catalog.derive(any())).thenReturn(definition("draft", 0));
+
+        mockMvc.perform(post("/v1/admin/runtime-agents/derive")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"templateAgentId":"template-1","tenantId":"tenant-a",
+                                 "localName":"helper","createdBy":"admin",
+                                 "skills":["s1"],
+                                 "fragmentRefs":[{"fragmentId":"read-only","version":2}]}
+                                """))
+                .andExpect(status().isOk());
+
+        ArgumentCaptor<io.yunxi.runtime.RuntimeAgentCatalog.DeriveRequest> captured =
+                ArgumentCaptor.forClass(io.yunxi.runtime.RuntimeAgentCatalog.DeriveRequest.class);
+        verify(catalog.catalog).derive(captured.capture());
+        assertEquals(List.of(new CapabilityFragmentRef("read-only", 2)),
+                captured.getValue().fragmentRefs());
+        assertEquals(List.of("s1"), captured.getValue().skills());
+    }
+
+    @Test
     void definitionYaml_returnsCurrentSpec() throws Exception {
         catalog.heads = List.of(definition("current description", 2));
 
         mockMvc.perform(get("/v1/admin/runtime-agents/{agentId}/definition", AGENT_ID))
                 .andExpect(status().isOk())
                 .andExpect(content().contentTypeCompatibleWith("application/x-yaml"))
-                .andExpect(content().string(containsString("agentId: \"runtime:tenant-a:helper\"")))
+                .andExpect(content().string(containsString("agentId: \"runtime.tenant-a.helper\"")))
                 .andExpect(content().string(containsString("description: \"current description\"")));
     }
 
@@ -86,12 +115,12 @@ class RuntimeAgentAdminControllerTest {
     private static RuntimeAgentDefinition definition(String description, int version) {
         return new RuntimeAgentDefinition(AGENT_ID, spec(description),
                 RuntimeAgentDefinition.Status.PUBLISHED, RuntimeAgentDefinition.Source.ONLINE_CREATED,
-                "admin", "tenant-a", version, "2026-12-08T00:00:00Z", "2026-12-08T00:00:00Z");
+                "admin", "tenant-a", version, "2026-12-08T00:00:00Z", "2026-12-08T00:00:00Z", null);
     }
 
     private static RuntimeAgentVersion version(int version, String description) {
         return new RuntimeAgentVersion(AGENT_ID, version, spec(description),
-                RuntimeAgentDefinition.Status.PUBLISHED, "admin", "2026-12-08T00:00:00Z", null);
+                RuntimeAgentDefinition.Status.PUBLISHED, "admin", "2026-12-08T00:00:00Z", null, null);
     }
 
     private static AgentSpec spec(String description) {

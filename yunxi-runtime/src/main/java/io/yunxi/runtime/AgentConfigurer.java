@@ -6,7 +6,6 @@ import io.agentscope.core.state.ConflictPolicy;
 import io.agentscope.core.skill.SkillFilter;
 import io.agentscope.core.skill.repository.ClasspathSkillRepository;
 import io.agentscope.core.skill.repository.GitSkillRepository;
-import io.agentscope.extensions.jdbc.skill.JdbcAgentSkillRepository;
 import io.agentscope.harness.agent.HarnessAgent;
 import io.agentscope.core.middleware.MiddlewareBase;
 import io.agentscope.core.ReActAgent;
@@ -14,6 +13,9 @@ import io.agentscope.core.model.GenerateOptions;
 import io.agentscope.core.model.Model;
 import io.agentscope.core.model.ToolSchema;
 import io.agentscope.core.tool.Toolkit;
+import io.agentscope.core.tool.ToolkitConfig;
+import io.agentscope.core.tool.search.KeywordToolSearchStrategy;
+import io.agentscope.core.tool.search.ToolSearchMiddleware;
 import io.agentscope.harness.agent.DistributedStore;
 import io.agentscope.harness.agent.bus.MessageBus;
 import io.agentscope.harness.agent.memory.MemoryConfig;
@@ -24,19 +26,22 @@ import io.yunxi.capability.McpDirectory;
 import io.yunxi.capability.ConfigurableModelRoutingPolicy;
 import io.yunxi.capability.ModelRoutingPolicy;
 import io.yunxi.capability.RoutedModel;
+import io.yunxi.capability.TaskSignals;
 import io.yunxi.config.ConfigCenter;
-import io.yunxi.config.ResolvedConfig;
 import io.yunxi.definition.AgentSpec;
 import io.yunxi.definition.AgentSpec.SkillMode;
 import io.yunxi.definition.AgentSpecValidator;
 import io.yunxi.definition.TenantStorageMeter;
 import java.nio.file.Path;
+import io.yunxi.runtime.middleware.DurableInvocationContextMiddleware;
 import io.yunxi.runtime.middleware.SessionToolGroupRegistry;
+import io.yunxi.runtime.middleware.YunxiModelRoutingMiddleware;
 import io.yunxi.runtime.permission.DeadToolNameAdvisor;
 import io.yunxi.runtime.permission.PermissionTemplateResolver;
 import io.yunxi.runtime.MemoryProperties;
 import io.yunxi.runtime.rag.RagToolRegistrar;
 import io.yunxi.runtime.sandbox.OptionsDrivenSandboxFilesystemSpec;
+import io.yunxi.runtime.skill.TenantRoutingSkillRepository;
 import io.yunxi.runtime.tenant.TenantAwareDistributedStore;
 import io.yunxi.runtime.tenant.TenantConfig;
 import io.agentscope.harness.agent.filesystem.spec.RemoteFilesystemSpec;
@@ -63,7 +68,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.context.ApplicationEventPublisher;
 
 /**
  * 运行时平面 — 唯一装配点。
@@ -73,7 +77,7 @@ import org.springframework.context.ApplicationEventPublisher;
  *
  * <ol>
  *   <li>校验 {@link AgentSpec}；</li>
- *   <li>经 {@link ConfigCenter} 把配置解析为 {@link ResolvedConfig}；</li>
+ *   <li>经 {@link ConfigCenter} 校验 AgentSpec 定义真相源；</li>
  *   <li>经 {@link ModelRoutingPolicy} 路由模型，并经 {@link ModelFactory} 解析候选模型，再用 {@link FailoverModelProvider} 包成主备；</li>
      *   <li>从能力平面构建 {@link Toolkit}（技能 + 来自唯一 {@link McpDirectory} 的 MCP 客户端
      *       + 经 {@link MuseToolRegistrar} SPI 挂载的 MUSE 自进化元工具
@@ -105,7 +109,7 @@ public class AgentConfigurer {
     private static final Set<String> DEFAULT_TOOLKIT_DENY = Set.of(
             "execute", "write_file", "edit_file", "list_files", "grep_files", "glob_files");
 
-    /** 配置中心，把 AgentSpec 解析为 ResolvedConfig 并提供定义真相源。 */
+    /** 配置中心，AgentSpec 定义的唯一真相源。 */
     private final ConfigCenter configCenter;
     /** MCP 目录，唯一的 MCP 服务器注册真相源，按名解析并构建客户端。 */
     private final McpDirectory mcpDirectory;
@@ -123,8 +127,6 @@ public class AgentConfigurer {
     private final List<MuseToolRegistrar> museToolRegistrars;
     /** RAG 知识库检索工具注册器列表，未启用时为空。 */
     private final List<RagToolRegistrar> ragToolRegistrars;
-    /** 应用事件发布器，装配完成后发布 {@link AgentBuiltEvent}。 */
-    private final ApplicationEventPublisher eventPublisher;
     /** 构建期贡献点列表，供产品平面在 build 前注入横切中间件。 */
     private final List<AgentBuildContributor> buildContributors;
     /** 会话工具组注册表，登记每个 Agent 装载时激活的 MCP 工具组。 */
@@ -154,12 +156,13 @@ public class AgentConfigurer {
     private ObjectProvider<GitSkillRepository> gitSkillRepositoryProvider;
 
     /**
-     * 用户 / MUSE 版本化技能后端：经 {@code yunxi.skill.jdbc.enabled} 接线框架原生
-     * {@link JdbcAgentSkillRepository}（复用调度 MySQL，表结构需预建）。默认关闭（无 bean）。该 bean 为
-     * {@code @Primary AgentSkillRepository}，故 MUSE 的 SkillRefiner 写回落到此处（Git 只读不参与写）。
+     * 用户 / MUSE 版本化技能后端：经 {@code yunxi.skill.jdbc.enabled} 接线
+     * {@link TenantRoutingSkillRepository}，按请求期租户路由到框架 JDBC 原生技能的 namespace scope
+     *（复用调度 MySQL，表结构需预建）。默认关闭（无 bean）。该 bean 为 {@code @Primary AgentSkillRepository}，
+     * 故 MUSE 的 SkillRefiner 写回落到当前租户 scope（Git 只读不参与写）。
      */
     @Autowired
-    private ObjectProvider<JdbcAgentSkillRepository> jdbcSkillRepositoryProvider;
+    private ObjectProvider<TenantRoutingSkillRepository> jdbcSkillRepositoryProvider;
 
     /**
      * 租户存储计量钩子（yunxi-definition 接口，实现在 yunxi-app）。默认关闭（无 bean）时
@@ -195,6 +198,14 @@ public class AgentConfigurer {
     @Value("${yunxi.skill.dynamic.enabled:true}")
     private Boolean dynamicSkillsEnabled;
 
+    /**
+     * beta2 动态工具发现开关（{@code yunxi.tool-search.enabled}，默认 false）。开启时由框架原生
+     * {@link ToolSearchMiddleware} 注册 {@code tool_search} 发现工具，并对非常显工具延迟加载 schema；
+     * 关闭时不引入该工具，保持既有工具面与调用语义不变。用包装类型承载非 Spring 环境的"未注入"态。
+     */
+    @Value("${yunxi.tool-search.enabled:false}")
+    private Boolean toolSearchEnabled;
+
     /** 租户隔离配置，决定是否用 TenantAwareDistributedStore 包装分布式存储。 */
     private final TenantConfig tenantConfig;
 
@@ -208,7 +219,6 @@ public class AgentConfigurer {
                            List<MiddlewareBase> middlewares,
                            List<MuseToolRegistrar> museToolRegistrars,
                            List<RagToolRegistrar> ragToolRegistrars,
-                           ApplicationEventPublisher eventPublisher,
                            List<AgentBuildContributor> buildContributors,
                            SessionToolGroupRegistry sessionToolGroupRegistry,
                            PermissionTemplateResolver permissionTemplateResolver,
@@ -224,7 +234,6 @@ public class AgentConfigurer {
         this.middlewares = middlewares != null ? middlewares : List.of();
         this.museToolRegistrars = museToolRegistrars != null ? museToolRegistrars : List.of();
         this.ragToolRegistrars = ragToolRegistrars != null ? ragToolRegistrars : List.of();
-        this.eventPublisher = Objects.requireNonNull(eventPublisher);
         this.buildContributors = buildContributors != null ? buildContributors : List.of();
         this.sessionToolGroupRegistry = Objects.requireNonNull(sessionToolGroupRegistry);
         this.permissionTemplateResolver = Objects.requireNonNull(permissionTemplateResolver);
@@ -311,13 +320,71 @@ public class AgentConfigurer {
      * 目标恢复可达后由 {@code probeAndRebuild} 调度整体重建实例，工具与权限上下文同源同刻换装。
      */
     public ProvisionedAgent configureDetailed(AgentSpec spec) {
+        BuilderPlan plan = prepareBuilder(spec);
+        HarnessAgent agent = plan.builder().build();
+
+        // 启动断言：宿主代码执行（execute 不在最终 deny 集）必须绑定真实沙箱后端，禁止在宿主文件系统
+        // 上跑不可信的 LLM 生成代码。本平台默认 deny execute；仅当声明真实沙箱后端（spec.sandbox() != null）
+        // 且经 prepareBuilder 绑定框架 DockerSandboxClient 时，才允许 execute 在容器内执行。这与
+        // 「主路径不沙箱化、默认 deny execute」的安全基线一致。
+        if (!plan.effectiveToolkitDeny().contains("execute") && spec.sandbox() == null) {
+            throw new IllegalStateException(
+                    "Agent " + spec.identity().agentId()
+                    + " 启用了宿主代码执行（execute 未出现在工具箱 deny 列表），但当前未绑定真实沙箱后端；"
+                    + "禁止在宿主文件系统上运行不可信的 LLM 生成代码。"
+                    + "如需放行 execute，请先声明 AgentSpec.sandbox（docker 后端）并显式将 execute 从 deny 列表移除，"
+                    + "否则应保持 execute 默认被拒绝。");
+        }
+        // 构建后审计：打印本 Agent 最终装备的工具名（终态），用于验证 toolkit.deniedToolNames
+        // （AgentSpec.ToolkitConfig）是否真正从 HarnessAgent 工具箱剥离了声明工具。注意 Toolkit 构造期
+        // 的「Registered tool」日志发生在 ToolsConfig.deny 应用之前，不能直接证明 deny 生效，故以构建后
+        // getToolSchemas() 终态为准。
+        if (log.isInfoEnabled()) {
+            List<String> equipped = agent.getToolkit().getToolSchemas().stream()
+                    .map(ToolSchema::getName)
+                    .sorted()
+                    .toList();
+            log.info("[工具箱审计] agent={} 已装备工具数={} 工具列表={}",
+                    spec.identity().agentId(), equipped.size(), equipped);
+        }
+        // 权限清单死名审计：权限规则按字面匹配工具名，写错的名字不报错、那条规则静默地永不生效
+        // （例如把 memory 写进白名单，而框架记忆工具实名是 memory_search / memory_get / memory_save）。
+        // 必须在 HarnessAgent 构建完成之后比对：todo_write（enableTaskList）与框架记忆工具等实名
+        // 是构建期才注册进工具箱的，提前比对会把实名误报为死名。此处名单与 [工具箱审计] 同一终态口径。
+        // 候选名用编辑距离最近实名（过远不猜），与 MCP 订阅缺名 WARN 同一取舍：告警不拒启，
+        // 先声明后装载是合法演进路径（工具名单随 skill / MCP 变化）。
+        LinkedHashSet<String> knownToolNames = new LinkedHashSet<>();
+        agent.getToolkit().getToolSchemas().forEach(schema -> knownToolNames.add(schema.getName()));
+        List<DeadToolNameAdvisor.DeadName> deadToolNames =
+                DeadToolNameAdvisor.findDeadNames(spec.permission(), knownToolNames);
+        if (!deadToolNames.isEmpty()) {
+            log.warn("[权限审计] agent={} permission 清单含不存在的工具名 {} 条：{}。"
+                            + "这些名字按字面匹配永不生效（规则等同未写）。",
+                    spec.identity().agentId(), deadToolNames.size(),
+                    deadToolNames.stream().map(DeadToolNameAdvisor.DeadName::declared).toList());
+            for (DeadToolNameAdvisor.DeadName dead : deadToolNames) {
+                if (dead.suggestion() != null) {
+                    log.warn("[权限审计] agent={} 死名 '{}' 最接近的实名是 '{}'。",
+                            spec.identity().agentId(), dead.declared(), dead.suggestion());
+                }
+            }
+        }
+        return new ProvisionedAgent(agent, plan.failedMcpServers());
+    }
+
+    /**
+     * 从同一 AgentSpec 产出「可重复 build」的 HarnessAgent.Builder 工厂（不 build）。
+     * 布建方 {@link #configureDetailed} 与 Durable 执行边界（框架 AgentScopeAdapter 每次 claim
+     * 重建调用实例）经同一工厂构建——Agent 定义的单一真相源只有 AgentSpec 一份，不存在
+     * 「布建实例」与「Durable 调用实例」两套装配。
+     */
+    public BuilderPlan prepareBuilder(AgentSpec spec) {
         AgentSpec.ValidationResult result = specValidator.validate(spec);
         if (!result.valid()) {
             throw new IllegalArgumentException(
                     "AgentSpec 校验未通过，agentId=" + spec.identity().agentId() + "，错误：" + result.errors());
         }
 
-        ResolvedConfig resolved = configCenter.resolve(spec);
         Model model = resolveModel(spec);
         BuiltToolkit built = buildToolkit(spec);
         Toolkit toolkit = built.toolkit();
@@ -325,21 +392,42 @@ public class AgentConfigurer {
                 spec.identity().name(),
                 toolkit.getActiveGroups());
 
-        // 跨实例会话状态并发写入的正确性最终由底层框架的版本化状态存储 CAS 保证；会话轮次闸门
-        // （sessionTurnGate 非 null）是减少冲突浪费的主保护，冲突计数指标（getStateConflictCount）用于可观测。
+        // beta2 动态工具发现：opt-in，完全交由框架原生中间件实现。构造期即向 toolkit 注册
+        // tool_search 工具，必须在 inner.build() 快照工具箱之前完成；默认关闭时工具面零变化。
+        MiddlewareBase toolSearchMiddleware = null;
+        if (Boolean.TRUE.equals(toolSearchEnabled)) {
+            toolSearchMiddleware =
+                    new ToolSearchMiddleware(toolkit, new KeywordToolSearchStrategy(), Set.of(), true);
+        }
+
+        // 跨实例会话状态并发写入的正确性由底层框架的版本化状态存储 CAS 保证；轮次串行化由
+        // Durable 执行内核的 lease/fencing 承载，此处不再装配会话轮次闸门。冲突计数指标
+        // （getStateConflictCount）用于可观测。
         // AgentScope-Java 的 HarnessAgent.Builder 已暴露 conflictPolicy 入口，且 fromAgent 会传播该策略。
         // 正确性轴选择 FAIL：冲突即抛 ConcurrentSessionModificationException
-        // 跳过写入，而非静默 OVERWRITE；须与本平台已装配的分布式会话 turnGate 配套
-        // （DistributedStore.sessionTurnGate 非空时框架硬性要求 FAIL）。
+        // 跳过写入，而非静默 OVERWRITE——CAS 冲突必须显式失败，不静默覆盖。
         ReActAgent.Builder inner = ReActAgent.builder()
                 .name(spec.identity().name())
                 .sysPrompt(sysPromptOf(spec))
                 .model(model)
                 .toolkit(toolkit)
-                .permissionContext(permissionTemplateResolver.resolve(spec.permission(), built.mcpToolNames()));
+                .permissionContext(permissionTemplateResolver.resolve(
+                        spec.permission(),
+                        built.mcpToolNames(),
+                        configCenter.getPermissionRuleset(spec.identity().agentId()).orElse(null)));
+        // 逐调用模型选择在唯一装配点按 agentId 挂载；模型真相仍在路由策略与 models.yml。
+        if (routingPolicy instanceof ConfigurableModelRoutingPolicy configurable) {
+            inner.middleware(new YunxiModelRoutingMiddleware(
+                    spec.identity().agentId(), configurable, modelFactory));
+        }
 
+        // 框架 agentId 与平台 canonical agentId 统一：未设置时框架回退随机 UUID，会导致
+        // 管理盘点面不可寻址、AG-UI/Durable 载荷、租户访问判定与实例注册表各自落一套
+        // 与平台身份脱节的随机标识。HarnessAgent.Builder.agentId 会同时写入 harness 命名空间
+        // 键与其自持 inner builder（fromAgent 不继承源实例的 agentId，故必须在此设置）。
         HarnessAgent.Builder builder = HarnessAgent.builder().fromAgent(inner.build())
-                .conflictPolicy(ConflictPolicy.FAIL);
+                .conflictPolicy(ConflictPolicy.FAIL)
+                .agentId(spec.identity().agentId());
 
         // 任务清单（todo_write）双通道开关：全局 yunxi.agent.taskList.enabled ∪ per-Agent plan.taskList，
         // OR 生效。默认关（二者均 false），未声明 plan 的 Agent 任务清单关闭；开启时经框架
@@ -396,7 +484,15 @@ public class AgentConfigurer {
         for (MiddlewareBase middleware : middlewares) {
             builder.middleware(middleware);
         }
-        // 构建期贡献点：产品平面在 build 前注入横切中间件（例如 aistio 数据面事件流观测中间件），保持运行时对集成零感知。
+        // Durable 执行边界的身份恢复：Durable worker 线程没有入站 Reactor 上下文，框架 adapter 的
+        // 工厂把会话元数据中的身份写进 RuntimeContext typed bag，本中间件在 onAgent 最外层经
+        // InvocationContext.withContext 重建订阅链身份，使下游配额 / 调用者策略 / 审计读到入站事实。
+        // 非 Durable 路径 typed bag 无该键，直接透传，零行为变化。
+        builder.middleware(new DurableInvocationContextMiddleware());
+        if (toolSearchMiddleware != null) {
+            builder.middleware(toolSearchMiddleware);
+        }
+        // 构建期贡献点：产品平面在 build 前注入横切中间件，保持运行时对集成零感知。
         for (AgentBuildContributor contributor : buildContributors) {
             MiddlewareBase contributed = contributor.buildTimeMiddleware(spec);
             if (contributed != null) {
@@ -463,11 +559,11 @@ public class AgentConfigurer {
         if (gitRepo != null) {
             builder.skillRepository(gitRepo);
         }
-        // 用户 / MUSE 版本化技能后端：复用调度 MySQL 的可写 JDBC 仓库，落在 Layer 2
+        // 用户 / MUSE 版本化技能后端：租户路由的可写 JDBC 仓库落在 Layer 2
         // 末位；依 mergeRepositories「同名校验后者胜出」覆盖内置 / 团队仓库（L4 用户 > L3 workspace/MUSE >
-        // L2 内置/团队/JDBC 末位优先）。该 bean 为 @Primary AgentSkillRepository，MUSE 的 SkillRefiner 写回落到此处。
-        // 默认关闭，须先以 deploy/infra/init/skill-store.sql 预建表结构。
-        JdbcAgentSkillRepository jdbcRepo = jdbcSkillRepositoryProvider.getIfAvailable();
+        // L2 内置/团队/JDBC 末位优先）。该 bean 为 @Primary AgentSkillRepository，MUSE 的 SkillRefiner
+        // 写回落到当前租户 scope。默认关闭，须先以 deploy/infra/init/skill-store.sql 预建表结构。
+        TenantRoutingSkillRepository jdbcRepo = jdbcSkillRepositoryProvider.getIfAvailable();
         if (jdbcRepo != null) {
             builder.skillRepository(jdbcRepo);
         }
@@ -494,57 +590,17 @@ public class AgentConfigurer {
             builder.filesystem(sharedWorkspace);
         }
 
-        HarnessAgent agent = builder.build();
-
-        // 启动断言：宿主代码执行（execute 不在最终 deny 集）必须绑定真实沙箱后端，禁止在宿主 filesystem
-        // 上跑不可信的 LLM 生成代码。本平台默认 deny execute；仅当声明真实沙箱后端（spec.sandbox() != null）
-        // 且经上方 builder.filesystem 绑定框架 DockerSandboxClient 时，才允许 execute 在容器内执行。这与
-        // 「主路径不沙箱化、默认 deny execute」的安全基线一致。
-        if (!effectiveToolkitDeny.contains("execute") && spec.sandbox() == null) {
-            throw new IllegalStateException(
-                    "Agent " + spec.identity().agentId()
-                    + " 启用了宿主代码执行（execute 未出现在工具箱 deny 列表），但当前未绑定真实沙箱后端；"
-                    + "禁止在宿主文件系统上运行不可信的 LLM 生成代码。"
-                    + "如需放行 execute，请先声明 AgentSpec.sandbox（docker 后端）并显式将 execute 从 deny 列表移除，"
-                    + "否则应保持 execute 默认被拒绝。");
-        }
-        // 构建后审计：打印本 Agent 最终装备的工具名（终态），用于验证 toolkit.deniedToolNames
-        // （AgentSpec.ToolkitConfig）是否真正从 HarnessAgent 工具箱剥离了声明工具。注意 Toolkit 构造期
-        // 的「Registered tool」日志发生在 ToolsConfig.deny 应用之前，不能直接证明 deny 生效，故以构建后
-        // getToolSchemas() 终态为准。
-        if (log.isInfoEnabled()) {
-            List<String> equipped = agent.getToolkit().getToolSchemas().stream()
-                    .map(ToolSchema::getName)
-                    .sorted()
-                    .toList();
-            log.info("[工具箱审计] agent={} 已装备工具数={} 工具列表={}",
-                    spec.identity().agentId(), equipped.size(), equipped);
-        }
-        // 权限清单死名审计：权限规则按字面匹配工具名，写错的名字不报错、那条规则静默地永不生效
-        // （例如把 memory 写进白名单，而框架记忆工具实名是 memory_search / memory_get / memory_save）。
-        // 必须在 HarnessAgent 构建完成之后比对：todo_write（enableTaskList）与框架记忆工具等实名
-        // 是构建期才注册进工具箱的，提前比对会把实名误报为死名。此处名单与 [工具箱审计] 同一终态口径。
-        // 候选名用编辑距离最近实名（过远不猜），与 MCP 订阅缺名 WARN 同一取舍：告警不拒启，
-        // 先声明后装载是合法演进路径（工具名单随 skill / MCP 变化）。
-        LinkedHashSet<String> knownToolNames = new LinkedHashSet<>();
-        agent.getToolkit().getToolSchemas().forEach(schema -> knownToolNames.add(schema.getName()));
-        List<DeadToolNameAdvisor.DeadName> deadToolNames =
-                DeadToolNameAdvisor.findDeadNames(spec.permission(), knownToolNames);
-        if (!deadToolNames.isEmpty()) {
-            log.warn("[权限审计] agent={} permission 清单含不存在的工具名 {} 条：{}。"
-                            + "这些名字按字面匹配永不生效（规则等同未写）。",
-                    spec.identity().agentId(), deadToolNames.size(),
-                    deadToolNames.stream().map(DeadToolNameAdvisor.DeadName::declared).toList());
-            for (DeadToolNameAdvisor.DeadName dead : deadToolNames) {
-                if (dead.suggestion() != null) {
-                    log.warn("[权限审计] agent={} 死名 '{}' 最接近的实名是 '{}'。",
-                            spec.identity().agentId(), dead.declared(), dead.suggestion());
-                }
-            }
-        }
-        eventPublisher.publishEvent(new AgentBuiltEvent(this, agent));
-        return new ProvisionedAgent(agent, built.failedMcpServers());
+        return new BuilderPlan(builder, effectiveToolkitDeny, built.failedMcpServers());
     }
+
+    /** Builder 工厂产物：可重复 build 的 HarnessAgent.Builder 与构建期裁决（deny 集、MCP 降级清单）。 */
+    public record BuilderPlan(
+            /** 未 build 的 HarnessAgent.Builder；每次 build 产出独立实例。 */
+            HarnessAgent.Builder builder,
+            /** 本 Agent 最终生效的工具箱 deny 集（启动断言依据）。 */
+            Set<String> effectiveToolkitDeny,
+            /** 构建期不可达的 MCP 服务器清单。 */
+            List<String> failedMcpServers) {}
 
     /** Agent 实例与本轮构建期不可达的 MCP 服务器清单（实例换装的登记与恢复依据）。 */
     public record ProvisionedAgent(
@@ -651,12 +707,12 @@ public class AgentConfigurer {
         return declaration.build();
     }
 
-    /** 解析 Agent 模型：auto 路由注入按任务信号动态选型的 AutoModelProvider，否则解析主模型并以兜底层叠 FailoverModelProvider。 */
+    /** 解析 Agent 构建期模型：auto 路由取一个稳定候选，请求期选择由 YunxiModelRoutingMiddleware 决定。 */
     private Model resolveModel(AgentSpec spec) {
         RoutedModel routed = routingPolicy.route(spec.identity().agentId(), null, io.agentscope.core.agent.RuntimeContext.empty());
         if (routed.auto() && routingPolicy instanceof ConfigurableModelRoutingPolicy configurable) {
-            // Auto 选型：注入按任务信号动态选模型的 AutoModelProvider（请求期委托，不固定模型）。
-            return new AutoModelProvider(spec.identity().agentId(), configurable, modelFactory);
+            routed = configurable.resolveAuto(
+                    spec.identity().agentId(), TaskSignals.from(List.of(), List.of(), null));
         }
         Model primary = modelFactory.create(routed.primaryModelId());
         if (primary == null) {
@@ -690,7 +746,10 @@ public class AgentConfigurer {
 
     /** 构建工具箱：按声明装载 MCP 工具与 MUSE / RAG 元工具，收集 MCP 工具名与不可达服务器清单。 */
     private BuiltToolkit buildToolkit(AgentSpec spec) {
-        Toolkit toolkit = new Toolkit();
+        // 调用者策略判定在 Toolkit 层由框架 ToolCallInterceptor 承载；拦截器从 InvocationContext 读取身份。
+        Toolkit toolkit = new Toolkit(ToolkitConfig.builder()
+                .interceptor(new io.yunxi.runtime.middleware.CallerPolicyInterceptor(configCenter))
+                .build());
         // 自动装载模式：取目录中全部 MCP 服务器；否则按本 Agent 声明的 mcp.servers 精确装载。
         List<String> serverNames = mcpAutoLoadAll
                 ? mcpDirectory.all().stream().map(s -> s.name()).toList()

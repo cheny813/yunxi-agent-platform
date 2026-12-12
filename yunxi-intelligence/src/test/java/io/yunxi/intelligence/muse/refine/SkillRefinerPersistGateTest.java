@@ -15,7 +15,6 @@ import io.agentscope.harness.agent.gateway.SessionTurnGate;
 import io.agentscope.harness.agent.gateway.TurnBusyException;
 import io.agentscope.harness.agent.gateway.TurnLease;
 import io.yunxi.intelligence.muse.config.EvolutionConfig;
-import io.yunxi.runtime.DistributedRuntimeConfig;
 import io.yunxi.runtime.ModelFactory;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -26,12 +25,11 @@ import org.mockito.Mockito;
 import org.springframework.beans.factory.ObjectProvider;
 
 /**
- * MUSE 单写者：persist 写路径须按技能名粒度进轮次闸门（跨实例互斥，防多副本演进互相覆盖）；
- * 闸门忙时快速返回 false（MUSE 后台任务可重试，不得阻塞、不得半写）。
+ * MUSE 单写者：persist 写路径须按技能名粒度进跨实例 keyed 租约锁（互斥，防多副本演进互相覆盖）；
+ * 锁忙时快速返回 false（MUSE 后台任务可重试，不得阻塞、不得半写）。
  */
 class SkillRefinerPersistGateTest {
 
-    private final DistributedRuntimeConfig runtimeConfig = mock(DistributedRuntimeConfig.class);
     private final SessionTurnGate gate = mock(SessionTurnGate.class);
     private final AgentSkillRepository repo = mock(AgentSkillRepository.class);
     private final ModelFactory modelFactory = mock(ModelFactory.class);
@@ -39,17 +37,20 @@ class SkillRefinerPersistGateTest {
     @SuppressWarnings("unchecked")
     private final ObjectProvider<AgentSkillRepository> repoProvider = mock(ObjectProvider.class);
 
+    @SuppressWarnings("unchecked")
+    private final ObjectProvider<SessionTurnGate> lockProvider = mock(ObjectProvider.class);
+
     @TempDir
     Path tempDir;
 
     @BeforeEach
     void setUp() {
-        when(runtimeConfig.sessionTurnGate()).thenReturn(gate);
+        when(lockProvider.getIfAvailable()).thenReturn(gate);
         when(repoProvider.getIfAvailable()).thenReturn(repo);
     }
 
     private SkillRefiner refiner() {
-        return new SkillRefiner(modelFactory, repoProvider, new EvolutionConfig(), runtimeConfig,
+        return new SkillRefiner(modelFactory, repoProvider, new EvolutionConfig(), lockProvider,
                 new io.yunxi.intelligence.muse.storage.LocalSkillContentStore());
     }
 

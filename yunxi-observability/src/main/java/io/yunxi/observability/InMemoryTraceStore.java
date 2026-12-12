@@ -1,7 +1,6 @@
 package io.yunxi.observability;
 
-import java.util.ArrayList;
-import java.util.Iterator;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -9,7 +8,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
 
 /**
- * 测试与单实例演示用的内存版 {@link TraceStore}。保留插入顺序，使 {@link #recentTraceIds(int)} 稳定且可复现。
+ * 测试替身用的内存版 {@link TraceStore}（不进生产装配）。保留插入顺序供容量淘汰。
  *
  * <p>容量有界：超出上限时淘汰最旧轨迹，防止长驻进程内存无界增长；被淘汰的 traceId 再次写入时重新入序。</p>
  */
@@ -20,7 +19,7 @@ public class InMemoryTraceStore implements TraceStore {
 
     /** 轨迹正文表：key=traceId，value=轨迹记录。 */
     private final Map<String, TraceRecord> store = new ConcurrentHashMap<>();
-    /** 插入顺序队列：按写入先后保存 traceId，供 recentTraceIds 回放。 */
+    /** 插入顺序队列：按写入先后保存 traceId，供容量淘汰取最旧。 */
     private final ConcurrentLinkedDeque<String> order = new ConcurrentLinkedDeque<>();
     /** 已入序的 traceId 集合：保证同 traceId 覆盖写入不重复入队。 */
     private final Set<String> seen = ConcurrentHashMap.newKeySet();
@@ -66,22 +65,9 @@ public class InMemoryTraceStore implements TraceStore {
         return store.get(traceId);
     }
 
-    /** 按插入顺序（新→旧）返回最近 {@code limit} 条轨迹 id；{@code limit<=0} 返回空列表。 */
+    /** 按租户 + 可选条件查询概要投影，创建时间倒序；先过滤再排序，避免对全量做无谓排序。 */
     @Override
-    public List<String> recentTraceIds(int limit) {
-        List<String> out = new ArrayList<>();
-        for (Iterator<String> it = order.descendingIterator(); it.hasNext();) {
-            if (out.size() >= limit) {
-                break;
-            }
-            out.add(it.next());
-        }
-        return out;
-    }
-
-    /** 按租户 + 可选条件查询，创建时间倒序；先过滤再排序，避免对全量做无谓排序。 */
-    @Override
-    public List<TraceRecord> query(TraceQuery query) {
+    public List<TraceSummary> query(TraceQuery query) {
         return store.values().stream()
                 .filter(query::matches)
                 .sorted((a, b) -> {
@@ -91,6 +77,24 @@ public class InMemoryTraceStore implements TraceStore {
                 })
                 .skip(query.offset())
                 .limit(query.limit())
+                .map(record -> new TraceSummary(record.traceId(), record.userId(), record.tenantId(),
+                        record.sessionId(), record.createdAt(),
+                        record.spans() == null ? 0 : record.spans().size()))
                 .toList();
+    }
+
+    /** 保留期清理：删除早于截止时刻的轨迹并同步维护插入序列表，返回删除行数。 */
+    @Override
+    public int purgeOlderThan(Instant cutoff) {
+        int removed = 0;
+        for (Map.Entry<String, TraceRecord> entry : store.entrySet()) {
+            Instant createdAt = entry.getValue().createdAt();
+            if (createdAt != null && createdAt.isBefore(cutoff) && store.remove(entry.getKey()) != null) {
+                order.remove(entry.getKey());
+                seen.remove(entry.getKey());
+                removed++;
+            }
+        }
+        return removed;
     }
 }

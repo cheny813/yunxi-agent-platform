@@ -46,14 +46,14 @@ public record AdminAuditQuery(
         }
     }
 
-    /** ISO-8601 字符串形态的起始时间，供 SQL 按字符串列比较（与落库格式一致）。 */
+    /** 定宽 ISO-8601 字符串形态的起始时间，供 SQL 按字符串列比较（与落库格式一致，字典序=时间序）。 */
     public String fromText() {
-        return from == null ? null : from.toString();
+        return IsoTimestamps.fixedWidth(from);
     }
 
-    /** ISO-8601 字符串形态的截止时间。 */
+    /** 定宽 ISO-8601 字符串形态的截止时间。 */
     public String toText() {
-        return to == null ? null : to.toString();
+        return IsoTimestamps.fixedWidth(to);
     }
 
     /** 判断事件是否命中本查询条件（不含分页，分页由实现统一处理）。 */

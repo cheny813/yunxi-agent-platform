@@ -1,15 +1,15 @@
 package io.yunxi.app;
 
-import io.a2a.server.agentexecution.RequestContext;
-import io.a2a.server.agentexecution.AgentExecutor;
-import io.a2a.server.events.EventQueue;
-import io.a2a.spec.JSONRPCError;
-import io.a2a.transport.jsonrpc.context.JSONRPCContextKeys;
 import io.agentscope.core.a2a.server.executor.AgentExecuteProperties;
 import io.agentscope.core.a2a.server.executor.AgentScopeAgentExecutor;
 import io.agentscope.core.a2a.server.executor.runner.AgentRunner;
 import io.yunxi.runtime.tenant.InvocationContext;
 import java.util.Map;
+import org.a2aproject.sdk.server.agentexecution.AgentExecutor;
+import org.a2aproject.sdk.server.agentexecution.RequestContext;
+import org.a2aproject.sdk.server.tasks.AgentEmitter;
+import org.a2aproject.sdk.spec.A2AError;
+import org.a2aproject.sdk.transport.jsonrpc.context.JSONRPCContextKeys;
 
 /**
  * A2A 执行器薄扩展：在框架 executor 线程从入站 headers 显式重建完整身份并 attach，
@@ -31,11 +31,11 @@ final class IdentityAwareA2aExecutor extends AgentScopeAgentExecutor {
     }
 
     @Override
-    public void execute(RequestContext context, EventQueue eventQueue) throws JSONRPCError {
+    public void execute(RequestContext context, AgentEmitter emitter) throws A2AError {
         InvocationContext previous = InvocationContext.current();
         try {
             InvocationContext.attach(identityResolver.resolve(headersOf(context)));
-            super.execute(context, eventQueue);
+            super.execute(context, emitter);
         } finally {
             InvocationContext.attach(previous);
         }

@@ -1,16 +1,24 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { useApplications } from '../composables/useApplications'
+import { useTenants } from '../composables/useTenants'
+import TenantSelect from '../components/TenantSelect.vue'
 import type { Application } from '../api/types'
 
 const router = useRouter()
 const { sorted, pending, error, register, changeStatus } = useApplications()
+const { sorted: tenants, reload: reloadTenants } = useTenants()
 const dialogOpen = shallowRef(false)
 const form = ref({ appId: '', tenantId: '', displayName: '' })
 
 const hasApplications = computed(() => sorted.value.length > 0)
+
+// 对话框打开时加载租户列表，注册只能选择已登记租户（后端会拒绝未登记租户）。
+watch(dialogOpen, (open) => {
+  if (open) void reloadTenants()
+})
 
 async function submit() {
   try {
@@ -87,8 +95,13 @@ function manageCredentials(appId: string) {
         <el-form-item label="App ID" required>
           <el-input v-model="form.appId" placeholder="partner-crm" />
         </el-form-item>
-        <el-form-item label="租户 ID" required>
-          <el-input v-model="form.tenantId" placeholder="tenant-a" />
+        <el-form-item label="租户" required>
+          <TenantSelect
+            v-model="form.tenantId"
+            :tenants="tenants"
+            placeholder="选择已登记租户"
+            :clearable="false"
+          />
         </el-form-item>
         <el-form-item label="名称">
           <el-input v-model="form.displayName" placeholder="选填" />
@@ -104,9 +117,3 @@ function manageCredentials(appId: string) {
   </div>
 </template>
 
-<style scoped>
-.page { padding: 8px; }
-.page-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
-.page-head h2 { margin: 0; }
-.alert { margin-bottom: 16px; }
-</style>

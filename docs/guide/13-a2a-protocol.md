@@ -90,7 +90,7 @@ public Flux<AgentEvent> streamEvents(List<Msg> messages, AgentRequestOptions opt
 | 端点 | 方法 | 说明 |
 |------|------|------|
 | `/a2a/{agentId}` | GET | 获取该 Agent 的 `AgentCard`（A2A 发现） |
-| `/a2a/{agentId}/.well-known/agent.json` | GET | 标准 A2A 发现路径，返回 `AgentCard` |
+| `/a2a/{agentId}/.well-known/agent-card.json` | GET | 标准 A2A 发现路径，返回 `AgentCard` |
 | `/a2a/{agentId}` | POST | JSON-RPC 调用入口；请求体为 A2A JSON-RPC，`transport.handleRequest` 处理后返回（流式以 `text/event-stream` 下发） |
 
 > 注意：yunxi 不暴露 `/a2a/register`、`/a2a/deregister`、`/a2a/health`、`/a2a/agents` 这类端点——Agent 注册在启动期由 `AgentProvisioner` 自动完成，无需运行时 REST 注册。

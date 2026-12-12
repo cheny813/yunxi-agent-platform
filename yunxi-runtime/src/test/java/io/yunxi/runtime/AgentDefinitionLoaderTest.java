@@ -13,10 +13,15 @@ import io.yunxi.definition.AgentSpecValidator;
 import io.yunxi.definition.DefaultAgentSpecValidator;
 import io.yunxi.definition.RegisteredApplication;
 import io.yunxi.definition.Tenant;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -130,7 +135,7 @@ class AgentDefinitionLoaderTest {
         center.registerRuntimeAgent(new io.yunxi.definition.RuntimeAgentDefinition(
                 runtimeId, onlineSpec, io.yunxi.definition.RuntimeAgentDefinition.Status.DRAFT,
                 io.yunxi.definition.RuntimeAgentDefinition.Source.ONLINE_CREATED,
-                "admin-1", "t1", 0, "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"));
+                "admin-1", "t1", 0, "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z", null));
         AgentDefinitionLoader loader = new AgentDefinitionLoader(center, new DefaultAgentSpecValidator());
 
         // DRAFT 不进读侧：装配不可见。
@@ -141,11 +146,70 @@ class AgentDefinitionLoaderTest {
         center.registerRuntimeAgent(new io.yunxi.definition.RuntimeAgentDefinition(
                 runtimeId, onlineSpec, io.yunxi.definition.RuntimeAgentDefinition.Status.PUBLISHED,
                 io.yunxi.definition.RuntimeAgentDefinition.Source.ONLINE_CREATED,
-                "admin-1", "t1", 1, "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"));
+                "admin-1", "t1", 1, "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z", null));
         assertEquals(Optional.of(onlineSpec), loader.loadSpec(runtimeId),
                 "已发布的在线定义须可被单 Agent 精确重建读取");
         assertEquals(publishedCount + 1, loader.loadAllSpecs().size(),
                 "已发布的在线定义须合入全量装配");
+    }
+
+    @Test
+    void archivedDefinitionDoesNotEnterAssembly() {
+        InMemoryConfigCenter center = new InMemoryConfigCenter();
+        new AgentDefinitionLoader(center, new DefaultAgentSpecValidator()).load();
+        int publishedCount = center.listAgentSpecs().size();
+        String runtimeId = io.yunxi.definition.RuntimeAgentDefinition.runtimeAgentId("t1", "archived");
+        AgentSpec onlineSpec = withId(firstPublishedSpecSeed(), runtimeId);
+        center.registerRuntimeAgent(new io.yunxi.definition.RuntimeAgentDefinition(
+                runtimeId, onlineSpec, io.yunxi.definition.RuntimeAgentDefinition.Status.ARCHIVED,
+                io.yunxi.definition.RuntimeAgentDefinition.Source.ONLINE_CREATED,
+                "admin-1", "t1", 2, "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z", null));
+        AgentDefinitionLoader loader = new AgentDefinitionLoader(center, new DefaultAgentSpecValidator());
+
+        assertEquals(Optional.empty(), loader.loadSpec(runtimeId), "归档定义不得进入精确重建");
+        assertEquals(publishedCount, loader.loadAllSpecs().size(), "归档定义不得混入全量装配");
+    }
+
+    @Test
+    void runtimeDefinitionReadFailureFailsOpenToPublishedSpecs() {
+        InMemoryConfigCenter seed = new InMemoryConfigCenter();
+        new AgentDefinitionLoader(seed, new DefaultAgentSpecValidator()).load();
+        List<AgentSpec> published = List.copyOf(seed.listAgentSpecs());
+        InMemoryConfigCenter failing = new InMemoryConfigCenter() {
+            @Override
+            public List<io.yunxi.definition.RuntimeAgentDefinition> listRuntimeAgents() {
+                throw new IllegalStateException("config center unavailable");
+            }
+        };
+        published.forEach(failing::registerAgentSpec);
+
+        Logger logger = Logger.getLogger(AgentDefinitionLoader.class.getName());
+        List<LogRecord> records = new ArrayList<>();
+        Handler handler = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                records.add(record);
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        logger.addHandler(handler);
+        try {
+            Collection<AgentSpec> loaded =
+                    new AgentDefinitionLoader(failing, new DefaultAgentSpecValidator()).loadAllSpecs();
+            assertEquals(published.size(), loaded.size(), "读取在线定义失败时只保留发布包定义");
+        } finally {
+            logger.removeHandler(handler);
+        }
+        assertTrue(records.stream().anyMatch(record -> record.getLevel().intValue() >= Level.WARNING.intValue()
+                        && record.getMessage().contains("读取在线创建定义失败")),
+                "fail-open 必须记 WARN");
     }
 
     /** 先跑一次加载以取到真实的 classpath 定义，再据此构造测试用变体。 */
@@ -207,6 +271,16 @@ class AgentDefinitionLoaderTest {
         @Override
         public void registerFragment(ConfigFragment fragment) {
             delegate.registerFragment(fragment);
+        }
+
+        @Override
+        public void registerAdminCredential(io.yunxi.definition.AdminCredential credential) {
+            delegate.registerAdminCredential(credential);
+        }
+
+        @Override
+        public java.util.Optional<io.yunxi.definition.AdminCredential> getAdminCredential(String username) {
+            return delegate.getAdminCredential(username);
         }
 
         @Override
@@ -374,6 +448,120 @@ class AgentDefinitionLoaderTest {
         @Override
         public List<io.yunxi.definition.RuntimeAgentVersion> listRuntimeAgentVersions(String agentId) {
             return delegate.listRuntimeAgentVersions(agentId);
+        }
+
+        @Override
+        public void registerTenantQuotaConfig(io.yunxi.definition.TenantQuotaConfig config) {
+            delegate.registerTenantQuotaConfig(config);
+        }
+
+        @Override
+        public java.util.Optional<io.yunxi.definition.TenantQuotaConfig> getTenantQuotaConfig(String tenantId) {
+            return delegate.getTenantQuotaConfig(tenantId);
+        }
+
+        @Override
+        public List<io.yunxi.definition.TenantQuotaConfig> listTenantQuotaConfigs() {
+            return delegate.listTenantQuotaConfigs();
+        }
+
+        @Override
+        public void removeTenantQuotaConfig(String tenantId) {
+            delegate.removeTenantQuotaConfig(tenantId);
+        }
+
+        @Override
+        public void registerUserQuotaConfig(io.yunxi.definition.UserQuotaConfig config) {
+            delegate.registerUserQuotaConfig(config);
+        }
+
+        @Override
+        public java.util.Optional<io.yunxi.definition.UserQuotaConfig> getUserQuotaConfig(
+                String tenantId, String userId) {
+            return delegate.getUserQuotaConfig(tenantId, userId);
+        }
+
+        @Override
+        public List<io.yunxi.definition.UserQuotaConfig> listUserQuotaConfigs(String tenantId) {
+            return delegate.listUserQuotaConfigs(tenantId);
+        }
+
+        @Override
+        public void removeUserQuotaConfig(String tenantId, String userId) {
+            delegate.removeUserQuotaConfig(tenantId, userId);
+        }
+
+        @Override
+        public void registerPermissionRuleset(io.yunxi.definition.AgentPermissionRuleset ruleset) {
+            delegate.registerPermissionRuleset(ruleset);
+        }
+
+        @Override
+        public java.util.Optional<io.yunxi.definition.AgentPermissionRuleset> getPermissionRuleset(
+                String agentId) {
+            return delegate.getPermissionRuleset(agentId);
+        }
+
+        @Override
+        public void removePermissionRuleset(String agentId) {
+            delegate.removePermissionRuleset(agentId);
+        }
+
+        @Override
+        public void registerCapabilityFragment(io.yunxi.definition.CapabilityFragment fragment) {
+            delegate.registerCapabilityFragment(fragment);
+        }
+
+        @Override
+        public java.util.Optional<io.yunxi.definition.CapabilityFragment> findCapabilityFragment(
+                String tenantId, String fragmentId, int version) {
+            return delegate.findCapabilityFragment(tenantId, fragmentId, version);
+        }
+
+        @Override
+        public List<io.yunxi.definition.CapabilityFragment> listCapabilityFragments(String tenantId) {
+            return delegate.listCapabilityFragments(tenantId);
+        }
+
+        @Override
+        public void registerModelCatalogEntry(io.yunxi.definition.ModelCatalogEntry entry) {
+            delegate.registerModelCatalogEntry(entry);
+        }
+
+        @Override
+        public java.util.Optional<io.yunxi.definition.ModelCatalogEntry> getModelCatalogEntry(
+                String logicalName) {
+            return delegate.getModelCatalogEntry(logicalName);
+        }
+
+        @Override
+        public List<io.yunxi.definition.ModelCatalogEntry> listModelCatalogEntries() {
+            return delegate.listModelCatalogEntries();
+        }
+
+        @Override
+        public void removeModelCatalogEntry(String logicalName) {
+            delegate.removeModelCatalogEntry(logicalName);
+        }
+
+        @Override
+        public void registerModelBinding(io.yunxi.definition.ModelBinding binding) {
+            delegate.registerModelBinding(binding);
+        }
+
+        @Override
+        public java.util.Optional<io.yunxi.definition.ModelBinding> getModelBinding(String tenantId) {
+            return delegate.getModelBinding(tenantId);
+        }
+
+        @Override
+        public List<io.yunxi.definition.ModelBinding> listModelBindings() {
+            return delegate.listModelBindings();
+        }
+
+        @Override
+        public void removeModelBinding(String tenantId) {
+            delegate.removeModelBinding(tenantId);
         }
     }
 }

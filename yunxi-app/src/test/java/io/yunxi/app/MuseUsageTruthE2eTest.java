@@ -7,20 +7,25 @@ import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.event.AgentEvent;
 import io.agentscope.core.message.ToolUseBlock;
 import io.agentscope.core.middleware.ActingInput;
-import io.agentscope.extensions.jdbc.skill.JdbcAgentSkillRepository;
+import io.yunxi.runtime.skill.TenantRoutingSkillRepository;
 import io.yunxi.intelligence.muse.prune.UsageProfileAggregator;
 import io.yunxi.intelligence.muse.tool.SkillPruneTool;
 import io.yunxi.runtime.middleware.SkillUseEventRecorder;
 import io.yunxi.runtime.skilluse.JdbcSkillUseEventStore;
 import io.yunxi.runtime.skilluse.SkillUseEventStore;
 import io.yunxi.runtime.tenant.TenantContext;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.ApplicationContext;
 import org.springframework.test.context.TestPropertySource;
@@ -28,7 +33,7 @@ import reactor.core.publisher.Flux;
 
 /**
  * 端到端验证：技能使用遥测全链路——运行时中间件记录技能加载/调用事件 → JDBC 事件表
- * （H2 承载 skillStoreDataSource，MySQL 兼容模式）→ 聚合器服务端覆盖 → 剪枝元工具决策。
+ * （真实 Postgres 承载 skillStoreDataSource）→ 聚合器服务端覆盖 → 剪枝元工具决策。
  *
  * <p>同时验证开关联动语义：仅开启 yunxi.skill.jdbc.enabled（不设 yunxi.muse.usage.enabled），
  * 遥测应自动启用。模型自报 usage_count 在服务端真相面前失效——本测试用自报 50 证实服务端覆盖。</p>
@@ -37,11 +42,17 @@ import reactor.core.publisher.Flux;
 @TestPropertySource(properties = {
         "yunxi.security.user-name=admin",
         "yunxi.security.user-password=test-secret",
+        "yunxi.security.reset-admin-credential=true",
         "yunxi.skill.jdbc.enabled=true",
-        "yunxi.skill.jdbc.url=jdbc:h2:mem:e2e-muse;MODE=MySQL;DB_CLOSE_DELAY=-1;INIT=RUNSCRIPT FROM 'classpath:muse-h2-schema.sql'",
-        "yunxi.skill.jdbc.username=sa"
+        "yunxi.skill.jdbc.url=jdbc:postgresql://127.0.0.1:5432/yunxi_test_config",
+        "yunxi.skill.jdbc.username=postgres",
+        "yunxi.skill.jdbc.password=postgres"
 })
 class MuseUsageTruthE2eTest {
+
+    @Autowired
+    @Qualifier("skillStoreDataSource")
+    private DataSource skillStoreDataSource;
 
     @Autowired
     private ApplicationContext context;
@@ -51,6 +62,16 @@ class MuseUsageTruthE2eTest {
 
     @Autowired
     private SkillPruneTool pruneTool;
+
+    /** 真实 Postgres 测试库跨用例共享，按 e2e- 前缀清理上一轮残留。 */
+    @BeforeEach
+    void cleanSkillEvents() throws Exception {
+        try (Connection c = skillStoreDataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement(
+                     "DELETE FROM skill_usage_event WHERE skill_name LIKE 'e2e-%'")) {
+            ps.executeUpdate();
+        }
+    }
 
     @AfterEach
     void cleanTenant() {
@@ -64,9 +85,9 @@ class MuseUsageTruthE2eTest {
                 "联动语义：仅开启 skill.jdbc 即应装配 JDBC 事件存储");
         assertTrue(context.getBeanNamesForType(UsageProfileAggregator.class).length > 0,
                 "联动语义：聚合器应随 skill.jdbc 自动装配");
-        // 真实框架 JDBC 技能仓库随同一数据源装配（H2 方言自动探测），证明数据面整链可用
-        assertTrue(context.getBeanNamesForType(JdbcAgentSkillRepository.class).length > 0,
-                "skill.jdbc.enabled=true 应装配框架 JDBC 技能仓库");
+        // 租户路由技能仓库随同一 Postgres 数据源装配，证明数据面整链可用
+        assertTrue(context.getBeanNamesForType(TenantRoutingSkillRepository.class).length > 0,
+                "skill.jdbc.enabled=true 应装配租户路由 JDBC 技能仓库");
     }
 
     @Test

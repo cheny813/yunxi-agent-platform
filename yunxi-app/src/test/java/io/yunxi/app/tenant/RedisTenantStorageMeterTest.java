@@ -4,14 +4,15 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
-import io.yunxi.app.config.TenantQuotaProperties;
+import io.yunxi.config.ConfigCenter;
+import io.yunxi.definition.TenantQuotaConfig;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 
-import java.util.Map;
+import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -28,13 +29,18 @@ class RedisTenantStorageMeterTest {
 
     private final StringRedisTemplate redis = mock(StringRedisTemplate.class);
     private final ValueOperations<String, String> ops = mock(ValueOperations.class);
-    private final TenantQuotaProperties props = new TenantQuotaProperties();
+    private final ConfigCenter configCenter = mock(ConfigCenter.class);
     private final ObjectProvider<StringRedisTemplate> provider = mock(ObjectProvider.class);
 
     private RedisTenantStorageMeter meter() {
         when(redis.opsForValue()).thenReturn(ops);
         when(provider.getIfAvailable()).thenReturn(redis);
-        return new RedisTenantStorageMeter(props, provider);
+        return new RedisTenantStorageMeter(configCenter, provider);
+    }
+
+    private void storageLimit(Long limit) {
+        when(configCenter.getTenantQuotaConfig("t1")).thenReturn(
+                Optional.of(new TenantQuotaConfig("t1", null, null, limit, null)));
     }
 
     @Test
@@ -60,7 +66,7 @@ class RedisTenantStorageMeterTest {
     @Test
     void missingRedis_skipsSilently() {
         when(provider.getIfAvailable()).thenReturn(null);
-        RedisTenantStorageMeter m = new RedisTenantStorageMeter(props, provider);
+        RedisTenantStorageMeter m = new RedisTenantStorageMeter(configCenter, provider);
         m.recordWrite("t1");
         m.recordDelete("t1");
         // 无异常、未触碰 redis
@@ -70,7 +76,7 @@ class RedisTenantStorageMeterTest {
     void redisException_failOpenSkipsSilently() {
         when(redis.opsForValue()).thenThrow(new RuntimeException("conn refused"));
         when(provider.getIfAvailable()).thenReturn(redis);
-        RedisTenantStorageMeter m = new RedisTenantStorageMeter(props, provider);
+        RedisTenantStorageMeter m = new RedisTenantStorageMeter(configCenter, provider);
         m.recordWrite("t1");
         m.recordDelete("t1");
         // 无异常（fail-open，异常在 adjust 内被吞）
@@ -80,7 +86,7 @@ class RedisTenantStorageMeterTest {
     void overLimit_emitsWarnAndDoesNotThrow() {
         ListAppender<ILoggingEvent> appender = attachLogger();
         when(ops.increment("yunxi:tenant-storage:t1")).thenReturn(11L);
-        props.setDefaultStorageBytesLimit(10L);
+        storageLimit(10L);
         meter().recordWrite("t1");
         verify(ops).increment("yunxi:tenant-storage:t1");
         boolean warned = appender.list.stream().anyMatch(e ->
@@ -93,7 +99,7 @@ class RedisTenantStorageMeterTest {
     void withinLimit_noWarn() {
         ListAppender<ILoggingEvent> appender = attachLogger();
         when(ops.increment("yunxi:tenant-storage:t1")).thenReturn(5L);
-        props.setDefaultStorageBytesLimit(10L);
+        storageLimit(10L);
         meter().recordWrite("t1");
         boolean warned = appender.list.stream().anyMatch(e -> e.getLevel() == Level.WARN);
         assertThat(warned).isFalse();

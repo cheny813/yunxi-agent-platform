@@ -1,9 +1,5 @@
 package io.yunxi.app;
 
-import io.a2a.spec.AgentCard;
-import io.a2a.spec.JSONRPCResponse;
-import io.a2a.spec.TransportProtocol;
-import io.a2a.util.Utils;
 import io.agentscope.core.a2a.server.transport.jsonrpc.JsonRpcTransportWrapper;
 import io.yunxi.runtime.IngressGate;
 import io.yunxi.runtime.tenant.InvocationContext;
@@ -14,6 +10,9 @@ import io.yunxi.runtime.tenant.TenantResolver;
 import io.yunxi.ingress.ShardForwarder;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.Map;
+import org.a2aproject.sdk.jsonrpc.common.json.JsonProcessingException;
+import org.a2aproject.sdk.jsonrpc.common.json.JsonUtil;
+import org.a2aproject.sdk.spec.TransportProtocol;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
@@ -71,29 +70,30 @@ public class A2aController {
 
     /** 按 URL 路径返回 AgentCard（OAuth/服务发现用）。 */
     @GetMapping("/{agentId}")
-    public ResponseEntity<AgentCard> cardByUrl(
+    public ResponseEntity<String> cardByUrl(
             @PathVariable String agentId,
             @RequestHeader Map<String, String> headers) {
         return respondCard(agentId, resolveTenant(headers));
     }
 
     /** 按 .well-known 路径返回 AgentCard（A2A 标准发现端点）。 */
-    @GetMapping("/{agentId}/.well-known/agent.json")
-    public ResponseEntity<AgentCard> cardWellKnown(
+    @GetMapping("/{agentId}/.well-known/agent-card.json")
+    public ResponseEntity<String> cardWellKnown(
             @PathVariable String agentId,
             @RequestHeader Map<String, String> headers) {
         return respondCard(agentId, resolveTenant(headers));
     }
 
     /** 取注册表中的 AgentCard；越权或未知 agentId 返回 404。准入闸门在 resolveTenant 内已拒绝非 ACTIVE 租户。 */
-    private ResponseEntity<AgentCard> respondCard(String agentId, String tenant) {
+    private ResponseEntity<String> respondCard(String agentId, String tenant) {
         try {
             ingressGate.require(tenant, appOfCurrent(), agentId);
             YunxiA2aServer server = registry.get(agentId);
             if (server == null) {
                 return ResponseEntity.notFound().build();
             }
-            return ResponseEntity.ok(server.getAgentCard());
+            return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON)
+                    .body(server.getAgentCardJson());
         } finally {
             TenantContext.clear();
         }
@@ -140,11 +140,11 @@ public class A2aController {
             transportHeaders.remove(A2aIdentityResolver.IDENTITY_HEADER);
         }
         Object result = transport.handleRequest(body, transportHeaders, Map.of());
-        if (result instanceof Flux) {
+        if (result instanceof Flux<?> stream) {
             @SuppressWarnings("unchecked")
-            Flux<JSONRPCResponse> flux = (Flux<JSONRPCResponse>) result;
+            Flux<String> flux = (Flux<String>) stream;
             Flux<ServerSentEvent<String>> sse =
-                    flux.map(response -> ServerSentEvent.<String>builder().data(toJson(response)).build());
+                    flux.map(response -> ServerSentEvent.<String>builder().data(response).build());
             // SSE 是 cold Flux，返回后才订阅；此处不能 finally clear，须把租户随订阅链传播，
             // 否则异步执行时租户已被清空 → 存储键空间退化为共享（跨租户串写）。
             TenantContext.clear();
@@ -175,11 +175,14 @@ public class A2aController {
         return identity != null ? identity.appId() : null;
     }
 
-    /** 把 A2A 响应对象序列化为 JSON；失败抛 {@link IllegalStateException}。 */
+    /** 把非流式 A2A 响应交给协议 SDK 序列化；已是 JSON 字符串的响应直接透传。 */
     private String toJson(Object value) {
+        if (value instanceof String json) {
+            return json;
+        }
         try {
-            return Utils.OBJECT_MAPPER.writeValueAsString(value);
-        } catch (Exception e) {
+            return JsonUtil.toJson(value);
+        } catch (JsonProcessingException e) {
             throw new IllegalStateException("failed to serialize a2a response", e);
         }
     }

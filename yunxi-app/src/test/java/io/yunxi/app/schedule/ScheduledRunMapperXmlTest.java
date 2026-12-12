@@ -9,18 +9,18 @@ import org.apache.ibatis.transaction.jdbc.JdbcTransactionFactory;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
-/** 契约测试：Mapper 的 SQL 必须来自 XML，禁止注解式 SQL（注解会在 addMapper 时注册 statement，掩盖 XML 缺失）。 */
+/** 契约测试：调度记录 Mapper 的 SQL 必须来自 XML，禁止注解式 SQL；保留期清理必须分批删除。 */
 class ScheduledRunMapperXmlTest {
 
     @Test
-    void insertStatementComesFromXml_notAnnotation() throws Exception {
+    void statementsComeFromXml_notAnnotation() throws Exception {
         Configuration configuration = new Configuration(new Environment(
                 "test", new JdbcTransactionFactory(), Mockito.mock(javax.sql.DataSource.class)));
         configuration.addMapper(ScheduledRunMapper.class);
         new SqlSessionFactoryBuilder().build(configuration);
 
         assertThat(configuration.hasStatement("io.yunxi.app.schedule.ScheduledRunMapper.insert"))
-                .as("XML mapper 必须被加载，否则落库期抛 Invalid bound statement")
+                .as("XML insert 语句必须被加载，否则落库期抛 Invalid bound statement")
                 .isTrue();
         assertThat(configuration.hasStatement("io.yunxi.app.schedule.ScheduledRunMapper.query"))
                 .as("XML 查询语句必须被加载")
@@ -32,9 +32,28 @@ class ScheduledRunMapperXmlTest {
                 .getAnnotations())
                 .as("SQL 注解必须移除")
                 .isEmpty();
-        assertThat(ScheduledRunMapper.class.getMethod("purgeBefore", String.class, String.class)
-                .getAnnotations())
-                .as("清理语句的 SQL 注解必须移除")
-                .isEmpty();
+    }
+
+    /** 内容级契约：分页查询必须强制 tenant_id 谓词（动态 if 只能追加条件，不能替代租户过滤）。 */
+    @Test
+    void queryXmlKeepsMandatoryTenantPredicate() throws Exception {
+        String xml = java.nio.file.Files.readString(java.nio.file.Path.of(
+                "src/main/resources/io/yunxi/app/schedule/ScheduledRunMapper.xml"));
+        int queryStart = xml.indexOf("<select id=\"query\"");
+        int queryEnd = xml.indexOf("</select>", queryStart);
+        String queryBlock = xml.substring(queryStart, queryEnd);
+        assertThat(queryBlock).contains("WHERE tenant_id = #{q.tenantId}");
+    }
+
+    /** 内容级契约：保留期清理必须主键子查询分批删除（单条无界 DELETE 在大表上产生长事务与长锁）。 */
+    @Test
+    void purgeBeforeXmlIsBatchedByPrimaryKeys() throws Exception {
+        String xml = java.nio.file.Files.readString(java.nio.file.Path.of(
+                "src/main/resources/io/yunxi/app/schedule/ScheduledRunMapper.xml"));
+        int purgeStart = xml.indexOf("<delete id=\"purgeBefore\"");
+        int purgeEnd = xml.indexOf("</delete>", purgeStart);
+        String purgeBlock = xml.substring(purgeStart, purgeEnd);
+        assertThat(purgeBlock).contains("WHERE id IN (");
+        assertThat(purgeBlock).contains("LIMIT #{batchSize}");
     }
 }

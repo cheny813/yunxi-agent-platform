@@ -28,8 +28,8 @@ public record ScheduledRunRow(
                 record.errorCode() == null ? "" : record.errorCode(),
                 record.description() == null ? "" : record.description(),
                 record.text() == null ? "" : record.text(),
-                record.startedAt() == null ? "" : record.startedAt().toString(),
-                record.finishedAt() == null ? "" : record.finishedAt().toString());
+                record.startedAt() == null ? "" : io.yunxi.observability.IsoTimestamps.fixedWidth(record.startedAt()),
+                record.finishedAt() == null ? "" : io.yunxi.observability.IsoTimestamps.fixedWidth(record.finishedAt()));
     }
 
     /** 把落库行还原为执行记录；时间列解析失败降级为当前时刻（单条坏数据不阻断整个查询）。 */

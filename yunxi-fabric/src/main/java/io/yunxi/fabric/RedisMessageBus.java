@@ -20,9 +20,9 @@ import reactor.core.publisher.Mono;
 /**
  * 基于全局 {@link StringRedisTemplate}（共享全局 LettuceConnectionFactory）的 {@link MessageBus} 后端实现。
  *
- * <p>框架 {@code MessageBus} 接口原生仅有 {@code WorkspaceMessageBus}（文件系统 / 进程内，跨进程仅当 FS 共享且
- * Mode D 退化为轮询）与 {@code ControlPlaneMessageBus}（强绑控制面托管 store、2s 轮询）。本类补齐框架缺失的
- * <b>Redis 后端</b>（仅 yunxi 的 Redis 拓扑需要，故落在产品平面而非框架），并复用全局 Redis 工厂，不私建第二份客户端。
+ * <p>框架 {@code MessageBus} 接口原生仅有文件系统 / 进程内实现（跨进程要求共享文件系统，Mode D 退化为轮询）。
+ * 本类补齐框架缺失的 <b>Redis 后端</b>（仅 yunxi 的 Redis 拓扑需要，故落在产品平面而非框架），
+ * 并复用全局 Redis 工厂，不私建第二份客户端。
  *
  * <p>三种消费模式映射到 Redis 原语：
  * <ul>

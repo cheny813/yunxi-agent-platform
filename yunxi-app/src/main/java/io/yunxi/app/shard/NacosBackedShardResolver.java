@@ -27,7 +27,7 @@ import org.springframework.stereotype.Component;
  * {@code virtualNodes} 个虚拟节点（{@code key#i}），agentId 经 MD5 取 long 落到环上最近虚拟节点即归属该实例。
  * 实例集经 {@code subscribe} 增量刷新本地 volatile 环，实例增删仅迁移约 1/N 的归属（取模会全局重排，禁用）。</p>
  *
- * <p>本实例身份经 {@link InstanceIdentity} 获取（与 aistio fallback 同款的 {@code app-host-port}）。
+ * <p>本实例身份经 {@link InstanceIdentity} 获取（{@code app-host-port}）。
  * Nacos 不可达 / 无可用实例时 fail-open：环退化为仅本实例（{@code owns} 永真）。降级不再是静默状态——按成因
  * 分别打 ERROR / WARN，并经 {@link #isDegraded()} / {@link #getDegradationReason()} 暴露给运维观测。</p>
  */

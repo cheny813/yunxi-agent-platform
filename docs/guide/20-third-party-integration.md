@@ -14,15 +14,17 @@
 
 ### Web 场景的持密边界（BFF）
 
-浏览器应用不持有平台凭证。第三方应用应把 `appId` / `keyId` / `secret` 放在自己的服务端 BFF：浏览器只访问同源 BFF，BFF 从环境变量读取凭证，注入三个请求头后转发数据面 API，并剥离浏览器自带的 `Authorization` / `Cookie` 与伪造凭证头。生产环境缺少凭证时 BFF 应启动失败，避免静默退回弱身份。
+浏览器应用不持有平台凭证。第三方应用应把 `appId` / `keyId` / `secret` 放在自己的服务端 BFF：浏览器只访问同源 BFF，BFF 从进程环境变量读取凭证，注入三个请求头后转发数据面 API，并剥离浏览器自带的 `Authorization` / `Cookie` 与伪造凭证头。缺少凭证时 BFF 必须启动失败，避免静默退回弱身份。
 
-`yunxi-nutritionist-web/server/bff.js` 是参考实现：dev 用 Vite middleware 转译前端源码，`npm start` 托管 `dist/`；两种形态共用同一 BFF 转发链。dev 未配置应用凭证时回退 Basic 演示凭据，仅供本地零配置体验，不代表生产形态。本仓示例的 `start-web.ps1` / `start-web.sh` 顶部内置 `YUNXI_APP_ID` / `YUNXI_APP_KEY_ID` / `YUNXI_APP_SECRET` 占位配置（`YUNXI_APP_SECRET` 默认 `REPLACE_WITH_YUNXI_APP_SECRET`）：替换占位符后脚本把凭证注入 BFF 进程，替换前保持 dev Basic 回退、生产 fail-fast。该做法仅用于本地示例，真实凭证应走受控密钥注入。直接运行 npm 脚本时仍可显式传环境变量：
+本仓的标准参考实现是 `yunxi-nutritionist-web/java-bff/`：独立 Spring Boot 工程（独立 `pom.xml`，不进入平台 Maven reactor），默认端口 8081。`yunxi-nutritionist-web/` 只是 Vite 前端工程，没有 `.env` 凭证模板；凭证由 BFF 进程环境注入：
 
 ```bash
-YUNXI_APP_ID=<appId> YUNXI_APP_KEY_ID=<keyId> YUNXI_APP_SECRET=<secret> npm run dev
+export YUNXI_BFF_APP_ID=<appId>
+export YUNXI_BFF_KEY_ID=<keyId>
+export YUNXI_BFF_SECRET=<secret>
 ```
 
-本仓管理控制台的 Vite 代理只转发浏览器提交的 `Authorization`，不持有平台凭证；它与第三方应用的 BFF 是两套不同职责。
+PowerShell 对应写法为 `$env:YUNXI_BFF_APP_ID="<appId>"` 等三项。三项缺一时 BFF 拒绝启动；生产环境应由密钥管理系统注入，不写入任何随包发布的文件。本仓管理控制台的 Vite 代理只转发浏览器提交的 `Authorization`，不持有平台凭证；它与第三方应用的 BFF 是两套不同职责。
 
 ## 20.2 接入步骤
 
@@ -159,3 +161,11 @@ curl -u admin:<口令> -X DELETE \
 | 撤销凭证 | `DELETE /v1/admin/application-credentials/{appId}/{keyId}` |
 
 以上均需平台管理员身份（HTTP Basic 或管理员 JWT）。
+
+## 20.7 Java BFF 示例与断言头
+
+`yunxi-nutritionist-web/java-bff/` 是独立 Spring Boot 工程（默认端口 8081，独立 pom、不进平台 reactor），把 `/api`、`/v1`、`/js` 原样转发到平台并注入应用凭证三头，同时剥离浏览器自带的认证头与伪造凭证头。前端 Vite 开发服务器（默认 5173）把这些路径连同 `/bff` 一起代理到该 BFF，浏览器不直接持有平台凭证。完整运行说明见该目录的 `README.md`。
+
+该示例默认开启终端用户断言：BFF 从 `X-End-User` 头读取终端用户标识（缺省 `demo-user`），按 `appId=...&userId=...&exp=...` 规范串用应用 secret 计算 HMAC-SHA256，签发短期 `X-Yunxi-End-User` 头；关闭断言时只注入凭证三头。业务系统应把真实用户 id 放进 `X-End-User`，并让同一会话的请求携带稳定取值。
+
+会话列表属于第三方应用自己的数据，由该 BFF 的 `GET/POST/DELETE /bff/sessions` 维护，按应用与终端用户隔离。平台流式响应中的 `session` 命名事件给出 canonical `sessionId`，前端据此登记，无需调用平台会话列表接口。启动方式：先启动平台，再导出 `YUNXI_BFF_APP_ID` / `YUNXI_BFF_KEY_ID` / `YUNXI_BFF_SECRET`，然后执行前端目录的 `start-web.ps1` 或 `start-web.sh`；脚本同时拉起 Java BFF 与 Vite，BFF 未就绪即失败退出。前端不再读取 `.env`，凭证只从 BFF 进程环境注入。

@@ -4,6 +4,7 @@ import io.yunxi.definition.IdentityLink;
 import io.yunxi.definition.IdentityLinkStatus;
 import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
@@ -35,6 +36,19 @@ public final class IdentityLinkCsvReader {
             throw new IllegalStateException("身份绑定 CSV 文件不存在: " + csvPath, e);
         } catch (IOException e) {
             throw new IllegalStateException("身份绑定 CSV 文件读取失败: " + csvPath, e);
+        }
+    }
+
+    /**
+     * 解析 CSV 文本内容（如管理面上传的文件正文，须为 UTF-8 解码后的文本）；格式约定同文件读取。
+     * 容忍首部 UTF-8 BOM：电子表格软件另存的 UTF-8 文件常带 BOM，不剥离会破坏表头探测。
+     */
+    public static List<IdentityLink> read(String content) {
+        String normalized = content.startsWith("\uFEFF") ? content.substring(1) : content;
+        try {
+            return parse(new BufferedReader(new StringReader(normalized)));
+        } catch (IOException e) {
+            throw new IllegalStateException("身份绑定 CSV 内容读取失败", e);
         }
     }
 

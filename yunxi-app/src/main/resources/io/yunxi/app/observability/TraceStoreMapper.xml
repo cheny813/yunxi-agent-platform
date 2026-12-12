@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="io.yunxi.app.observability.TraceStoreMapper">
+
+    <!-- ${table} 来自部署配置 yunxi.trace.table，调用方已白名单校验；其余参数一律 #{} 预编译绑定。 -->
+    <insert id="upsert">
+        INSERT INTO ${table} (trace_id, tenant_id, user_id, session_id, created_at, spans_json, span_count)
+        VALUES (#{trace.traceId}, #{trace.tenantId}, #{trace.userId},
+                #{trace.sessionId}, #{trace.createdAt}, #{trace.spansJson}, #{trace.spanCount})
+        ON CONFLICT (trace_id) DO UPDATE
+        SET tenant_id = EXCLUDED.tenant_id,
+            user_id = EXCLUDED.user_id,
+            session_id = EXCLUDED.session_id,
+            created_at = EXCLUDED.created_at,
+            spans_json = EXCLUDED.spans_json,
+            span_count = EXCLUDED.span_count
+    </insert>
+
+    <select id="findById" resultType="io.yunxi.app.observability.TraceStoreRow">
+        SELECT trace_id, tenant_id, user_id, session_id, created_at, spans_json, span_count
+        FROM ${table}
+        WHERE trace_id = #{traceId}
+    </select>
+
+    <!-- tenant_id 强制过滤（红线：不提供跨租户全量查询）；其余条件可选；
+         created_at 存 ISO-8601 字符串，同格式下字典序与时间序一致。
+         列表只投影概要列，不读 spans_json 正文（正文经单条详情按需获取）。 -->
+    <select id="query" resultType="io.yunxi.app.observability.TraceSummaryRow">
+        SELECT trace_id, tenant_id, user_id, session_id, created_at, span_count
+        FROM ${table}
+        WHERE tenant_id = #{q.tenantId}
+        <if test="q.userId != null">AND user_id = #{q.userId}</if>
+        <if test="q.sessionId != null">AND session_id = #{q.sessionId}</if>
+        <if test="q.from != null">AND created_at &gt;= #{q.fromText}</if>
+        <if test="q.to != null">AND created_at &lt;= #{q.toText}</if>
+        ORDER BY created_at DESC
+        LIMIT #{q.limit} OFFSET #{q.offset}
+    </select>
+
+    <!-- 保留期清理：运维全表操作，不做租户过滤。主键子查询分批删除，
+         避免单条 DELETE 全量扫描删大表造成的长事务与长时间行锁。 -->
+    <delete id="purgeBefore">
+        DELETE FROM ${table}
+        WHERE trace_id IN (
+            SELECT trace_id FROM ${table}
+            WHERE created_at &lt; #{cutoff}
+            LIMIT #{batchSize}
+        )
+    </delete>
+
+</mapper>

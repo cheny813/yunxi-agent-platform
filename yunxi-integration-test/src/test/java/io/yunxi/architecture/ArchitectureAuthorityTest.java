@@ -48,7 +48,12 @@ class ArchitectureAuthorityTest {
                 + "|属合法" + "产品平面资产|底座" + "收敛|贡献者" + "须知"
                 + "|请" + "勿因为|切" + "勿因此|复刻" + " LLM|反复调用" + "被拒绝工具"
                 + "|不是" + "功能缺口|并非" + "未接线|误判为" + "接线缺失"
-                + "|属于" + "冗余|撤销" + "自建|并非" + "重复实现|须另" + "行复核");
+                + "|属于" + "冗余|撤销" + "自建|并非" + "重复实现|须另" + "行复核"
+                // 内部裁决叙述：交付注释不得引用产生该实现的内部决策（裁决人/日期/门禁语气），
+                // 裸"设计/裁决/固定"为普通技术词不命中；"设" "计" 等拆词防本文件自伤。
+                + "|设计" + "裁决|用户" + "裁决|架构" + "裁决|评审" + "裁决"
+                + "|裁决\\s*变更|裁决\\s*20\\d{2}-\\d{2}-\\d{2}|20\\d{2}-\\d{2}-\\d{2}\\s*裁决"
+                + "|设计" + "固定[：:]|设计\\s*MUST");
         Set<String> skipDirs = Set.of("legacy", "docs", "target", "tmp", ".git", "node_modules",
                 "build-out", "openspec", ".idea", ".vscode", ".agentscope", ".codebuddy", ".repowise",
                 "builtin-skills",
@@ -63,6 +68,11 @@ class ArchitectureAuthorityTest {
                     .filter(file -> {
                         String name = file.getFileName().toString();
                         if (name.equals("CHANGELOG.md")) {
+                            return false;
+                        }
+                        // 读者向书稿（叙述体裁，过程叙述是其内容本身）与 CHANGELOG 同口径排除。
+                        if (name.equals("Yunxi Agent 平台实战.md")
+                                || name.startsWith("Hermes-Agent 深度剖析")) {
                             return false;
                         }
                         String ext = name.contains(".") ? name.substring(name.lastIndexOf('.')) : "";

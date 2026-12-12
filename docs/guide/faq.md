@@ -81,7 +81,7 @@ lsof -i :40001
 
 ### Q: 数据库连接失败？
 
-**A:** 先确认你连的是哪个库：**yunxi 平台运行时默认连接 MySQL**（ConfigCenter 默认 `backend=mysql`，库 `yunxi_agent_platform`，数据库不可达即 fail-fast）；会话状态、跨实例锁等运行时数据仍走 Redis；审计与轨迹按部署形态装配（standalone 内存实现、cluster 的 `RedisAuditSink` / `RedisTraceStore`），审计与轨迹均已在生产链路写入，轨迹经 `/v1/admin/traces` 查询。`deploy/infra` 中的 MySQL 容器同时服务于平台 ConfigCenter（库 `yunxi_agent_platform`）与**可选的** `mcp-nutrition` MCP 服务（库 `yunxi_nutrition`，表结构由 `deploy/infra/init/nutrition-schema.sql` 初始化）。
+**A:** 先确认你连的是哪个库：**yunxi 平台运行时默认连接 MySQL**（ConfigCenter 默认 `backend=mysql`，库 `yunxi_agent_platform`，数据库不可达即 fail-fast）；会话状态、跨实例锁等运行时数据仍走 Redis；审计按部署形态装配（standalone 内存实现、cluster 的 `RedisAuditSink`），轨迹统一落平台共享数据库的 `yunxi_trace` 表（`JdbcTraceStore`，standalone 与 cluster 同一实现，由 `deploy/infra/init/trace-schema.sql` 初始化）。审计与轨迹均已在生产链路写入，轨迹经 `/v1/admin/traces` 查询。`deploy/infra` 中的 MySQL 容器同时服务于平台 ConfigCenter（库 `yunxi_agent_platform`）与**可选的** `mcp-nutrition` MCP 服务（库 `yunxi_nutrition`，表结构由 `deploy/infra/init/nutrition-schema.sql` 初始化）。
 
 若你在运行 `mcp-nutrition` 时报数据库连接失败：
 
@@ -159,7 +159,7 @@ logging:
 
 ### Q: 如何配置多个 LLM 提供商？
 
-**A:** 模型以「命名模型清单」形式外部化配置在 `yunxi-config/src/main/resources/config/models.yml` 的 `yunxi.models.catalog` 段，每个条目声明 `provider` / `model` / `api-key-env`：
+**A:** 模型以「命名模型清单」形式外部化配置在 `yunxi-config/src/main/resources/config/models.yml` 的 `yunxi.models.catalog` 段，每个条目声明 `provider` / `model` / `api-key-env`（可选 `base-url-env` 声明端点来源的环境变量名）：
 
 ```yaml
 yunxi:
@@ -174,6 +174,7 @@ yunxi:
         provider: openai
         model: gpt-4o
         api-key-env: OPENAI_API_KEY
+        base-url-env: OPENAI_BASE_URL
         type: llm
     defaults:
       llm: qwen-plus   # 对话 / 推理默认模型

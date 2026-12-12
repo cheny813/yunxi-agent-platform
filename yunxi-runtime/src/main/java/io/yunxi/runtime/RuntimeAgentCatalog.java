@@ -3,6 +3,9 @@ package io.yunxi.runtime;
 import io.yunxi.config.ConfigCenter;
 import io.yunxi.definition.AgentSpec;
 import io.yunxi.definition.AgentSpecValidator;
+import io.yunxi.definition.CapabilityFragment;
+import io.yunxi.definition.CapabilityFragmentRef;
+import io.yunxi.definition.RuntimeAgentCompilation;
 import io.yunxi.definition.RuntimeAgentDefinition;
 import io.yunxi.definition.RuntimeAgentVersion;
 import io.yunxi.observability.AuditEvent;
@@ -23,7 +26,7 @@ import org.slf4j.LoggerFactory;
  * <p>定位（定义平面的运行期写入通道）：发布包定义（classpath 种子，经加载器「比对后覆盖」写入
  * 配置中心）是定义的主通道；本管线是在线创建的受控副通道，只服务「管理员从模板派生」场景。
  * 两通道在配置中心分属不同存储类别（发布包 {@code agent_spec} / 在线 {@code runtime_agent}），
- * 且在线 agentId 强制 {@code runtime:<tenantId>:<localName>} 命名空间——发布包加载器的覆盖
+ * 且在线 agentId 强制 {@code runtime:<tenantId>.<localName>} 命名空间——发布包加载器的覆盖
  * 语义物理上不可能触及在线定义，无需额外的来源判断兜底。</p>
  *
  * <p>安全不变量（任何派生与发布都必须满足，违反即 fail-closed 拒绝）：</p>
@@ -55,6 +58,16 @@ public final class RuntimeAgentCatalog {
     /** execute 放行校验使用的工具名。 */
     private static final String EXECUTE_TOOL = "execute";
 
+    /**
+     * 在线命名空间身份段的字符集约束：tenantId 不得含点（点为命名空间分隔符）；
+     * localName 允许点但不得越出框架 AgentBase.normalizeAgentId 的字符集要求。
+     * 满足两者即保证 {@code runtimeAgentId} 结果整体可充当框架 agentId。
+     */
+    private static final java.util.regex.Pattern TENANT_ID_PATTERN =
+            java.util.regex.Pattern.compile("[A-Za-z0-9_-]+");
+    private static final java.util.regex.Pattern LOCAL_NAME_PATTERN =
+            java.util.regex.Pattern.compile("[A-Za-z0-9._-]+");
+
     /** 日志器，记录在线定义的派生/发布/回滚/摘除操作。 */
     private static final Logger log = LoggerFactory.getLogger(RuntimeAgentCatalog.class);
 
@@ -66,6 +79,8 @@ public final class RuntimeAgentCatalog {
     private final Supplier<Set<String>> registeredMcpServers;
     /** 审计事件接收器，记录在线定义各操作痕迹。 */
     private final AuditSink auditSink;
+    /** 确定性能力编译器：纯函数，管线内共用单一实例。 */
+    private final CapabilityFragmentCompiler compiler = new CapabilityFragmentCompiler();
 
     /**
      * 构造管线。共享存储与审计缺一即抛 {@link IllegalStateException}（不变量 5，fail-fast）。
@@ -108,6 +123,8 @@ public final class RuntimeAgentCatalog {
             String description,
             /** 可选的技能白名单裁剪列表，仅允许在模板白名单内取值；null 表示不裁剪。 */
             List<String> skills,
+            /** 已审核能力片段引用；编译器按模板 + 片段 + 技能裁剪生成最终定义。 */
+            List<CapabilityFragmentRef> fragmentRefs,
             /** 创建者标识，写入定义与审计痕迹。 */
             String createdBy) {
     }
@@ -127,6 +144,14 @@ public final class RuntimeAgentCatalog {
                 || request.createdBy() == null || request.createdBy().isBlank()) {
             throw new IllegalArgumentException("派生请求的模板 / 租户 / localName / 创建者均不得为空白");
         }
+        if (!TENANT_ID_PATTERN.matcher(request.tenantId()).matches()) {
+            throw new IllegalArgumentException(
+                    "tenantId 仅允许字母/数字/下划线/连字符（不得含命名空间分隔符点）: " + request.tenantId());
+        }
+        if (!LOCAL_NAME_PATTERN.matcher(request.localName()).matches()) {
+            throw new IllegalArgumentException(
+                    "localName 仅允许字母/数字/点/下划线/连字符: " + request.localName());
+        }
         if (RuntimeAgentDefinition.isRuntimeAgentId(request.templateAgentId())) {
             throw new IllegalArgumentException("模板必须是发布包定义，不得以在线定义为模板: "
                     + request.templateAgentId());
@@ -135,20 +160,21 @@ public final class RuntimeAgentCatalog {
             throw new IllegalArgumentException("在线定义已存在，同租户 localName 不得重复: " + agentId);
         }
 
-        AgentSpec template = configCenter.getAgentSpec(request.templateAgentId());
-        AgentSpec derived = deriveSpec(agentId, template, request);
+        CompilationResult compiled = compile(request.templateAgentId(), agentId, request.tenantId(),
+                request.displayName(), request.description(), request.skills(), request.fragmentRefs());
 
-        checkInvariants(derived, "派生");
+        checkInvariants(compiled.spec(), "派生");
         RuntimeAgentDefinition draft = new RuntimeAgentDefinition(
                 agentId,
-                derived,
+                compiled.spec(),
                 RuntimeAgentDefinition.Status.DRAFT,
                 RuntimeAgentDefinition.Source.ONLINE_CREATED,
                 request.createdBy(),
                 request.tenantId(),
                 0,
                 Instant.now().toString(),
-                Instant.now().toString());
+                Instant.now().toString(),
+                compiled.metadata());
         configCenter.registerRuntimeAgent(draft);
         audit(request.createdBy(), AUDIT_CREATED, agentId, Map.ofEntries(
                 Map.entry("templateAgentId", request.templateAgentId()),
@@ -170,7 +196,7 @@ public final class RuntimeAgentCatalog {
         if (head.status() != RuntimeAgentDefinition.Status.DRAFT) {
             throw new IllegalArgumentException("仅 DRAFT 状态可发布，当前状态: " + head.status());
         }
-        checkInvariants(head.spec(), "发布门禁");
+        verifyCompilation(agentId, head.tenantId(), head.spec(), head.compilation(), "发布门禁");
 
         RuntimeAgentDefinition published = new RuntimeAgentDefinition(
                 head.agentId(),
@@ -181,10 +207,11 @@ public final class RuntimeAgentCatalog {
                 head.tenantId(),
                 1,
                 head.createdAt(),
-                Instant.now().toString());
+                Instant.now().toString(),
+                head.compilation());
         configCenter.registerRuntimeAgentVersion(new RuntimeAgentVersion(
                 agentId, 1, head.spec(), RuntimeAgentDefinition.Status.PUBLISHED,
-                operator, Instant.now().toString(), note));
+                operator, Instant.now().toString(), note, head.compilation()));
         configCenter.registerRuntimeAgent(published);
         audit(operator, AUDIT_PUBLISHED, agentId, java.util.Map.of());
         log.info("[在线定义] 已发布: agentId={} version=1 operator={}", agentId, operator);
@@ -204,7 +231,7 @@ public final class RuntimeAgentCatalog {
 
         // 回滚与发布同门禁：定义发布后环境可能变化（如 MCP 服务注销），
         // 历史版本直接回写 head 不得绕过安全不变量。
-        checkInvariants(target.spec(), "回滚门禁");
+        verifyCompilation(agentId, tenantIdOf(agentId), target.spec(), target.compilation(), "回滚门禁");
 
         RuntimeAgentDefinition restored = new RuntimeAgentDefinition(
                 target.agentId(),
@@ -215,7 +242,8 @@ public final class RuntimeAgentCatalog {
                 tenantIdOf(agentId),
                 target.version(),
                 target.createdAt(),
-                Instant.now().toString());
+                Instant.now().toString(),
+                target.compilation());
         configCenter.registerRuntimeAgent(restored);
         audit(operator, AUDIT_ROLLED_BACK, agentId,
                 java.util.Map.of("version", version, "reason", reason == null ? "" : reason));
@@ -244,16 +272,40 @@ public final class RuntimeAgentCatalog {
 
     // ---------------------------------------------------------------- 内部实现
 
-    /** 白名单派生：身份段取请求值，能力段全部继承模板；技能仅允许白名单内裁剪。 */
-    private AgentSpec deriveSpec(String agentId, AgentSpec template, DeriveRequest request) {
-        AgentSpec.SkillConfig skill = deriveSkill(template.skill(), request);
-        String name = blankToNull(request.displayName()) != null
-                ? request.displayName() : template.identity().name();
-        String description = blankToNull(request.description()) != null
-                ? request.description() : template.identity().description();
+    /** 编译结果：最终定义本体与随定义持久化的编译元数据。 */
+    private record CompilationResult(AgentSpec spec, RuntimeAgentCompilation metadata) {
+    }
+
+    /** 从模板 + 片段引用 + 技能裁剪编译定义，并生成可复核的哈希与差异。 */
+    private CompilationResult compile(String templateAgentId, String agentId, String tenantId,
+            String displayName, String description, List<String> skills,
+            List<CapabilityFragmentRef> fragmentRefs) {
+        AgentSpec template = configCenter.getAgentSpec(templateAgentId);
+        if (template == null) {
+            throw new IllegalArgumentException("派生模板不存在: " + templateAgentId);
+        }
+        AgentSpec base = baseSpec(agentId, template, displayName, description);
+        List<CapabilityFragment> fragments = resolveFragments(tenantId, fragmentRefs);
+        CapabilityFragmentCompiler.CompiledAgentSpec compiled =
+                compiler.compile(tenantId, base, fragments, skills);
+        RuntimeAgentCompilation metadata = new RuntimeAgentCompilation(
+                templateAgentId,
+                fragmentRefs == null ? List.of() : List.copyOf(fragmentRefs),
+                skills == null ? List.of() : List.copyOf(skills),
+                compiled.capabilityHash(),
+                compiled.capabilityDiff());
+        return new CompilationResult(compiled.spec(), metadata);
+    }
+
+    /** 构建编译输入：身份段取请求值，能力段来自发布包模板。 */
+    private static AgentSpec baseSpec(String agentId, AgentSpec template,
+            String displayName, String description) {
+        String name = blankToNull(displayName) == null ? template.identity().name() : displayName;
+        String detail = blankToNull(description) == null
+                ? template.identity().description() : description;
         return new AgentSpec(
-                new AgentSpec.Identity(agentId, name, description),
-                skill,
+                new AgentSpec.Identity(agentId, name, detail),
+                template.skill(),
                 template.mcp(),
                 template.state(),
                 template.permission(),
@@ -267,22 +319,39 @@ public final class RuntimeAgentCatalog {
                 template.generate());
     }
 
-    /** 技能段派生：仅 WHITELIST 模板允许子集裁剪；其余模式继承原样（无法表达子集语义即拒绝裁剪）。 */
-    private AgentSpec.SkillConfig deriveSkill(AgentSpec.SkillConfig templateSkill, DeriveRequest request) {
-        List<String> requested = request.skills();
-        if (requested == null || requested.isEmpty()) {
-            return templateSkill;
+    /** 解析片段引用；引用只保存键，片段内容始终从配置中心的不可变版本中读取。 */
+    private List<CapabilityFragment> resolveFragments(String tenantId,
+            List<CapabilityFragmentRef> refs) {
+        if (refs == null || refs.isEmpty()) {
+            return List.of();
         }
-        if (templateSkill == null || templateSkill.skillMode() != AgentSpec.SkillMode.WHITELIST) {
-            throw new IllegalArgumentException("仅白名单模式的模板允许技能裁剪，模板模式: "
-                    + (templateSkill == null ? "缺省(全开)" : templateSkill.skillMode()));
-        }
-        for (String skill : requested) {
-            if (!templateSkill.skills().contains(skill)) {
-                throw new IllegalArgumentException("技能裁剪越出模板白名单，被拒绝的技能: " + skill);
+        List<CapabilityFragment> resolved = new ArrayList<>();
+        for (CapabilityFragmentRef ref : refs) {
+            if (ref == null) {
+                throw new IllegalArgumentException("能力片段引用不得为 null");
             }
+            resolved.add(configCenter.findCapabilityFragment(tenantId, ref.fragmentId(), ref.version())
+                    .orElseThrow(() -> new IllegalArgumentException("能力片段版本不存在: "
+                            + tenantId + ":" + ref.fragmentId() + ":v" + ref.version())));
         }
-        return new AgentSpec.SkillConfig(List.copyOf(requested), AgentSpec.SkillMode.WHITELIST);
+        return resolved;
+    }
+
+    /** 发布/回滚门禁：按元数据重编译、比对哈希与差异，再重跑全部安全不变量。 */
+    private void verifyCompilation(String agentId, String tenantId, AgentSpec spec,
+            RuntimeAgentCompilation metadata, String phase) {
+        if (metadata == null) {
+            throw new IllegalArgumentException(phase + "被拒绝（缺少能力编译元数据）: " + agentId);
+        }
+        CompilationResult result = compile(metadata.templateAgentId(), agentId, tenantId,
+                spec.identity().name(), spec.identity().description(),
+                metadata.skillWhitelist(), metadata.fragmentRefs());
+        if (!metadata.capabilityHash().equals(result.metadata().capabilityHash())
+                || !metadata.capabilityDiff().equals(result.metadata().capabilityDiff())
+                || !spec.equals(result.spec())) {
+            throw new IllegalArgumentException(phase + "被拒绝（能力编译产物哈希不一致）: " + agentId);
+        }
+        checkInvariants(result.spec(), phase);
     }
 
     /** 安全不变量全量校验（派生与发布门禁共用）；任何一条违反即抛 IllegalArgumentException。 */
@@ -346,11 +415,9 @@ public final class RuntimeAgentCatalog {
                 .orElseThrow(() -> new IllegalArgumentException("在线定义不存在: " + agentId));
     }
 
-    /** 从 runtime 命名空间 agentId 中反解出租户标识。 */
+    /** 从 runtime 命名空间 agentId 中反解出租户标识（解析逻辑单一真相源在 RuntimeAgentDefinition）。 */
     private String tenantIdOf(String agentId) {
-        int secondColon = agentId.indexOf(':', RuntimeAgentDefinition.RUNTIME_PREFIX.length());
-        return secondColon < 0 ? "" : agentId.substring(
-                RuntimeAgentDefinition.RUNTIME_PREFIX.length(), secondColon);
+        return RuntimeAgentDefinition.tenantIdOf(agentId);
     }
 
     /** 发出一条审计事件：在额外属性基础上补入 agentId 后交给 AuditSink。 */

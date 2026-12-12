@@ -4,15 +4,18 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-import io.a2a.server.ServerCallContext;
-import io.a2a.server.agentexecution.RequestContext;
-import io.a2a.server.events.EventQueue;
-import io.a2a.transport.jsonrpc.context.JSONRPCContextKeys;
 import io.agentscope.core.a2a.server.executor.AgentExecuteProperties;
 import io.agentscope.core.a2a.server.executor.runner.AgentRunner;
 import io.yunxi.runtime.tenant.InvocationContext;
 import java.util.HashMap;
 import java.util.Map;
+import org.a2aproject.sdk.server.ServerCallContext;
+import org.a2aproject.sdk.server.agentexecution.RequestContext;
+import org.a2aproject.sdk.server.tasks.AgentEmitter;
+import org.a2aproject.sdk.spec.A2AError;
+import org.a2aproject.sdk.spec.Message;
+import org.a2aproject.sdk.spec.TextPart;
+import org.a2aproject.sdk.transport.jsonrpc.context.JSONRPCContextKeys;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -36,22 +39,17 @@ class IdentityAwareA2aExecutorTest {
         Map<String, String> headers = new HashMap<>();
         headers.put(A2aIdentityResolver.IDENTITY_HEADER, A2aIdentityResolver.serialize(serverIdentity));
 
-        io.a2a.spec.Message message = new io.a2a.spec.Message.Builder()
-                .role(io.a2a.spec.Message.Role.USER)
+        Message message = Message.builder()
+                .role(Message.Role.ROLE_USER)
                 .messageId("m-1")
-                .parts(new io.a2a.spec.TextPart("hello"))
+                .parts(new TextPart("hello"))
                 .build();
-        io.a2a.spec.MessageSendParams params = new io.a2a.spec.MessageSendParams(
-                message,
-                new io.a2a.spec.MessageSendConfiguration(null, null, null, null),
-                Map.of());
 
         ServerCallContext callContext = mock(ServerCallContext.class);
         when(callContext.getState()).thenReturn(Map.of(JSONRPCContextKeys.HEADERS_KEY, headers));
         RequestContext requestContext = mock(RequestContext.class);
         when(requestContext.getCallContext()).thenReturn(callContext);
         when(requestContext.getMessage()).thenReturn(message);
-        when(requestContext.getParams()).thenReturn(params);
 
         CapturingRunner runner = new CapturingRunner();
         IdentityAwareA2aExecutor executor = new IdentityAwareA2aExecutor(
@@ -60,8 +58,8 @@ class IdentityAwareA2aExecutorTest {
         // 调用线程预先绑定一个无关身份，验证执行器结束后正确恢复而不是泄漏新身份。
         InvocationContext.attach(new InvocationContext("other", null, "other-user", null, null, Map.of()));
         try {
-            executor.execute(requestContext, mock(EventQueue.class));
-        } catch (io.a2a.spec.JSONRPCError ignored) {
+            executor.execute(requestContext, mock(AgentEmitter.class));
+        } catch (A2AError ignored) {
             // 框架 Task 状态机在 mock RequestContext 下可能抛错；身份断言在 runner 捕获点已完成。
         }
 

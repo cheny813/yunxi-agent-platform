@@ -35,12 +35,12 @@ class BuiltinExportDirAlignmentE2eTest {
         props.setProperty("yunxi.models.catalog.test-llm.type", "llm");
         props.setProperty("yunxi.models.catalog.test-llm.cost-tier", "cheap");
         props.setProperty("yunxi.models.defaults.llm", "test-llm");
-        // 裸上下文不加载 application.properties，须显式指向测试库 MySQL（生产唯一真相源）。
-        props.setProperty("yunxi.config.backend", "mysql");
-        props.setProperty("yunxi.config.mysql.jdbc-url",
-                "jdbc:mysql://127.0.0.1:3306/yunxi_test_config?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai");
-        props.setProperty("yunxi.config.mysql.jdbc-user", "root");
-        props.setProperty("yunxi.config.mysql.jdbc-password", "root");
+        // 裸上下文不加载 application.properties，须显式指向测试库 PostgreSQL（生产唯一真相源）。
+        props.setProperty("yunxi.config.backend", "postgres");
+        props.setProperty("yunxi.config.postgres.jdbc-url",
+                "jdbc:postgresql://127.0.0.1:5432/yunxi_test_config");
+        props.setProperty("yunxi.config.postgres.jdbc-user", "postgres");
+        props.setProperty("yunxi.config.postgres.jdbc-password", "postgres");
         if (exportDir != null) {
             props.setProperty("yunxi.muse.builtin-export-dir", exportDir);
         }

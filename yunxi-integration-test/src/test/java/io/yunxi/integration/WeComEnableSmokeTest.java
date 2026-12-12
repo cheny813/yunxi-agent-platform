@@ -35,6 +35,7 @@ import io.yunxi.app.YunxiApplication;
         // SecurityConfig 拒绝空口令启动，复用与 ProtocolIngressE2eTest 相同的测试口令。
         "yunxi.security.user-name=health",
         "yunxi.security.user-password=health123",
+        "yunxi.security.reset-admin-credential=true",
         "yunxi.im.wecom.enabled=true",
         "yunxi.im.wecom.channel-id=wecom-smoke",
         "yunxi.im.wecom.corpid=smokeCorpId",

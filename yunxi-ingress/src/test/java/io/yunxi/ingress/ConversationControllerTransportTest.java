@@ -1,24 +1,31 @@
 package io.yunxi.ingress;
 
+import static org.hamcrest.Matchers.startsWith;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import io.yunxi.runtime.ProtocolUserIdResolver;
 import io.yunxi.runtime.Settle;
 import io.yunxi.runtime.tenant.HeaderTenantResolver;
 import io.yunxi.runtime.tenant.TenantConfig;
-import java.time.Instant;
+import java.util.concurrent.atomic.AtomicReference;
 import org.springframework.beans.factory.ObjectProvider;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
 
 /**
  * 入口层 transport 验证：{@link ConversationController} 是纯 HTTP 传输层，把结算状态映射为 HTTP 语义状态码，
@@ -179,6 +186,92 @@ class ConversationControllerTransportTest {
                 () -> controllerWithKeepalive(java.time.Duration.ofMillis(20)).runStream(request, emitter));
         sink.tryEmitComplete();
         Mockito.verify(emitter, Mockito.timeout(1000)).complete();
+    }
+
+    @Test
+    void complete_blankSessionId_generatesCanonicalAndEchoesInResponse() throws Exception {
+        AtomicReference<String> captured = new AtomicReference<>();
+        when(ingressGateway.complete(any())).thenAnswer(inv -> {
+            ConversationRequest req = inv.getArgument(0);
+            captured.set(req.getSessionId());
+            return Mono.just(new ConversationResponse("agent-1", req.getSessionId(), "reply",
+                    Settle.Status.OK, null));
+        });
+
+        mvc.perform(post("/api/conversations").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"agentId\":\"agent-1\",\"userId\":\"user-1\",\"text\":\"hi\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.sessionId", startsWith("sess-")));
+
+        assertNotNull(captured.get());
+        assertTrue(captured.get().startsWith("sess-"));
+    }
+
+    @Test
+    void complete_explicitSessionId_preserved() throws Exception {
+        AtomicReference<String> captured = new AtomicReference<>();
+        when(ingressGateway.complete(any())).thenAnswer(inv -> {
+            ConversationRequest req = inv.getArgument(0);
+            captured.set(req.getSessionId());
+            return Mono.just(new ConversationResponse("agent-1", req.getSessionId(), "reply",
+                    Settle.Status.OK, null));
+        });
+
+        mvc.perform(post("/api/conversations").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"agentId\":\"agent-1\",\"userId\":\"user-1\","
+                                + "\"sessionId\":\"my-session\",\"text\":\"hi\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.sessionId").value("my-session"));
+
+        org.junit.jupiter.api.Assertions.assertEquals("my-session", captured.get());
+    }
+
+    @Test
+    void stream_blankSessionId_sendsSessionEventFirstWithSameValue() throws Exception {
+        Sinks.Many<io.agentscope.core.event.AgentEvent> sink =
+                Sinks.many().unicast().onBackpressureBuffer();
+        AtomicReference<String> captured = new AtomicReference<>();
+        when(ingressGateway.stream(any())).thenAnswer(inv -> {
+            captured.set(((ConversationRequest) inv.getArgument(0)).getSessionId());
+            return sink.asFlux();
+        });
+
+        MvcResult asyncResult = mvc.perform(post("/api/conversations/stream")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"agentId\":\"agent-1\",\"userId\":\"user-1\",\"text\":\"hi\"}"))
+                .andExpect(request().asyncStarted())
+                .andReturn();
+
+        sink.tryEmitComplete();
+        String body = mvc.perform(asyncDispatch(asyncResult))
+                .andReturn().getResponse().getContentAsString();
+
+        assertTrue(body.startsWith("event:session\n"), "首帧应为 session 事件: " + body);
+        assertNotNull(captured.get());
+        assertTrue(captured.get().startsWith("sess-"));
+        assertTrue(body.contains("\"sessionId\":\"" + captured.get() + "\""),
+                "首帧 sessionId 应为 canonical 值: " + body);
+    }
+
+    @Test
+    void stream_explicitSessionId_sendsSessionEventWithEchoedValue() throws Exception {
+        Sinks.Many<io.agentscope.core.event.AgentEvent> sink =
+                Sinks.many().unicast().onBackpressureBuffer();
+        when(ingressGateway.stream(any())).thenReturn(sink.asFlux());
+
+        MvcResult asyncResult = mvc.perform(post("/api/conversations/stream")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"agentId\":\"agent-1\",\"userId\":\"user-1\","
+                                + "\"sessionId\":\"my-session\",\"text\":\"hi\"}"))
+                .andExpect(request().asyncStarted())
+                .andReturn();
+
+        sink.tryEmitComplete();
+        String body = mvc.perform(asyncDispatch(asyncResult))
+                .andReturn().getResponse().getContentAsString();
+
+        assertTrue(body.startsWith("event:session\n"), "首帧应为 session 事件: " + body);
+        assertTrue(body.contains("\"sessionId\":\"my-session\""), "首帧应回显显式 sessionId: " + body);
     }
 
     private ConversationController controllerWithKeepalive(java.time.Duration interval) {

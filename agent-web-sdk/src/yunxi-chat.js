@@ -17,6 +17,9 @@
  * A2UI 界面载荷：后端在流末下发 `a2ui-message` 命名事件（载荷 { surfaceId, messages, issues }，
  * 已在后端经协议校验），SDK 分发给 onA2ui 回调；正文中 `<a2ui-json>` 哨兵块为协议传输
  * 载体，SDK 统一剥离（展示细节剥离在此唯一实现，前端不重复解析协议）。
+ *
+ * 会话登记：平台可下发 `session` 命名事件（载荷 { sessionId }），SDK 用其中的值覆盖内部会话
+ * 并分发给 onSession，供上层登记到会话列表；该事件不进入正文与其余回调。
  */
 
 (function (global) {
@@ -76,6 +79,33 @@
     var parsed = _parseSseBlock(chunk);
     if (!parsed || parsed.event !== 'agent-event') return null;
     return parsed.data;
+  }
+
+  // 消费 session 命名事件：平台返回的会话编号覆盖内部值并透出给上层登记，
+  // 不进入正文增量，也不影响其他命名事件的分发。返回 true 表示本块已处理。
+  function _consumeSession(parsed, handlers) {
+    if (!parsed || parsed.event !== 'session') return false;
+    var sessionId = parsed.data && parsed.data.sessionId;
+    if (typeof sessionId === 'string' && sessionId) {
+      _sessionId = sessionId;
+      if (typeof handlers.onSession === 'function') handlers.onSession(sessionId);
+    }
+    return true;
+  }
+
+  // 把平台的 error 命名事件（ConversationResponse 载荷：status/errorCode/description）
+  // 转为携带结构化字段的 Error 抛出——执行故障必须终结流并触发 onError，禁止静默吞掉后
+  // 照常回调 onDone（正文静默截断假象）。
+  function _errorFromPayload(data) {
+    var err = new Error((data && (data.description || data.errorCode)) || 'platform error');
+    if (data) {
+      err.status = data.status;
+      err.errorCode = data.errorCode;
+      err.description = data.description;
+      err.agentId = data.agentId;
+      err.sessionId = data.sessionId;
+    }
+    return err;
   }
 
   // 剥离正文中的界面协议哨兵块（纯展示细节；协议解析由后端/专用渲染器完成，
@@ -196,6 +226,8 @@
         buffer = buffer.slice(idx + 2);
         var parsed = _parseSseBlock(block);
         if (!parsed) continue;
+        if (_consumeSession(parsed, handlers)) continue;
+        if (parsed.event === 'error') throw _errorFromPayload(parsed.data);
         if (parsed.event === 'a2ui-message') {
           if (typeof handlers.onA2ui === 'function') handlers.onA2ui(parsed.data);
           continue;
@@ -224,7 +256,11 @@
     if (buffer.trim()) {
       var tailParsed = _parseSseBlock(buffer);
       if (tailParsed) {
-        if (tailParsed.event === 'a2ui-message') {
+        if (_consumeSession(tailParsed, handlers)) {
+          // 会话编号已登记，尾部无需继续分发
+        } else if (tailParsed.event === 'error') {
+          throw _errorFromPayload(tailParsed.data);
+        } else if (tailParsed.event === 'a2ui-message') {
           if (typeof handlers.onA2ui === 'function') handlers.onA2ui(tailParsed.data);
         } else if (tailParsed.event === 'macro-dsl') {
           if (typeof handlers.onMacroDsl === 'function') {
@@ -282,9 +318,11 @@
  *   onDelta(delta, full) 流式增量（full 为剥离哨兵块后的可见正文）
  *   onDone(full)          流/同步结束（同上，可见正文）
    *   onA2ui(payload)       Google A2UI 1.0 界面载荷（payload = { surfaceId, messages, issues }）
-   *   onMacroDsl(dsl)       @macroui/a2ui DSL 文本（报表/图表/表格，流末下发）
-   *   onError(err)          错误回调（仍会向上抛出）
-   */
+ *   onMacroDsl(dsl)       @macroui/a2ui DSL 文本（报表/图表/表格，流末下发）
+ *   onSession(sessionId)  平台下发的会话编号（仅登记，不进正文）
+ *   onError(err)          错误回调（仍会向上抛出；流中平台 error 命名事件转为携带
+ *                         status/errorCode/description 字段的 Error，此时不回调 onDone）
+ */
   async function yunxiChat(opts) {
     opts = opts || {};
     var handlers = {
@@ -292,17 +330,19 @@
       onDone: opts.onDone,
       onTodo: opts.onTodo,
       onA2ui: opts.onA2ui,
-      onMacroDsl: opts.onMacroDsl
+      onMacroDsl: opts.onMacroDsl,
+      onSession: opts.onSession
     };
 
-    var sessionId = opts.sessionId || null;
-    if (opts.autoManageConversation !== false && !sessionId) {
+    var autoManage = opts.autoManageConversation !== false;
+    var sessionId = opts.sessionId || (autoManage ? _sessionId : null) || null;
+    if (autoManage && !sessionId) {
       sessionId = _uuid();
     }
-    var body = _buildBody(opts, sessionId);
-    if (opts.autoManageConversation !== false && sessionId) {
+    if (autoManage && sessionId) {
       _sessionId = sessionId;
     }
+    var body = _buildBody(opts, sessionId);
 
     try {
       if (opts.mode === 'sync') {

@@ -6,8 +6,10 @@ import java.util.List;
  * 调用者策略：某租户某调用者范围（scope）下可使用工具的 allow / deny / ask 三清单。
  *
  * <p>真相源为配置平面（kind=caller_policy，item_id=tenantId:scope），运行时镜像读；
- * 判定语义 = 定义门（构建期 PermissionTemplateResolver）AND 调用者门（本策略，运行期
- * CallerPolicyMiddleware），两道门共用框架 {@code PermissionEngine} 类，不建第二套 DSL。</p>
+ * 判定语义 = 定义门（构建期 PermissionTemplateResolver，翻译进框架 {@code PermissionContextState}
+ * 由框架 {@code PermissionEngine} 裁决）AND 调用者门（本策略，运行期由框架 Toolkit 层的
+ * {@code CallerPolicyInterceptor} 做参数级 allow/deny 判定）。两道门分处框架权限引擎与产品平面拦截器，
+ * 共享数据模型与判定顺序；调用者门不建第二套权限引擎。</p>
  *
  * <p>scope 取值约定：{@code user:&lt;userId&gt;} / {@code app:&lt;appId&gt;} / {@code default}。
  * 运行时按 user → app → default 顺序取首个命中的策略；未命中 = 该调用者无调用者门（透传，

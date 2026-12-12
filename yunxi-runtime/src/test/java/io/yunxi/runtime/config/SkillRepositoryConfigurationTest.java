@@ -3,7 +3,7 @@ package io.yunxi.runtime.config;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.agentscope.core.skill.repository.GitSkillRepository;
-import io.agentscope.extensions.jdbc.skill.JdbcAgentSkillRepository;
+import io.yunxi.runtime.skill.TenantRoutingSkillRepository;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
@@ -25,7 +25,7 @@ class SkillRepositoryConfigurationTest {
     void jdbcAndGitDisabledByDefault() {
         runner.run(context -> {
             assertThat(context).doesNotHaveBean(DataSource.class);
-            assertThat(context).doesNotHaveBean(JdbcAgentSkillRepository.class);
+            assertThat(context).doesNotHaveBean(TenantRoutingSkillRepository.class);
             assertThat(context).doesNotHaveBean(GitSkillRepository.class);
         });
     }

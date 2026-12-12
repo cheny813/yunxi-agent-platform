@@ -53,7 +53,8 @@ class IdentityNormalizingDecoratorsTest {
         Channel realChannel = mock(Channel.class);
         when(realChannel.channelId()).thenReturn(CHANNEL);
         IdentityNormalizingChannel decorator = new IdentityNormalizingChannel(
-                realChannel, strictNormalizer, new io.yunxi.runtime.tenant.TenantLifecycleService(configCenter));
+                realChannel, strictNormalizer, new io.yunxi.runtime.tenant.TenantLifecycleService(configCenter),
+                null, "agent-1");
 
         decorator.init(realGateway);
 
@@ -68,7 +69,7 @@ class IdentityNormalizingDecoratorsTest {
         configCenter.registerIdentityLink(
                 new io.yunxi.definition.IdentityLink(TENANT, CHANNEL, "wx-1", "user-001",
                         io.yunxi.definition.IdentityLinkStatus.ACTIVE, "2026-12-03T00:00:00Z", 1));
-        IdentityNormalizingGateway gateway = new IdentityNormalizingGateway(realGateway, strictNormalizer, new io.yunxi.runtime.tenant.TenantLifecycleService(configCenter));
+        IdentityNormalizingGateway gateway = new IdentityNormalizingGateway(realGateway, strictNormalizer, new io.yunxi.runtime.tenant.TenantLifecycleService(configCenter), null, "agent-1");
 
         gateway.run(msg("wx-1"), List.<Msg>of());
 
@@ -80,7 +81,7 @@ class IdentityNormalizingDecoratorsTest {
 
     @Test
     void gatewayDecorator_strictUnbound_rejectsBeforeReachingRealGateway() {
-        IdentityNormalizingGateway gateway = new IdentityNormalizingGateway(realGateway, strictNormalizer, new io.yunxi.runtime.tenant.TenantLifecycleService(configCenter));
+        IdentityNormalizingGateway gateway = new IdentityNormalizingGateway(realGateway, strictNormalizer, new io.yunxi.runtime.tenant.TenantLifecycleService(configCenter), null, "agent-1");
 
         assertThrows(IdentityUnboundException.class,
                 () -> gateway.run(msg("stranger"), List.<Msg>of()));
@@ -89,7 +90,7 @@ class IdentityNormalizingDecoratorsTest {
 
     @Test
     void gatewayDecorator_ungovernedMessage_passesThroughUnchanged() {
-        IdentityNormalizingGateway gateway = new IdentityNormalizingGateway(realGateway, strictNormalizer, new io.yunxi.runtime.tenant.TenantLifecycleService(configCenter));
+        IdentityNormalizingGateway gateway = new IdentityNormalizingGateway(realGateway, strictNormalizer, new io.yunxi.runtime.tenant.TenantLifecycleService(configCenter), null, "agent-1");
         MsgContext webMsg = new MsgContext("chatui", null, "room-1", null, null, Map.of())
                 .withUserId("any-user");
 

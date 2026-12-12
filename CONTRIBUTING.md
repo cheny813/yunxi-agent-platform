@@ -100,6 +100,7 @@
 - JDK 17+
 - Maven 3.8+
 - Redis 6.0+（应用必需：会话状态 / 轨迹 / 跨实例锁）
+- PostgreSQL 19（应用必需：ConfigCenter / 调度 / 审计 / JEV / 技能存储等平台自有持久化；连接参数见 `POSTGRES_JDBC_URL` 等环境变量）
 - （可选）MySQL 8.0+ —— 仅当运行 `mcp-nutrition` MCP 服务时；Milvus / 本机 Ollama —— 仅当启用向量检索类工具时
 - Docker / Docker Compose —— 仅当使用 `deploy/infra` 本地基础设施栈时
 
@@ -131,13 +132,13 @@ yunxi-agent-platform/
 ├── yunxi-intelligence/       # 意图引擎 + 自进化引擎（MUSE）
 ├── yunxi-capability/         # 能力平面（MCP / 技能 / 数据接入）
 ├── yunxi-definition/         # 唯一契约平面（AgentSpec / SPI / 编解码）
-├── yunxi-fabric/             # aistio 管控面对接（单一集成点）
+├── yunxi-fabric/             # 分布式运行时后端（Redis 消息总线 / 会话轮次闸门）
 ├── yunxi-ingress/            # 统一入口网关（四协议聚合）
 ├── yunxi-observability/      # 可观测性中间件
 ├── yunxi-integration-test/   # 集成测试
 ├── agent-web-sdk/            # JavaScript SDK
 ├── yunxi-nutritionist-web/   # 营养师前端（参考示例）
-├── deploy/                   # 部署编排（infra / aistio / helm / k8s）
+├── deploy/                   # 部署编排（infra / helm / k8s）
 ├── scripts/                  # 工具脚本
 ├── docs/                     # 文档
 ├── start-yunxi.ps1           # 后端启动脚本

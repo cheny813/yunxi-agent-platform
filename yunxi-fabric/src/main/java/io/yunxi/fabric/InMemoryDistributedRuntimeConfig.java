@@ -2,8 +2,6 @@ package io.yunxi.fabric;
 
 import io.agentscope.harness.agent.DistributedStore;
 import io.agentscope.harness.agent.filesystem.remote.store.BaseStore;
-import io.agentscope.harness.agent.gateway.LocalSessionTurnGate;
-import io.agentscope.harness.agent.gateway.SessionTurnGate;
 import io.agentscope.harness.agent.sandbox.SandboxExecutionGuard;
 import io.agentscope.harness.agent.sandbox.SandboxIsolationKey;
 import io.agentscope.harness.agent.sandbox.SandboxLease;
@@ -16,13 +14,8 @@ import java.util.concurrent.Semaphore;
  * 平台织面。单机、非持久化的分布式运行时后端实现（兜底 / 测试 / 演示用）。
  *
  * <p>不装配任何分布式存储；AgentScope-Java 退化为进程内内存态，正确性由本地 CAS 保证，无跨副本互斥。
- * 但单机进程内仍需防止同一会话的并发重入，故 {@link #sessionTurnGate()} 返回进程内公平信号量，
- * 与 {@link RedisDistributedRuntimeConfig} 在「同会话串行化」语义上保持一致，只是作用域限于单 JVM。
  */
 public class InMemoryDistributedRuntimeConfig implements DistributedRuntimeConfig {
-
-    /** 进程内共享的会话轮次闸门，保证同会话串行化（作用域限于单 JVM）。 */
-    private static final SessionTurnGate IN_PROCESS_GATE = new LocalSessionTurnGate();
 
     /** 统一文件存储后端（外部注入；null 时回退进程内 InMemoryBaseStore）。 */
     private final BaseStore fileBaseStore;
@@ -43,12 +36,6 @@ public class InMemoryDistributedRuntimeConfig implements DistributedRuntimeConfi
     @Override
     public DistributedStore distributedStore() {
         return null;
-    }
-
-    /** 返回进程内公平信号量闸门，保证单机同会话串行化（不跨 JVM）。 */
-    @Override
-    public SessionTurnGate sessionTurnGate() {
-        return IN_PROCESS_GATE;
     }
 
     /** 文件存储后端统一由一处配置注入；未注入时回退进程内 InMemoryBaseStore。 */

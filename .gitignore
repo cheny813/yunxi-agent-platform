@@ -112,8 +112,7 @@ build/
 .env.local
 .env.*.local
 .env.aistio
-# 营养师前端的 .env 随仓提交（开发期凭证与上游配置，模板见 .env.example）
-!yunxi-nutritionist-web/.env
+# 前端与 BFF 均不提交环境文件；凭证只通过 BFF 进程环境或密钥管理注入
 启动项目.bat
 
 # 本地测试文件
@@ -150,6 +149,8 @@ docs/guide/**/*.tmp
 .repowise/
 # 本地 MCP 配置（含本机仓库路径），以 .mcp.json.example 模板进包、实际配置不发布
 .mcp.json
+# Graphify 知识图谱产物：本地生成的知识图谱与语义抽取缓存，不进开源包
+graphify-out/
 
 # ============================================================
 # 内部工作目录与本地工具数据（不进开源包）

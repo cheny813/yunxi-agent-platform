@@ -17,6 +17,7 @@ public interface ScheduledRunMapper {
     /** 按租户 + 可选条件分页查询；表名须经调用方白名单校验，tenantId 由查询对象强制非空。 */
     List<ScheduledRunRow> query(@Param("table") String table, @Param("q") ScheduledRunQuery query);
 
-    /** 删除终态时间早于截止时刻的记录，返回删除条数；表名须经调用方白名单校验。 */
-    int purgeBefore(@Param("table") String table, @Param("cutoff") String cutoff);
+    /** 删除终态时间早于截止时刻的记录，分批执行（单批行数由 batchSize 指定）；表名须经调用方白名单校验。 */
+    int purgeBefore(@Param("table") String table, @Param("cutoff") String cutoff,
+            @Param("batchSize") int batchSize);
 }

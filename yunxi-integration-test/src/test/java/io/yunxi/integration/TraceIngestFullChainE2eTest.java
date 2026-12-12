@@ -11,11 +11,16 @@ import io.agentscope.core.model.ToolSchema;
 import io.agentscope.core.message.Msg;
 import io.yunxi.app.YunxiApplication;
 import io.yunxi.observability.TraceQuery;
-import io.yunxi.observability.TraceRecord;
+import io.yunxi.observability.TraceSummary;
 import io.yunxi.observability.TraceStore;
 import io.yunxi.runtime.ModelFactory;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.List;
 import java.util.Map;
+import javax.sql.DataSource;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -46,6 +51,7 @@ import reactor.core.publisher.Flux;
 @TestPropertySource(properties = {
         "yunxi.security.user-name=admin",
         "yunxi.security.user-password=test-secret",
+        "yunxi.security.reset-admin-credential=true",
         "yunxi.intent.enabled=false"
 })
 class TraceIngestFullChainE2eTest {
@@ -58,6 +64,27 @@ class TraceIngestFullChainE2eTest {
 
     @Autowired
     private TraceStore traceStore;
+
+    /** 轨迹落库表（生产由部署期 SQL 创建）；测试库在用例前自建，幂等可重复执行。 */
+    @Autowired
+    private DataSource dataSource;
+
+    @BeforeEach
+    void createTraceTableIfAbsent() throws SQLException {
+        try (Connection connection = dataSource.getConnection();
+             Statement statement = connection.createStatement()) {
+            statement.execute("DROP TABLE IF EXISTS yunxi_trace");
+            statement.execute("CREATE TABLE yunxi_trace ("
+                    + "trace_id VARCHAR(128) NOT NULL, "
+                    + "tenant_id VARCHAR(128) NOT NULL, "
+                    + "user_id VARCHAR(255) NOT NULL, "
+                    + "session_id VARCHAR(255) NOT NULL, "
+                    + "created_at VARCHAR(40) NOT NULL, "
+                    + "spans_json TEXT NOT NULL, "
+                    + "span_count INT NOT NULL, "
+                    + "PRIMARY KEY (trace_id))");
+        }
+    }
 
     /** 桩模型工厂：替换真实模型解析，Agent 轮次零外部依赖即可完整跑通。 */
     @TestConfiguration
@@ -82,7 +109,7 @@ class TraceIngestFullChainE2eTest {
     }
 
     @Test
-    void chatTurnUnderTenantDisabledAxisIsQueryableByDefaultTenant() {
+    void chatTurnUnderTenantDisabledAxisIsQueryableByDefaultTenant() throws InterruptedException {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
         headers.setBasicAuth("admin", "test-secret");
@@ -96,15 +123,28 @@ class TraceIngestFullChainE2eTest {
 
         // userId 经四协议统一解析器归一为认证主体（Basic 场景为 admin），请求体 userId 不参与查询，
         // 故按租户查询后断言记录字段，而非在查询条件里预设 userId。
-        List<TraceRecord> records = traceStore.query(
+        // 落库写入经有界异步队列，读到刚写入的轨迹是最终一致的：轮询等待写线程排干。
+        List<TraceSummary> records = awaitQueryableTraces(
                 new TraceQuery("default", null, null, null, null, 0, 50));
         assertFalse(records.isEmpty(),
                 "多租户关闭形态下的调用轨迹应归属默认租户并可查（空租户轨迹是查询不可达的死数据）");
-        for (TraceRecord record : records) {
+        for (TraceSummary record : records) {
             assertEquals("default", record.tenantId(), "空租户应归一为默认租户");
-            assertFalse(record.spans().isEmpty(), "轨迹应携带聚合 span");
+            assertTrue(record.spanCount() > 0, "轨迹应携带聚合 span");
         }
         assertTrue(records.stream().anyMatch(r -> r.userId() != null && !r.userId().isEmpty()),
                 "轨迹应携带用户维度");
+    }
+
+    /** 轮询轨迹查询直至命中（异步落库最终一致），超时（5 秒）后返回空列表交由断言失败。 */
+    private List<TraceSummary> awaitQueryableTraces(TraceQuery query) throws InterruptedException {
+        for (int attempt = 0; attempt < 50; attempt++) {
+            List<TraceSummary> records = traceStore.query(query);
+            if (!records.isEmpty()) {
+                return records;
+            }
+            Thread.sleep(100);
+        }
+        return List.of();
     }
 }

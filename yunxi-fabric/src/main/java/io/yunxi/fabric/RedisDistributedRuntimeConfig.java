@@ -3,7 +3,6 @@ package io.yunxi.fabric;
 import io.agentscope.extensions.redis.state.RedisAgentStateStore;
 import io.agentscope.harness.agent.DistributedStore;
 import io.agentscope.harness.agent.filesystem.remote.store.BaseStore;
-import io.agentscope.harness.agent.gateway.SessionTurnGate;
 import io.agentscope.harness.agent.sandbox.SandboxExecutionGuard;
 import io.lettuce.core.AbstractRedisClient;
 import io.lettuce.core.RedisClient;
@@ -27,8 +26,6 @@ public class RedisDistributedRuntimeConfig implements DistributedRuntimeConfig {
 
     /** 组合式分布式存储：agentStateStore=RedisAgentStateStore，baseStore=外部注入。 */
     private final DistributedStore distributedStore;
-    /** 跨实例会话轮次闸门：多副本同会话串行化。 */
-    private final SessionTurnGate sessionTurnGate;
     /** 文件存储后端（工作区/MEMORY/RAG/技能），由外部统一注入、不依赖 Redis。 */
     private final BaseStore sharedChunkStore;
     /** 基于全局 Lettuce 的跨实例沙箱执行守卫（防 last-write-wins）。 */
@@ -70,7 +67,6 @@ public class RedisDistributedRuntimeConfig implements DistributedRuntimeConfig {
                 .baseStore(baseStore)
                 .sandboxExecutionGuard(this.sandboxGuard)
                 .build();
-        this.sessionTurnGate = new RedisSessionTurnGate(redisTemplate, keyPrefix);
         this.sharedChunkStore = baseStore;
     }
 
@@ -78,12 +74,6 @@ public class RedisDistributedRuntimeConfig implements DistributedRuntimeConfig {
     @Override
     public DistributedStore distributedStore() {
         return distributedStore;
-    }
-
-    /** 返回 Redis 跨实例轮次闸门（多副本同会话串行化），复用全局工厂。 */
-    @Override
-    public SessionTurnGate sessionTurnGate() {
-        return sessionTurnGate;
     }
 
     /** 返回外部统一注入的 BaseStore（文件存储，不依赖 Redis）。 */

@@ -1,12 +1,16 @@
 package io.yunxi.config;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.core.io.Resource;
+import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -40,5 +44,29 @@ class ConfigFragmentValidationTest {
 
         assertTrue(missing.isEmpty(),
                 "Missing config fragments referenced by config/imports.yml: " + missing);
+    }
+
+    @Test
+    void everyFragmentIsImported() throws Exception {
+        ClassPathResource imports = new ClassPathResource("config/imports.yml");
+        String content = new String(imports.getInputStream().readAllBytes());
+        Matcher matcher = IMPORT_PATTERN.matcher(content);
+        Set<String> imported = new HashSet<>();
+        while (matcher.find()) {
+            imported.add(matcher.group().substring("classpath:config/".length()));
+        }
+
+        Resource[] fragments = new PathMatchingResourcePatternResolver()
+                .getResources("classpath*:config/*.yml");
+        List<String> orphan = new ArrayList<>();
+        for (Resource fragment : fragments) {
+            String name = fragment.getFilename();
+            if (name != null && !"imports.yml".equals(name) && !imported.contains(name)) {
+                orphan.add(name);
+            }
+        }
+        orphan.sort(String::compareTo);
+        assertTrue(orphan.isEmpty(),
+                "Config fragments not imported by config/imports.yml (orphan switches never take effect): " + orphan);
     }
 }

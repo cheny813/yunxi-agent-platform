@@ -14,7 +14,7 @@ public interface ConfigCenterMapper {
                    @Param("kind") String kind,
                    @Param("itemId") String itemId);
 
-    /** 原子 upsert（MySQL ON DUPLICATE KEY UPDATE）。 */
+    /** 原子 upsert（PostgreSQL ON CONFLICT DO UPDATE）。 */
     int upsert(@Param("table") String table,
                @Param("kind") String kind,
                @Param("itemId") String itemId,

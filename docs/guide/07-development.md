@@ -262,41 +262,9 @@ yunxiChat({
 
 ---
 
-## AgentScope Service 管控面集成（aistio）
+## 框架基线升级（2.1.0-beta2）
 
-yunxi 通过 `yunxi-fabric` 模块的 `io.yunxi.fabric.aistio` 适配层接入 AgentScope Service 管控面（底层框架生态称 aistio），把每个已装配的 `HarnessAgent` 注册为一个**被管控的数据面 Agent 实例**，从而获得 Agent 管控、治理可视化与会话干预能力。配置项与启用步骤见 [06. 配置参考 - AgentScope Service 管控面配置（aistio）](./06-configuration.md#aistio)。
-
-> 接入形态是**数据面实例接入**：yunxi 作为受管控的 Agent 实例，由控制面下发任务、yunxi 执行并经 gRPC 回传事件。把 yunxi 的 Agent 定义反向导出为管控面 DAG 编排定义（声明式 Workflow 编排图挂载）不在当前实现范围，相关能力以 AgentScope Service 官方文档为准。
-
-### 1. 单一集成点
-
-所有 aistio 接线收敛在 `yunxi-fabric` 一处，绝不在其他模块自建注册 / 心跳 / gRPC 逻辑：
-
-- `AistioConnector`（`@Component`，`yunxi.aistio.enabled=true` 时装配）—— 单一集成点。对每个已装配的 `HarnessAgent` 调用框架 `Aistio.instrument(agent, AistioConfig, adapter)`，将注册 / 心跳 / gRPC 对话流 / 数据面契约 / 任务接活全部交给框架，yunxi 不重实现。
-- `AistioIntegrationProperties` —— 仅承载 yunxi 侧连接参数（`yunxi.aistio.*`）；注册 / 心跳 / gRPC / 契约等语义由框架 `Aistio.instrument` 负责。
-- `AistioLifecycle` —— 优雅下线闸门（`stopAccepting()`），缩容 / 下线前拒绝新接活。
-- `YunxiFrameworkAdapter` —— 实现框架 `FrameworkAdapter`：承载 `handleAgentTask`（任务接活）、上下文抽取与 observer 中间件等。
-- `YunxiAgentBuilderSupplier` —— 工作区 Agent 构建器底座，仅补平台底座（MCP 工具箱 / MUSE 元工具 / 分布式存储 / 横切中间件），模型经框架全局 `ModelRegistry` 解析（不重实现执行器 / 工具翻译）。
-- `AistioIntegration` —— 实现框架 `AgentBuildContributor`，在 Agent 装配期注入 aistio 接线。
-- `RedisDistributedRuntimeConfig` / `InMemoryDistributedRuntimeConfig` —— 分布式运行时装配（`DistributedStore` + `SessionTurnGate`）。
-
-### 2. 已落地的核心能力
-
-| 能力 | 实现 | 说明 |
-|------|------|------|
-| HTTP 自注册 + 心跳 | 框架 `HttpSelfRegistration`（`AistioConfig.startHttpRegister(true)`，默认开） | 启动期向控制面 `POST /api/v1/agent-registrations` 注册并周期心跳；`instanceKey` 默认取 `${app}-${host}-${port}`（覆盖框架默认 UUID，对齐实例键稳定唯一约定） |
-| gRPC 对话流 | 框架 gRPC 传输（`AistioConfig.startGrpc(true)`） | 控制面经 gRPC 推对话、yunxi 回传事件流；`AistioConnector` 默认 `startGrpc=false`，须显式开启 |
-| 任务接活（AgentTask） | `HarnessAgentTaskStarter` + `YunxiFrameworkAdapter.handleAgentTask` | 控制面经 `dispatchExternal` 下推 `AgentTaskAssignment`，yunxi 跑该 Agent；含工作区定义任务时经 `HarnessWorkspaceAgentFactory` 声明 `workspace-definition-v1` 能力，避免定义任务被 skip |
-| 优雅下线 | `AistioLifecycle.stopAccepting()` | 缩容 / 下线前关闭 accepting 闸门 |
-| 跨实例会话串行化 | `RedisSessionTurnGate`（实现框架 `SessionTurnGate`） | 经 `DistributedRuntimeConfig.sessionTurnGate()` 装配，解决跨实例对话互斥（框架 `DistributedStore.sessionTurnGate()` 默认 `null`，yunxi 显式装配） |
-| 分布式状态存储 | `RedisDistributedRuntimeConfig` | 装配 `DistributedStore`，多实例共享 Agent 状态 |
-
-### 3. 启用要点
-
-- 总开关 `yunxi.aistio.enabled=true` 时才装配 `AistioConnector`，避免禁用时因空控制面 URL 在 Bean 创建期失败。
-- `yunxi.aistio.control-plane-url` 与 `internal-token` 必填；`base-url` 须填**管控面容器可达**的宿主机地址（不可填 `localhost`，否则容器内 prober 探活被拒）。
-- `yunxi.aistio.start-grpc=true` 才启用 gRPC 对话流（默认 `false`）。
-- `yunxi.aistio.instance-key` 未配置时自动取 `${app}-${host}-${port}`，建议保持默认以获得稳定唯一实例键。
+平台基线已升级为 AgentScope-Java 2.1.0-beta2：A2A 适配到协议 1.0（SDK 1.5.1.Final），MCP SDK 2.0 已重新编译通过。beta2 移除了旧 AgentScope Service 控制面模块，平台原先位于 `yunxi-fabric` 的 aistio 适配层与相关配置、部署编排已全部删除，自该版本起不再提供该集成；旧 jar 依赖 beta2 core 已删除的 `io.agentscope.core.session` 包，跨版本混用只会形成运行时假兼容。Durable 持久执行层已接入，默认关闭；切流租户经 `DurableExecutionRouter` 与 `DurableCommandGateway` 走统一执行内核，未切流租户保持 `ExecutionFacade` → 框架 HarnessAgent 与会话闸门路径。
 
 ---
 

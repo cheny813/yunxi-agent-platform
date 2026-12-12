@@ -36,3 +36,8 @@ export function useTenants() {
     changeStatus,
   }
 }
+
+/** 租户下拉/表格统一显示形态：租户ID（租户名）；未登记名称时只显示 ID。 */
+export function tenantLabel(tenant: TenantRecord): string {
+  return tenant.displayName ? `${tenant.tenantId}（${tenant.displayName}）` : tenant.tenantId
+}

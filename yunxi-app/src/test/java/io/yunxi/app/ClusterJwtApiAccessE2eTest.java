@@ -79,6 +79,7 @@ class ClusterJwtApiAccessE2eTest {
     static void identityProperties(DynamicPropertyRegistry registry) {
         registry.add("yunxi.security.user-name", () -> "admin");
         registry.add("yunxi.security.user-password", () -> "test-secret");
+        registry.add("yunxi.security.reset-admin-credential", () -> "true");
         registry.add("yunxi.cluster.mode", () -> "cluster");
         registry.add("yunxi.identity.mode", () -> "jwt");
         registry.add("yunxi.identity.jwt-issuer", () -> ISSUER);

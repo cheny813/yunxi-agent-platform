@@ -1,32 +1,44 @@
-﻿param([int]$Port = 5173)
+﻿param([int]$Port = 5173, [switch]$Console)
 
-# 前端 dev server 启动脚本
-# 作用：把 vite 的 stdout/stderr 统一收口到仓库根 logs/nutritionist-web/，
-#       避免 dev.out.log / dev.err.log 散落在前端目录下。
+# 只启动 Vite 前端（多页站）；Java BFF 由 start-bff.ps1 单独启动（凭证注入收口在该脚本）。
+# 启动前会经端口守卫强制停掉可识别为本仓前端的旧实例（vite 端口被占时会静默 +1，必须先释放）。
+# 前端把 /api /v1 /js /bff 代理到 Java BFF（默认 http://localhost:8081），BFF 未启动时代理路径会失败。
+# 用法示例：
+#   .\start-web.ps1            # 后台启动 Vite（端口 5173，日志写入 logs\nutritionist-web\dev.out.log）
+#   .\start-web.ps1 -Console   # 前台启动，日志直接输出到控制台（Ctrl+C 停止）
+#   .\start-web.ps1 -Port 3000 # 自定义端口
 $ErrorActionPreference = "Stop"
 $webRoot = $PSScriptRoot
 $repoRoot = Split-Path -Parent $webRoot
-& (Join-Path $repoRoot 'scripts\free-frontend-port.ps1') -Port $Port -Markers 'yunxi-nutritionist-web,server/bff.js'
-$env:PORT = "$Port"
+
+# 端口释放：仅停止可识别为本仓前端的占用进程。
+& (Join-Path $repoRoot 'scripts\free-frontend-port.ps1') -Port $Port -Markers 'yunxi-nutritionist-web'
+
+if ($Console) {
+  # 前台直出：与 admin-web 的 start-web.ps1 同形态，Vite 输出直接显示在控制台。
+  Write-Host "==> 前台启动 Vite（端口 $Port，日志输出到控制台，Ctrl+C 停止）..."
+  Push-Location $webRoot
+  try {
+    npm run dev -- --port $Port --strictPort
+    if ($LASTEXITCODE -ne 0) { throw "Vite 启动失败，退出码 $LASTEXITCODE" }
+  } finally {
+    Pop-Location
+  }
+  return
+}
+
 $logDir = Join-Path $repoRoot "logs\nutritionist-web"
 New-Item -ItemType Directory -Path $logDir -Force | Out-Null
 
-Write-Host "启动前端 dev server，日志收口至：$logDir"
-
-# 凭证与上游配置统一从模块根 .env（模板见 .env.example）或环境变量读取，解析见 server/config.js。
-if (-not (Test-Path (Join-Path $webRoot '.env'))) {
-  Write-Host '未找到 .env：dev 回退平台用户 Basic；生产部署须按 .env.example 创建 .env 并填入应用凭证三头。'
-}
-
-# 以后台进程方式启动，输出重定向到 logs/，前端目录不再产生散落日志
-# 不要直接 Start-Process "npm"：Windows 上 npm 可能是 npm.cmd（非 Win32 exe），也可能是
-# nvm 等注入的 PowerShell 函数（此时 (Get-Command npm).Source 为空）。统一交给 cmd.exe /c，
-# 由 cmd 的 PATHEXT 自行解析 npm，规避 "%1 is not a valid Win32 application"。
-Start-Process -FilePath "cmd.exe" -WorkingDirectory $webRoot -ArgumentList "/c", "npm run dev" `
+Write-Host "启动 Vite 开发服务器（端口 $Port），日志收口至：$logDir"
+# Vite 把 /api /v1 /js /bff 代理到 Java BFF（默认 http://localhost:8081）；BFF 未启动时代理路径会失败。
+# Vite 不读 PORT 环境变量，端口必须显式 --port --strictPort 传入，否则会静默跳到相邻端口。
+Start-Process -FilePath "cmd.exe" -WorkingDirectory $webRoot `
+  -ArgumentList "/c", "npm run dev -- --port $Port --strictPort" `
   -RedirectStandardOutput (Join-Path $logDir "dev.out.log") `
   -RedirectStandardError (Join-Path $logDir "dev.err.log") `
   -WindowStyle Hidden
 
-Write-Host "已启动。实时查看日志："
+Write-Host "已启动。前端 http://localhost:$Port/pages/recipe-make.html"
+Write-Host "实时查看日志："
 Write-Host "  Get-Content -Tail 50 -Wait '$logDir\dev.out.log'"
-Write-Host "  Get-Content -Tail 50 -Wait '$logDir\dev.err.log'"

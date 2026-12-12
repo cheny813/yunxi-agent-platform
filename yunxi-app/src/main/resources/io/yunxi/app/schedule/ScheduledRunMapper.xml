@@ -20,13 +20,18 @@
         <if test="q.agentId != null">AND agent_id = #{q.agentId}</if>
         <if test="q.status != null">AND status = #{q.status}</if>
         ORDER BY finished_at DESC, id DESC
-        LIMIT #{q.offset}, #{q.limit}
+        LIMIT #{q.limit} OFFSET #{q.offset}
     </select>
     <!-- 保留期清理：finished_at 存 ISO-8601 字符串，同格式下字典序与时间序一致
-         （亚秒边界存在理论误差窗，对按天保留期无实际影响）。运维全表清理，不做租户过滤。 -->
+         （亚秒边界存在理论误差窗，对按天保留期无实际影响）。运维全表清理，不做租户过滤。
+         主键子查询分批删除，避免单条 DELETE 全量删大表造成的长事务与长时间行锁。 -->
     <delete id="purgeBefore">
         DELETE FROM ${table}
-        WHERE finished_at &lt; #{cutoff}
+        WHERE id IN (
+            SELECT id FROM ${table}
+            WHERE finished_at &lt; #{cutoff}
+            LIMIT #{batchSize}
+        )
     </delete>
 
 </mapper>

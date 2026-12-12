@@ -57,12 +57,11 @@ public class ApplicationLifecycleAdminController {
         if (configCenter.getApplication(request.appId()).isPresent()) {
             return ResponseEntity.status(409).body(error("应用已注册: " + request.appId()));
         }
-        String now = Instant.now().toString();
-        RegisteredApplication app = new RegisteredApplication(
-                request.appId(), tenantId, ApplicationStatus.ACTIVE,
+        RegisteredApplication app = RegisteredApplication.active(
+                request.appId(), tenantId,
                 request.displayName() == null || request.displayName().isBlank()
                         ? request.appId() : request.displayName(),
-                now, now);
+                Boolean.TRUE.equals(request.endUserAssertionEnabled()));
         configCenter.registerApplication(app);
         auditSink.emit(new io.yunxi.observability.AdminAuditEvent(Instant.now(), "admin", tenantId,
                 "application.register", request.appId(), "SUCCESS", java.util.Map.of()));
@@ -85,6 +84,25 @@ public class ApplicationLifecycleAdminController {
         auditSink.emit(new io.yunxi.observability.AdminAuditEvent(Instant.now(), "admin", current.tenantId(),
                 "application.status", appId, "SUCCESS",
                 java.util.Map.of("from", current.status(), "to", target)));
+        return ResponseEntity.ok(updated);
+    }
+
+    /** 终端用户断言能力开关：已注册应用可显式开启或关闭，未知应用 404，空请求 400。 */
+    @PatchMapping("/{appId}/end-user-assertion")
+    public ResponseEntity<?> changeEndUserAssertion(@PathVariable String appId,
+            @RequestBody AssertionRequest request) {
+        if (request == null || request.enabled() == null) {
+            return ResponseEntity.badRequest().body(error("enabled 必须显式指定 true 或 false"));
+        }
+        RegisteredApplication current = configCenter.getApplication(appId).orElse(null);
+        if (current == null) {
+            return ResponseEntity.notFound().build();
+        }
+        RegisteredApplication updated = current.withEndUserAssertion(request.enabled());
+        configCenter.registerApplication(updated);
+        auditSink.emit(new io.yunxi.observability.AdminAuditEvent(Instant.now(), "admin", current.tenantId(),
+                "application.end_user_assertion", appId, "SUCCESS",
+                java.util.Map.of("from", current.endUserAssertionEnabled(), "to", request.enabled())));
         return ResponseEntity.ok(updated);
     }
 
@@ -116,9 +134,13 @@ public class ApplicationLifecycleAdminController {
         return java.util.Map.of("error", code, "message", message);
     }
 
-    /** 注册请求：appId 与 tenantId 必填，displayName 可空（为空取 appId）。 */
-    public record RegisterRequest(String appId, String tenantId, String displayName) {}
+    /** 注册请求：appId 与 tenantId 必填，displayName 可空，断言能力缺省关闭。 */
+    public record RegisterRequest(String appId, String tenantId, String displayName,
+                                  Boolean endUserAssertionEnabled) {}
 
     /** 状态迁移请求：status 取 ACTIVE / SUSPENDED / ARCHIVED。 */
     public record StatusRequest(String status) {}
+
+    /** 终端用户断言能力更新请求：enabled 必须显式给出 true 或 false。 */
+    public record AssertionRequest(Boolean enabled) {}
 }

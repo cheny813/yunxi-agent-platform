@@ -11,7 +11,6 @@ import io.opentelemetry.sdk.OpenTelemetrySdk;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import io.yunxi.observability.InMemoryTraceStore;
 import io.yunxi.observability.TraceQuery;
-import io.yunxi.observability.TraceRecord;
 import io.yunxi.observability.TraceStore;
 import io.yunxi.runtime.tenant.InvocationContext;
 import java.util.List;
@@ -68,7 +67,7 @@ class TraceTenantRoundTripTest {
                     .blockLast();
 
             assertEquals(true, spanEnded.await(5, TimeUnit.SECONDS), "span 未在工作线程内结束");
-            List<TraceRecord> records = store.query(
+            List<io.yunxi.observability.TraceSummary> records = store.query(
                     new TraceQuery("tenant-a", null, null, null, null, 0, 50));
             assertEquals(1, records.size(), "轨迹应落库且租户维度可查");
             assertEquals("tenant-a", records.get(0).tenantId());

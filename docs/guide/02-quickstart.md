@@ -33,7 +33,7 @@
 ```
 
 **关键理解**：
-- yunxi Agent Platform 构建在 AgentScope-Java 之上
+- yunxi Agent Platform 构建在 AgentScope-Java 之上，基线版本为 2.1.0-beta2：A2A 已适配协议 1.0（SDK 1.5.1.Final），MCP SDK 2.0 已重新编译通过；beta2 移除旧 AgentScope Service 控制面后平台不再提供 aistio 集成；Durable 持久执行层已接入，默认关闭，可按租户灰度切换
 - 你编写的业务 Agent 最终由 yunxi 的 ChatAppService 编排执行
 - 你不需要直接调用 AgentScope-Java 的 API，而是通过 yunxi 的领域模型和 SPI 机制扩展
 
@@ -91,21 +91,6 @@ docker compose -f deploy/infra/docker-compose.yml ps
 | yunxi-jaeger | jaegertracing/all-in-one | 16686（WebUI）/ 4317（gRPC） | 链路追踪可视化 |
 | yunxi-attu | zilliz/attu:v2.3.3 | 8000 | Milvus Web 管理界面 |
 
-> **可选：启用 AgentScope-Service（aistio）管控面**。需要 Agent 管控 / 治理可视化 / 会话干预 / 任务接活能力时，单独拉起控制面（不依赖本平台基础设施）：
-> ```powershell
-> cd deploy/aistio
-> docker compose up -d
-> ```
-> aistio 以 AgentScope-Java 官方 Docker 镜像提供（仓库 `sca-registry.cn-hangzhou.cr.aliyuncs.com/agentscope`，平面 `as-controlplane` / `as-dataplane` / `as-gateway` / `as-scheduler`），默认版本 `2.1.0-BETA1`（须与 `yunxi-fabric` 客户端 API 版本一致）。编排脚本与说明见 `deploy/aistio/`（详见 [08. 部署指南 · aistio 控制面本地编排](./08-deployment.md#aistio) 与 [配置指南](./06-configuration.md#aistio)）。该编排包含 5 个容器，见下表：
-
-| 容器名 | 镜像/构建 | 端口 | 说明 |
-|--------|----------|------|------|
-| aistio-db | postgres:17（官方镜像） | 不映射（仅容器内网） | aistio 元数据库（builder/builder） |
-| aistio-control | as-controlplane（官方镜像） | 18081（对外） | 控制面（yunxi `yunxi.aistio.control-plane-url=http://localhost:18081`） |
-| aistio-data | as-dataplane（官方镜像） | 18082（对外） | 数据面 |
-| aistio-scheduler | as-scheduler（官方镜像） | 18083（对外） | 调度面 |
-| aistio-gateway | as-gateway（官方镜像） | 18090（对外） | 网关（对外发布到主机 18090，避开常见 8080 占用） |
-
 首次启动约 30-60 秒。Ollama 向量嵌入需在宿主机单独安装：
 
 ```powershell
@@ -122,7 +107,7 @@ docker compose -f deploy/infra/docker-compose.yml down -v       # 停止并清�
 
 > **`docker compose up -d` 不含 MCP 服务**：它们来自配套项目 [`yunxi-mcp-servers`](https://gitcode.com/chenyao813/yunxi-mcp-servers)，是独立 Java 进程。平台在 `yunxi-config/src/main/resources/config/mcp.yml` 按名声明，当前仅声明两个且均默认关闭：`nutrition-mcp`（端口 40602）与 `text2sql-mcp`（端口 40110）。需要对应工具时，先按 [yunxi-mcp-servers 仓库说明](https://gitcode.com/chenyao813/yunxi-mcp-servers) 拉起 Java 进程，再把该条目改为 `enabled: true`（详见 [仓库 README · MCP 服务（可选）](../../README.md)）；不启用时平台正常启动，仅相关工具不可用。
 >
-> **关闭这些服务**：MCP 为独立 Java 进程，按需停止对应进程即可（aistio 控制面不在此范围内，需在 `deploy/aistio` 单独用 `docker compose down` 关闭）；aistio 日志用 `cd deploy/aistio && docker compose logs -f`。详见 [仓库 README · MCP 服务（可选）](../../README.md)。
+> **关闭这些服务**：MCP 为独立 Java 进程，按需停止对应进程即可。详见 [仓库 README · MCP 服务（可选）](../../README.md)。
 
 ### 检查环境
 
@@ -177,8 +162,9 @@ mvn clean install -DskipTests
 ### 1. 设置环境变量
 
 > **用启动脚本时只需配置模型密钥（可选）**：`start-yunxi.ps1` 会在进程内自动注入模型兼容端点
-> （`OPENAI_BASE_URL` / `OPENAI_API_KEY`）、本地 dev 口令（`YUNXI_SECURITY_USER_PASSWORD=yunxi-dev-pass`）
-> 及 UTF-8 编码变量，**不读取**系统/用户作用域中残留的旧值（避免旧口令导致前后端口令不一致 401）。
+> （`OPENAI_BASE_URL` / `OPENAI_API_KEY`）、管理员初始口令种子（`YUNXI_SECURITY_USER_PASSWORD=yunxi-dev-pass`，
+> 首启播种进数据库；库中已有凭证后该配置不再参与认证）及 UTF-8 编码变量，**不读取**系统/用户作用域中
+> 残留的旧值（避免旧口令导致前后端口令不一致 401）。
 > 因此下面除 `DASHSCOPE_API_KEY` 外的变量，仅在你**不用脚本、手动 `mvn spring-boot:run`** 时才需要自己设置。
 > 密钥也可通过脚本参数 `-DashscopeKey "sk-..."` 传入（进程内、不落地）。
 
@@ -190,7 +176,7 @@ $env:DASHSCOPE_API_KEY = "sk-你的真实Key"
 # 以下变量仅在手动 spring-boot:run 时需要（脚本会自行注入）：
 # $env:OPENAI_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 # $env:OPENAI_API_KEY = $env:DASHSCOPE_API_KEY
-# $env:YUNXI_SECURITY_USER_PASSWORD = "yunxi-dev-pass"   # 本地 dev 口令；BFF 未配应用凭证时回退同一口令
+# $env:YUNXI_SECURITY_USER_PASSWORD = "yunxi-dev-pass"   # 管理员初始口令（首启播种种子；BFF 未配应用凭证时回退同一口令）
 
 # Redis（docker compose 已按 redis.yml 默认值拉起，无需改）
 # $env:REDIS_HOST = "localhost"; $env:REDIS_PORT = 6379; $env:REDIS_PASSWORD = "redispass"
@@ -206,7 +192,7 @@ Redis 连接参数以 `yunxi-config/src/main/resources/config/redis.yml` 为唯�
 
 ### 2. 初始化数据库（仅可选 MCP 服务需要）
 
-> **yunxi 平台默认连接 MySQL**：ConfigCenter 的唯一真相源在 MySQL（`yunxi.config.backend=mysql`，库 `yunxi_agent_platform`）；会话状态、跨实例锁等运行时数据走 Redis（`yunxi-config/src/main/resources/config/redis.yml` 以 `spring.data.redis` 前缀配置）。轨迹由平台采集桥写入 `TraceStore`（standalone 内存实现、cluster 的 `RedisTraceStore`），管理端经 `/v1/admin/traces` 查询，见 [14. 可观测](./14-observability.md)。
+> **yunxi 平台默认连接 MySQL**：ConfigCenter 的唯一真相源在 MySQL（`yunxi.config.backend=mysql`，库 `yunxi_agent_platform`）；会话状态、跨实例锁等运行时数据走 Redis（`yunxi-config/src/main/resources/config/redis.yml` 以 `spring.data.redis` 前缀配置）。轨迹由平台采集桥写入 `TraceStore` 的 JDBC 实现（平台共享数据库的 `yunxi_trace` 表，由 `deploy/infra/init/trace-schema.sql` 初始化，standalone 与 cluster 同一实现），管理端经 `/v1/admin/traces` 查询，见 [14. 可观测](./14-observability.md)。
 > `deploy/infra` 编排中的 MySQL 容器同时服务于平台 ConfigCenter（库 `yunxi_agent_platform`）与**可选的** `mcp-nutrition` MCP 服务（配套项目 `yunxi-mcp-servers` 的独立 Java 进程，库 `yunxi_nutrition`）。
 
 - **平台必需**：MySQL 容器须就绪，`yunxi_agent_platform` 库与 ConfigCenter 表由 `deploy/infra/init/config-center-schema.sql` 初始化；数据库不可达时应用启动 fail-fast。
@@ -236,7 +222,7 @@ yunxi Agent Platform 已整合为单体服务（yunxi-app，端口 40001）。**
 脚本行为要点：
 - 启动前**强制释放目标端口**（含前端 5173，`-Web` 时），避免旧实例占用导致 vite 静默跳到相邻端口；
 - 后台模式日志写入 `tmp/app<Port>.log`（默认 `tmp/app40001.log`），实时跟踪：`Get-Content -Encoding UTF8 -Wait -Tail 50 tmp/app40001.log`；
-- 启动完成打印后端地址与管理员口令（默认 dev 口令 `yunxi-dev-pass`）；
+- 启动完成打印后端地址与管理员口令（默认 dev 口令 `yunxi-dev-pass` 仅作首启播种种子，写入数据库后可在管理控制台「账号安全」页修改；忘记口令时设 `YUNXI_SECURITY_RESET_ADMIN_CREDENTIAL=true` 重启覆盖库中凭证）；
 - 停止后端：`Get-NetTCPConnection -LocalPort 40001 | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force }`。
 
 ### 方式二：手动 Maven 启动（Linux / macOS / 不依赖脚本时）
@@ -350,7 +336,7 @@ A: 用脚本启动会**自动结束**占用目标端口的旧实例，无需手�
 
 **Q: 后端起来了，但页面能打开、对话报 401？**
 
-A: 分两种情况：dev 未配置应用凭证时，BFF 回退注入 `admin` / `yunxi-dev-pass`；若你手动启动后端并改过 `YUNXI_SECURITY_USER_PASSWORD`，请用 `YUNXI_UI_USER` / `YUNXI_UI_PASSWORD` 同步给 BFF。真实第三方形态应在管理控制台注册应用、创建凭证，并配置 `YUNXI_APP_ID` / `YUNXI_APP_KEY_ID` / `YUNXI_APP_SECRET`，由 BFF 注入凭证三头，浏览器不持密。请求示例里的 `-u admin:yunxi-dev-pass` 需与启动输出打印的口令一致。
+A: 在管理控制台注册应用、创建凭证，然后把 `appId` / `keyId` / `secret` 注入 **Java BFF 进程环境**：`YUNXI_BFF_APP_ID` / `YUNXI_BFF_KEY_ID` / `YUNXI_BFF_SECRET`。BFF 注入凭证三头，浏览器不持密；三项缺一时 BFF 启动失败，不存在 dev Basic 回退。前端工程没有 `.env` 凭证配置。请求示例里的 `-u admin:yunxi-dev-pass` 仅用于平台管理端点，与第三方数据面调用无关。
 
 **Q: 后端起来了，但对话报模型错误 / `EXECUTION_ERROR`？**
 

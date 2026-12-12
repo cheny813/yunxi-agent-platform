@@ -14,7 +14,8 @@ import org.springframework.test.annotation.DirtiesContext;
 @SpringBootTest(properties = {
         "yunxi.scheduler.enabled=true",
         "yunxi.security.user-name=admin",
-        "yunxi.security.user-password=test-secret"
+        "yunxi.security.user-password=test-secret",
+        "yunxi.security.reset-admin-credential=true"
 })
 @DirtiesContext
 class SchedulerBackendWiringTest {

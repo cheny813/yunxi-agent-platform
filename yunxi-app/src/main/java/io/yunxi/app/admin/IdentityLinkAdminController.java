@@ -17,6 +17,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
 
 /**
  * 渠道身份绑定管理面（管理员职责）：把第三方渠道的原始用户标识绑定到平台统一身份，
@@ -43,17 +44,21 @@ public class IdentityLinkAdminController {
     private final List<IdentitySource> identitySources;
     /** 绑定写入服务：单条与批量共用的换绑告警 + 审计 + 覆盖语义。 */
     private final IdentityLinkBindingService bindingService;
+    /** 管理审计出口提供者：可选，缺失时批量导入不留管理审计（不阻断主链路）。 */
+    private final ObjectProvider<io.yunxi.observability.AdminAuditSink> adminAuditSinkProvider;
 
     /** 注入配置中心、审计出口提供者、身份来源列表与绑定服务。 */
     public IdentityLinkAdminController(
             ConfigCenter configCenter,
             ObjectProvider<io.yunxi.observability.AuditSink> auditSinkProvider,
             List<IdentitySource> identitySources,
-            IdentityLinkBindingService bindingService) {
+            IdentityLinkBindingService bindingService,
+            ObjectProvider<io.yunxi.observability.AdminAuditSink> adminAuditSinkProvider) {
         this.configCenter = configCenter;
         this.auditSinkProvider = auditSinkProvider;
         this.identitySources = identitySources != null ? identitySources : List.of();
         this.bindingService = bindingService;
+        this.adminAuditSinkProvider = adminAuditSinkProvider;
     }
 
     /** 绑定请求体。version 为可选乐观版本号；status 可选（默认 ACTIVE）。 */
@@ -142,7 +147,64 @@ public class IdentityLinkAdminController {
         body.put("created", created);
         body.put("rebound", rebound);
         body.put("unchanged", unchanged);
+        emitImportAudit(source, created, rebound, unchanged, links.size());
         return ResponseEntity.ok(body);
+    }
+
+    /**
+     * 上传 CSV 文件批量导入绑定：文件正文经 {@code IdentityLinkCsvReader} 解析
+     * （UTF-8，列序 tenantId,channel,externalUserKey,canonicalUserId[,status]，首行表头可选），
+     * 逐条走与单条绑定一致的写入语义（换绑告警 + 审计 + 最新胜出），返回分类计数。
+     * 文件缺失、为空或含非法行时整体拒绝（400），不做部分导入。
+     */
+    @PostMapping("/upload")
+    public ResponseEntity<Object> uploadCsv(@RequestParam(name = "file") MultipartFile file) {
+        if (file == null || file.isEmpty()) {
+            return ResponseEntity.badRequest().body(Map.of(
+                    "error", "invalid_request", "message", "必须上传非空的 CSV 文件"));
+        }
+        String content;
+        try {
+            content = new String(file.getBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        } catch (java.io.IOException e) {
+            return ResponseEntity.badRequest().body(Map.of(
+                    "error", "invalid_request", "message", "CSV 文件读取失败: " + e.getMessage()));
+        }
+        List<IdentityLink> links;
+        try {
+            links = io.yunxi.config.identity.IdentityLinkCsvReader.read(content);
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of(
+                    "error", "invalid_request", "message", "CSV 解析失败: " + e.getMessage()));
+        }
+        int created = 0;
+        int rebound = 0;
+        int unchanged = 0;
+        for (IdentityLink link : links) {
+            switch (bindingService.bind(link)) {
+                case CREATED -> created++;
+                case REBOUND -> rebound++;
+                case UNCHANGED -> unchanged++;
+            }
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("total", links.size());
+        body.put("created", created);
+        body.put("rebound", rebound);
+        body.put("unchanged", unchanged);
+        emitImportAudit("upload", created, rebound, unchanged, links.size());
+        return ResponseEntity.ok(body);
+    }
+
+    /** 批量导入的管理审计：分类计数进 payload，供 /v1/admin/audit 追溯批量操作。 */
+    private void emitImportAudit(String target, int created, int rebound, int unchanged, int total) {
+        io.yunxi.observability.AdminAuditSink sink = adminAuditSinkProvider.getIfAvailable();
+        if (sink != null) {
+            sink.emit(new io.yunxi.observability.AdminAuditEvent(
+                    java.time.Instant.now(), "admin", "system", "identity_link.import", target, "SUCCESS",
+                    Map.of("source", target, "total", total,
+                            "created", created, "rebound", rebound, "unchanged", unchanged)));
+        }
     }
 
     /** 列出全部身份绑定（可按 tenantId / channel 过滤）。 */

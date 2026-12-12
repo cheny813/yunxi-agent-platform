@@ -43,7 +43,7 @@ class SchedulerCrossInstanceTest {
             props.setProperty("org.quartz.jobStore.class",
                     "org.quartz.impl.jdbcjobstore.JobStoreTX");
             props.setProperty("org.quartz.jobStore.driverDelegateClass",
-                    "org.quartz.impl.jdbcjobstore.StdJDBCDelegate");
+                    "org.quartz.impl.jdbcjobstore.PostgreSQLDelegate");
             props.setProperty("org.quartz.jobStore.tablePrefix", "QRTZ_");
             props.setProperty("org.quartz.jobStore.dataSource", "itDS");
             props.setProperty("org.quartz.jobStore.isClustered", "true");
@@ -53,11 +53,11 @@ class SchedulerCrossInstanceTest {
             // 会抛 NoSuchMethodException。故直接用其 (driver,URL,user,password,max,validation)
             // 构造器创建并提供器，注册进 DBConnectionManager，由 jobStore.dataSource 按名引用，
             // 既复用 Quartz 原生提供器又绕开其损坏的无参实例化路径（生产 createQuartzScheduler 同此）。
-            props.setProperty("yunxi.jdbc.driver", "com.mysql.cj.jdbc.Driver");
-            props.setProperty("yunxi.jdbc.url", System.getProperty("MYSQL_JDBC_URL",
-                    "jdbc:mysql://127.0.0.1:3306/yunxi_agent_platform?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC"));
-            props.setProperty("yunxi.jdbc.user", System.getProperty("MYSQL_USER", "root"));
-            props.setProperty("yunxi.jdbc.password", System.getProperty("MYSQL_PASSWORD", "root"));
+            props.setProperty("yunxi.jdbc.driver", "org.postgresql.Driver");
+            props.setProperty("yunxi.jdbc.url", System.getProperty("POSTGRES_JDBC_URL",
+                    "jdbc:postgresql://127.0.0.1:5432/yunxi_test_config"));
+            props.setProperty("yunxi.jdbc.user", System.getProperty("POSTGRES_USER", "postgres"));
+            props.setProperty("yunxi.jdbc.password", System.getProperty("POSTGRES_PASSWORD", "postgres"));
             props.setProperty("yunxi.jdbc.maxConnections", "4");
             registerJdbcDataSourceProvider(props);
         } else {

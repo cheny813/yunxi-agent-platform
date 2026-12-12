@@ -16,9 +16,9 @@
 #   注意：租户隔离（tenant）位于 RAG 分块自然键首位、独立派生存储主键，与集群 key-prefix 正交，
 #   不受 key-prefix 影响。
 #
-# config.consistency.enforced：Agent 定义跨实例一致性门禁。生产 ConfigCenter 只有 MySQL 一个真相源；
-#   cluster 模式下若装配的不是 MySQL 实现（例如测试替身被误用于 cluster 上下文），运行期创建的 Agent
-#   只在单实例生效、各副本定义目录会静默分叉。生产请检查 MYSQL_JDBC_URL 与 MySQL 可达性。
+# config.consistency.enforced：Agent 定义跨实例一致性门禁。生产 ConfigCenter 只有 PostgreSQL 一个真相源；
+#   cluster 模式下若装配的不是 PostgreSQL 实现（例如测试替身被误用于 cluster 上下文），运行期创建的 Agent
+#   只在单实例生效、各副本定义目录会静默分叉。生产请检查 POSTGRES_JDBC_URL 与 PostgreSQL 可达性。
 #   默认仅启动告警；设为 true 则拒绝启动（fail-closed）。单副本以 cluster 形态运行是合法部署，故默认不阻断。
 yunxi:
   cluster:

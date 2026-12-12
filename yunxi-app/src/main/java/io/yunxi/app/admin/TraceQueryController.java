@@ -1,11 +1,17 @@
 package io.yunxi.app.admin;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.yunxi.observability.TraceQuery;
 import io.yunxi.observability.TraceRecord;
+import io.yunxi.observability.TraceReplayEvent;
+import io.yunxi.observability.TraceReplayProjector;
 import io.yunxi.observability.TraceStore;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.List;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -22,6 +28,8 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/v1/admin/traces")
 public class TraceQueryController {
+
+    private static final ObjectMapper JSON = new ObjectMapper();
 
     private final TraceStore traceStore;
 
@@ -62,6 +70,52 @@ public class TraceQueryController {
         return ResponseEntity.ok(record);
     }
 
+    /**
+     * 按 span 起始时间回放单条轨迹；只投影既有轨迹，不触发 Agent / 模型 / 工具执行。
+     * 响应体为已完整生成的 SSE 文本，事件顺序与相对偏移由 {@link TraceReplayProjector} 决定。
+     */
+    @GetMapping(value = "/{traceId}/replay", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public ResponseEntity<?> replay(@PathVariable String traceId,
+                                    @RequestParam(name = "tenantId") String tenantId) {
+        if (tenantId == null || tenantId.isBlank()) {
+            return ResponseEntity.badRequest()
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(java.util.Map.of("error", "tenantId 必填"));
+        }
+        TraceRecord record = traceStore.read(traceId);
+        if (record == null || !tenantId.equals(record.tenantId())) {
+            return ResponseEntity.notFound().build();
+        }
+        java.util.List<TraceReplayEvent> events = TraceReplayProjector.project(record);
+        StringBuilder body = new StringBuilder();
+        for (TraceReplayEvent event : events) {
+            body.append("event: span\nid: ")
+                    .append(event.sequence())
+                    .append("\ndata: ")
+                    .append(json(event))
+                    .append("\n\n");
+        }
+        body.append("event: done\ndata: ")
+                .append(json(java.util.Map.of(
+                        "traceId", traceId,
+                        "status", "done",
+                        "spanCount", events.size())))
+                .append("\n\n");
+        return ResponseEntity.ok()
+                .contentType(new MediaType(MediaType.TEXT_EVENT_STREAM, StandardCharsets.UTF_8))
+                .body(body.toString());
+    }
+
+    /** 将回放事件序列化为 JSON 文本，序列化失败转为内部错误。 */
+    private static String json(Object value) {
+        try {
+            return JSON.writeValueAsString(value);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("轨迹回放事件序列化失败", e);
+        }
+    }
+
+    /** 解析可选时间参数，空串按未指定处理。 */
     private static Instant parseInstant(String text) {
         return text == null || text.isBlank() ? null : Instant.parse(text);
     }

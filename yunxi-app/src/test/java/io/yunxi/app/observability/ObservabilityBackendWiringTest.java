@@ -10,11 +10,12 @@ import org.springframework.boot.test.context.SpringBootTest;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 可观测后端装配验证：cluster 用 Redis 共享实现，standalone 用内存实现，两模式互斥唯一。
+ * 可观测后端装配验证：轨迹两模式统一 JDBC 落库（数据库是集群共享真相源，不按模式切换），
+ * 审计 cluster 用 Redis 共享实现、standalone 用内存实现。
  */
 class ObservabilityBackendWiringTest {
 
-    /** cluster 模式：审计/轨迹必须是 Redis 实现。 */
+    /** cluster 模式：审计必须是 Redis 实现；轨迹必须是 JDBC 实现。 */
     @Nested
     @SpringBootTest(properties = {
             "yunxi.cluster.mode=cluster",
@@ -32,6 +33,7 @@ class ObservabilityBackendWiringTest {
             "spring.data.redis.port=6379",
             "llm.api-key=dummy",
             "yunxi.security.user-password=test-password",
+            "yunxi.security.reset-admin-credential=true",
             "logging.level.root=ERROR"
     })
     class Cluster {
@@ -39,19 +41,19 @@ class ObservabilityBackendWiringTest {
         @Autowired private TraceStore traceStore;
 
         @Test
-        void usesRedisBackends() {
+        void usesRedisAuditAndJdbcTraceBackends() {
             // 审计 sink 由 TenantEnrichingAuditSink 统一包装注入租户维度，真实后端在 delegate。
             assertTrue(auditSink instanceof TenantEnrichingAuditSink
                             && ((TenantEnrichingAuditSink) auditSink).delegate() instanceof RedisAuditSink,
                     "cluster 审计后端须为 Redis 实现");
             // 轨迹 store 由 TenantEnrichingTraceStore 统一包装注入租户维度，真实后端在 delegate。
             assertTrue(traceStore instanceof TenantEnrichingTraceStore
-                            && ((TenantEnrichingTraceStore) traceStore).delegate() instanceof RedisTraceStore,
-                    "cluster 轨迹后端须为 Redis 实现");
+                            && ((TenantEnrichingTraceStore) traceStore).delegate() instanceof JdbcTraceStore,
+                    "轨迹后端须为 JDBC 落库实现（集群共享真相源，不按模式切换）");
         }
     }
 
-    /** standalone 模式（默认）：审计/轨迹必须是内存实现。 */
+    /** standalone 模式（默认）：审计必须是内存实现；轨迹与 cluster 同为 JDBC 实现。 */
     @Nested
     @SpringBootTest(properties = {
             "yunxi.cluster.mode=standalone",
@@ -64,13 +66,13 @@ class ObservabilityBackendWiringTest {
         @Autowired private TraceStore traceStore;
 
         @Test
-        void usesInMemoryBackends() {
+        void usesInMemoryAuditAndJdbcTraceBackends() {
             assertTrue(auditSink instanceof TenantEnrichingAuditSink
                             && ((TenantEnrichingAuditSink) auditSink).delegate().getClass().getName().contains("InMemory"),
                     "standalone 审计后端须为内存实现");
             assertTrue(traceStore instanceof TenantEnrichingTraceStore
-                            && ((TenantEnrichingTraceStore) traceStore).delegate().getClass().getName().contains("InMemory"),
-                    "standalone 轨迹后端须为内存实现");
+                            && ((TenantEnrichingTraceStore) traceStore).delegate() instanceof JdbcTraceStore,
+                    "轨迹后端须为 JDBC 落库实现（standalone 也写库，与 ConfigCenter 同拓扑）");
         }
     }
 }

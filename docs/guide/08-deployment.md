@@ -65,11 +65,14 @@
 |---|---|---|
 | 限流 / 熔断 | Redis 共享计数 | `RedisResilienceState`（自动装配） |
 | 租户配额 / 会话闸门 | Redis | `config/tenant.yml` |
-| 审计 / 轨迹 | Redis | `RedisAuditSink` / `RedisTraceStore`（自动装配） |
+| 审计 | Redis（cluster）/ 内存（standalone） | `RedisAuditSink`（自动装配） |
+| 轨迹 | 平台共享数据库（`yunxi_trace` 表） | `JdbcTraceStore`（自动装配，standalone 与 cluster 同一实现） |
 | 文件（工作区 / MEMORY / RAG 分块 / 技能正文） | 对象存储 | `yunxi.file-storage.backend=s3|cos` + bucket/endpoint/凭证（见 `config/file-storage.yml`） |
 | 配置中心 / AgentSpec | **MySQL**（唯一真相源） | `MYSQL_JDBC_URL` + `yunxi_config` 表；Nacos 只管服务发现与 MCP 目录快照，不承载配置中心 |
 
 > 文件存储是**一处配置、一个 BaseStore**：`local` 仅开发验证；生产集群必须配 s3/cos，否则各实例文件副本分叉。会话状态/锁/计数仍走 Redis，与文件职责分离。
+
+> 分片实例注册到 Nacos 时对外公布的基址由 `yunxi.shard.base-url` 指定（未配置则按 `http://{host}:{port}` 推导），供跨实例 HTTP 转发寻址；旧配置键 `yunxi.aistio.base-url` 已废弃。
 
 **Redis 服务端拓扑（与 `yunxi.cluster.mode` 正交）**：上表的"共享 Redis"可以是单节点（云 Redis 主从 / 哨兵由基础设施保障高可用），也可以是 Redis Cluster 拓扑。切 Redis Cluster 时由部署进程注入环境变量（Spring Boot relaxed binding 直接绑定，无需在 `config/*.yml` 声明该键）：
 
@@ -180,56 +183,11 @@ docker compose up -d
 
 > Milvus 依赖 etcd 与 minio 先进入 healthy 后才会启动，首次启动约需 30-60 秒。`milvus` 服务的 `command: ["milvus", "run", "standalone"]` 不可省略，否则容器会瞬间 `Exited (1)` 退出。Nacos 3.x 控制台在 `8080`（已从 `8848` 解耦）、gRPC 客户端端口为 `9848`（`8848 + 1000`）；应用 SDK 实际连接 `nacos:9848`。
 
-> aistio 管控面不在此编排内，如需 Agent 管控 / 治理可视化能力，单独见 [aistio 控制面本地编排](#aistio)（`deploy/aistio/`）。
+#### 框架基线升级（2.1.0-beta2）
 
-#### aistio 控制面本地编排<a name="aistio"></a>
+平台基线已升级至 AgentScope-Java 2.1.0-beta2：A2A 已适配协议 1.0（SDK 1.5.1.Final），MCP SDK 2.0 已重新编译通过。beta2 移除了旧 AgentScope Service 控制面模块，本平台原先随附的控制面接线、`yunxi.aistio.*` 配置与部署编排已全部删除，自该版本起不再提供该集成；旧 jar 依赖 beta2 core 已删除的 `io.agentscope.core.session` 包，跨版本混用只会形成运行时假兼容。Durable 持久执行层已接入，默认关闭；启用时 standalone 使用框架原生 `LocalBackend`，cluster 使用框架原生 `PostgresBackend` 与独立数据源。
 
-若需要 **Agent 管控 / 治理可视化 / 会话干预 / 任务接活** 能力，单独拉起 AgentScope-Service 控制面。编排脚本与说明位于仓库 `deploy/aistio/`（`docker-compose.yml` + `01-create-schemas.sql` + `.env.example` + `README.md`），不依赖 yunxi 自有基础设施（MySQL / Redis / Milvus 等），可独立运行。
-
-aistio 以 AgentScope-Java 官方 Docker 镜像提供（见官方文档 https://java.agentscope.io/v2/zh/service/quickstart）。镜像默认 `2.1.0-BETA1`（由 `AISTIO_VERSION` / `AISTIO_REGISTRY` 环境变量覆盖），须与 `yunxi-fabric` 中 aistio 客户端协商的 API 版本一致，否则控制面握手可能失败。
-
-```powershell
-# 在仓库 deploy/aistio 目录下执行
-cd deploy/aistio
-docker compose up -d        # 拉起控制面 / 数据面 / 调度面 / 网关 / 元数据库共 5 容器
-```
-
-
-> 所有敏感值用 `${VAR:-dev默认值}` 兜底，零配置即以开发默认值启动（`BUILDER_INTERNAL_TOKEN=compose-local-internal-token-at-least-32chars` 等）；生产环境在 `deploy/aistio/` 放置同级 `.env`（已被 `.gitignore` 忽略）覆盖全部密钥，切勿向仓库提交明文。控制面首次启动会在 PostgreSQL 注入种子用户，本地开发用 **admin / admin** 登录。
-
-
-
-
-aistio 编排包含 5 个容器（均默认启动）：
-
-| 容器 | 镜像 | 主机端口 | 用途 |
-|------|------|----------|------|
-| aistio-db | postgres:17 | 不映射（仅容器内网） | 元数据库（库/用户/密码均为 `builder`） |
-| aistio-control | `as-controlplane`（官方镜像） | 18081 | 控制面（yunxi `yunxi.aistio.control-plane-url=http://localhost:18081`） |
-| aistio-data | `as-dataplane`（官方镜像） | 18082 | 数据面 |
-| aistio-scheduler | `as-scheduler`（官方镜像） | 18083 | 调度面 |
-| aistio-gateway | `as-gateway`（官方镜像） | 18090 | 网关，对外发布到主机 18090（避开常见 8080 占用） |
-
-- 主机端口统一落在空闲高位段，避开本地已占用的 5432 / 8080 / 8081 等；如需本地调试数据库，可在 `aistio-db` 的 `ports` 中自行加 `"5432:5432"`（与宿主机 Postgres 冲突时勿加）。
-- yunxi 侧接入需在 `config/aistio.yml`（统一配置中心的 `config/*.yml` 之一）配置 `yunxi.aistio.*`（详见 [配置指南 · aistio 管控面](./06-configuration.md#aistio)）。
-
-> 配套的 MCP 服务（来自 `yunxi-mcp-servers` 项目）不在此编排内：平台 `config/mcp.yml` 当前仅声明 `nutrition-mcp`（40602）与 `text2sql-mcp`（40110），且默认关闭。开发联调时按需拉起对应 Java 进程并置 `enabled: true`（首次引导场景）或经 `POST /api/mcp/servers` 动态注册（详情见仓库 README）。注意 Nacos 目录底座本身是必备的，不可达会导致启动失败。
-
-确认 aistio 各平面健康：
-
-```powershell
-docker compose ps          # 查看容器状态
-docker compose logs -f     # 跟踪日志
-```
-
-aistio 控制台（`http://localhost:18090/login`，亦提供于 `http://localhost:18081`）首次启动会在 PostgreSQL 自动注入种子用户，本地开发用 **admin / admin** 登录即可（其余种子账号 `bob/bob`、`alice/alice`；用户已存在则不会重复注入）。详见 [仓库 README · 接入 aistio 控制面](../../README.md)。
-
-关闭服务：
-
-```powershell
-docker compose down           # 停止但保留数据
-docker compose down -v        # 停止并清除所有数据（彻底重置，下次 up 重新建 schema）
-```
+> 配套 MCP 服务（来自 `yunxi-mcp-servers` 项目）不在基础设施编排内：平台 `config/mcp.yml` 当前仅声明 `nutrition-mcp`（40602）与 `text2sql-mcp`（40110），且默认关闭。开发联调时按需拉起对应 Java 进程并置 `enabled: true`（首次引导场景）或经 `POST /api/mcp/servers` 动态注册（详情见仓库 README）。Nacos 目录底座本身是必备的，不可达会导致启动失败。
 
 #### 应用容器构建
 
@@ -267,7 +225,7 @@ spec:
         - containerPort: 40001
 ```
 
-> 以上为最小示例；完整生产清单（滚动更新策略、探针、资源限制、反亲和、Prometheus 注解等）请以 [06. 配置指南](./06-configuration.md) 与 `deploy/infra/docker-compose.yml` 为基线自行编排。当前仓库**未随附** `k8s/` 目录的 Kubernetes 清单与 `helm/` Chart（部署目录仅有 `deploy/`，含 `infra/` 与 `aistio/` 的 docker-compose 基线）。
+> 以上为最小示例；完整生产清单（滚动更新策略、探针、资源限制、反亲和、Prometheus 注解等）请以 [06. 配置指南](./06-configuration.md) 与 `deploy/infra/docker-compose.yml` 为基线自行编排。当前仓库**未随附** `k8s/` 目录的 Kubernetes 清单与 `helm/` Chart（部署目录仅有 `deploy/`，含 `infra/` 的 docker-compose 基线）。
 
 ---
 

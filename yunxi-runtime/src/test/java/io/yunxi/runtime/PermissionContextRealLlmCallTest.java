@@ -23,14 +23,12 @@ import io.yunxi.capability.McpDirectory;
 import io.yunxi.capability.ModelRoutingPolicy;
 import io.yunxi.capability.RoutedModel;
 import io.yunxi.config.ConfigCenter;
-import io.yunxi.config.ResolvedConfig;
 import io.yunxi.definition.AgentSpec;
 import io.yunxi.definition.AgentSpecValidator;
 import io.yunxi.runtime.middleware.SessionToolGroupRegistry;
 import io.yunxi.runtime.permission.PermissionTemplateResolver;
 import java.util.List;
 import org.junit.jupiter.api.Test;
-import org.springframework.context.ApplicationEventPublisher;
 
 /**
  * 真实大模型联调验证（默认禁用，仅当 {@code -Dreal.llm=true} 时激活）。
@@ -63,10 +61,8 @@ class PermissionContextRealLlmCallTest {
         ModelFactory modelFactory = mock(ModelFactory.class);
         DistributedRuntimeConfig distributedRuntimeConfig = mock(DistributedRuntimeConfig.class);
         AgentSpecValidator specValidator = mock(AgentSpecValidator.class);
-        ApplicationEventPublisher eventPublisher = mock(ApplicationEventPublisher.class);
 
         when(specValidator.validate(any())).thenReturn(AgentSpec.ValidationResult.ok());
-        when(configCenter.resolve(any())).thenReturn(mock(ResolvedConfig.class));
         when(routingPolicy.route(any(), any(), any()))
                 .thenReturn(new RoutedModel("real-llm-model", List.of()));
         String modelName = System.getProperty("llm.model", "qwen3.8-27b");
@@ -82,7 +78,7 @@ class PermissionContextRealLlmCallTest {
         AgentConfigurer configurer = new AgentConfigurer(
                 configCenter, mcpDirectory, routingPolicy,
                 modelFactory, distributedRuntimeConfig, specValidator,
-                List.of(), List.of(), List.of(), eventPublisher, List.of(),
+                List.of(), List.of(), List.of(), List.of(),
                 new SessionToolGroupRegistry(), new PermissionTemplateResolver(), new MemoryProperties(),
                 ".agentscope/workspace/skills", new TenantConfig(false, "default"));
 

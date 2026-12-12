@@ -21,6 +21,7 @@ yunxi:
   trace:
     ingest:
       # 轨迹采集桥：构建应用自有 OpenTelemetry SDK，把框架 OtelTracingMiddleware 产生的 span
-      # 经 SpanProcessor 落入轨迹存储（standalone=内存版（容量淘汰最旧）/ cluster=Redis），
-      # 供管理端 /v1/admin/traces 查询。false 时不装配 SDK，框架中间件回退全局 no-op（零采集）。
+      # 经 SpanProcessor 落入轨迹存储（JdbcTraceStore 落平台共享数据库 yunxi_trace 表，
+      # standalone 与 cluster 同一实现），供管理端 /v1/admin/traces 查询。
+      # false 时不装配 SDK，框架中间件回退全局 no-op（零采集）。
       enabled: ${YUNXI_TRACE_INGEST_ENABLED:true}

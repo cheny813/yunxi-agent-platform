@@ -35,7 +35,8 @@ import org.springframework.test.context.TestPropertySource;
 @SpringBootTest(classes = YunxiApplication.class, webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @TestPropertySource(properties = {
         "yunxi.security.user-name=admin",
-        "yunxi.security.user-password=test-secret"
+        "yunxi.security.user-password=test-secret",
+        "yunxi.security.reset-admin-credential=true"
 })
 class FullStackWebE2eTest {
 

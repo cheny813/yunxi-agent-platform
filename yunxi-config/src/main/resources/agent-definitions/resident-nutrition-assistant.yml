@@ -10,7 +10,8 @@
 #
 # 旧版 agent-config 中该 Agent 同时带 chat / recipe-make 两个 profile；AgentSpec 平面不再表达
 # profile（单一系统提示词），此处把前端 recipe-make 页面实际使用的「居民膳食配餐」人设折进 description。
-# 模型经 ModelRoutingPolicy 按 identity.agentId 路由（未显式声明路由，回退到默认大模型）。
+# 模型经 ModelRoutingPolicy 按 identity.agentId 路由（models.yml 中显式绑定轻量对话模型，
+# 绕开自动选型的多模态分支）。
 
 identity:
   agentId: resident-nutrition-assistant   # 必填，Agent 唯一标识；同时作为 ModelRoutingPolicy 的路由键

@@ -15,21 +15,19 @@ import io.agentscope.core.state.AgentStateStore;
 import io.agentscope.core.state.InMemoryAgentStateStore;
 import io.agentscope.harness.agent.DistributedStore;
 import io.agentscope.harness.agent.HarnessAgent;
-import io.agentscope.harness.agent.filesystem.remote.store.BaseStore;
+import io.agentscope.harness.agent.filesystem.remote.store.InMemoryStore;
 import io.agentscope.harness.agent.gateway.LocalSessionTurnGate;
 import io.agentscope.harness.agent.gateway.SessionTurnGate;
 import io.yunxi.capability.McpDirectory;
 import io.yunxi.capability.ModelRoutingPolicy;
 import io.yunxi.capability.RoutedModel;
 import io.yunxi.config.ConfigCenter;
-import io.yunxi.config.ResolvedConfig;
 import io.yunxi.definition.AgentSpec;
 import io.yunxi.definition.AgentSpecValidator;
 import io.yunxi.runtime.middleware.SessionToolGroupRegistry;
 import io.yunxi.runtime.permission.PermissionTemplateResolver;
 import java.util.List;
 import org.junit.jupiter.api.Test;
-import org.springframework.context.ApplicationEventPublisher;
 
 /**
  * 权限上下文强验证：端到端跑通「{@link AgentConfigurer#configure(AgentSpec)} 构建期接线
@@ -59,16 +57,14 @@ class PermissionContextCallIntegrationTest {
         ModelFactory modelFactory = mock(ModelFactory.class);
         DistributedRuntimeConfig distributedRuntimeConfig = mock(DistributedRuntimeConfig.class);
         AgentSpecValidator specValidator = mock(AgentSpecValidator.class);
-        ApplicationEventPublisher eventPublisher = mock(ApplicationEventPublisher.class);
 
         when(specValidator.validate(any())).thenReturn(AgentSpec.ValidationResult.ok());
-        when(configCenter.resolve(any())).thenReturn(mock(ResolvedConfig.class));
         when(routingPolicy.route(any(), any(), any()))
                 .thenReturn(new RoutedModel("unit-test-model", List.of()));
         when(modelFactory.create(anyString())).thenReturn(new StubTextModel("done"));
         DistributedStore store = DistributedStore.builder()
                 .agentStateStore(new InMemoryAgentStateStore())
-                .baseStore(mock(BaseStore.class))
+                .baseStore(new InMemoryStore())
                 .sessionTurnGate(new LocalSessionTurnGate())
                 .build();
         when(distributedRuntimeConfig.distributedStore()).thenReturn(store);
@@ -76,7 +72,7 @@ class PermissionContextCallIntegrationTest {
         AgentConfigurer configurer = stubObjectProviders(new AgentConfigurer(
                 configCenter, mcpDirectory, routingPolicy,
                 modelFactory, distributedRuntimeConfig, specValidator,
-                List.of(), List.of(), List.of(), eventPublisher, List.of(),
+                List.of(), List.of(), List.of(), List.of(),
                 new SessionToolGroupRegistry(), new PermissionTemplateResolver(), new MemoryProperties(),
                 ".agentscope/workspace/skills", new TenantConfig(false, "default")));
 

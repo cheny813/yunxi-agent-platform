@@ -1,22 +1,25 @@
 package io.yunxi.config;
 
+import io.yunxi.definition.AdminCredential;
+import io.yunxi.definition.AgentPermissionRuleset;
 import io.yunxi.definition.AgentSpec;
 import io.yunxi.definition.ApplicationCredential;
 import io.yunxi.definition.CallerPolicy;
+import io.yunxi.definition.CapabilityFragment;
 import io.yunxi.definition.IdentityLink;
 import io.yunxi.definition.RegisteredApplication;
 import io.yunxi.definition.RuntimeAgentDefinition;
 import io.yunxi.definition.RuntimeAgentVersion;
 import io.yunxi.definition.Tenant;
+import io.yunxi.definition.TenantQuotaConfig;
+import io.yunxi.definition.UserQuotaConfig;
 import java.util.Collection;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 
 /**
- * 配置平面。每一个配置片段的唯一拥有者，也是唯一可以把 {@link AgentSpec} 解析为 {@link ResolvedConfig} 的组件。
- * 同时是 Agent 定义的统一真相源：所有 Agent 定义均存于此处，支持热加载与多实例共享。
- * 当前唯一生产写入方是发布包加载器；统一写入接口保留给管理端 / 运维写入路径。
+ * 配置平面。每一个配置片段的唯一拥有者，也是 Agent 定义的统一真相源：所有 Agent 定义均存于此处，
+ * 支持热加载与多实例共享。当前唯一生产写入方是发布包加载器；统一写入接口保留给管理端 / 运维写入路径。
  */
 public interface ConfigCenter {
 
@@ -36,21 +39,6 @@ public interface ConfigCenter {
 
     /** 按 id 读取片段；不存在时抛 {@link IllegalArgumentException}。 */
     ConfigFragment getFragment(String id);
-
-    /**
-     * 将一个 {@link AgentSpec} 解析为运行时可直接消费的 {@link ResolvedConfig}。
-     * 纯本地解析（仅依赖 AgentSpec 内联字段，不依赖存储后端），故抽为默认方法，
-     * 所有实现（内存 / Nacos）共用，避免每个后端重复实现。
-     */
-    default ResolvedConfig resolve(AgentSpec spec) {
-        Map<String, Object> state = spec.state() != null
-                ? Map.of("store", spec.state().store(), "persist", spec.state().persist())
-                : Map.of();
-        // 模型不再由 AgentSpec 携带（定义平面统一后纯由 ModelRoutingPolicy 按 agentId 路由解析），故不在此填充。
-        // routing / observability 原由 AgentSpec 的 routingPolicyRef / observabilityRef 解析，该引用机制已移除
-        // （策略体从未被注册或消费），故 ResolvedConfig 不再携带这两项。
-        return new ResolvedConfig(null, List.of(), null, state);
-    }
 
     /** 注册（或覆盖）一个 Agent 定义，是所有 Agent 定义的统一写入入口。 */
     void registerAgentSpec(AgentSpec spec);
@@ -133,16 +121,6 @@ public interface ConfigCenter {
      */
     boolean registerCredentialIfAbsent(ApplicationCredential credential);
 
-    /**
-     * 从后端权威存储重新加载凭证快照到本实例内存（供版本栅栏在检测到全局版本落后时调用）。
-     *
-     * <p>默认 no-op：进程内实现自身即真相源、无需重载。共享后端实现（MySQL）须整体替换内存
-     * 快照，保证"落后必追平、删除不残留"。与 Redis 全局版本号无关——版本比对由
-     * {@link ConfigRevisionGate} 负责，本方法只管"把 [MySQL] 最新数据灌进 [JVM] 快照"。</p>
-     */
-    default void reloadCredentials() {
-    }
-
     /** 按 appId + keyId 读取凭证；不存在返回 empty。 */
     Optional<ApplicationCredential> getCredential(String appId, String keyId);
 
@@ -156,6 +134,25 @@ public interface ConfigCenter {
 
     /** 移除一条凭证（若存在）。 */
     void removeCredential(String appId, String keyId);
+
+    /**
+     * 注册（或覆盖）平台管理员口令凭证（BCrypt 哈希，明文不落库），是管理员账号的单一写入入口。
+     * 共享后端持久化到独立 kind，保证多实例一致；非共享实现只在本实例生效。
+     */
+    void registerAdminCredential(AdminCredential credential);
+
+    /** 按用户名读取管理员口令凭证；不存在返回 {@link Optional#empty()}。 */
+    Optional<AdminCredential> getAdminCredential(String username);
+
+    /**
+     * 安全直读：绕过本实例内存镜像，从后端真相源读取管理员凭证。
+     *
+     * <p>管理员口令变更须跨实例即时生效，认证路径必须直读后端（不做镜像缓存）；
+     * 默认委托 {@link #getAdminCredential(String)}——进程内实现自身即真相源，无需区分。</p>
+     */
+    default Optional<AdminCredential> getAdminCredentialDirect(String username) {
+        return getAdminCredential(username);
+    }
 
     /**
      * 注册（或覆盖）一条渠道身份绑定（同键重复写入最新胜出），是身份绑定的单一写入入口（共享真相源）。
@@ -192,6 +189,79 @@ public interface ConfigCenter {
     void removeCallerPolicy(String tenantId, String scope);
 
     /**
+     * 注册（或覆盖）一条租户配额覆盖（同 tenantId 重复写入最新胜出），是租户配额的单一写入入口
+     * （共享真相源）。共享后端实现持久化到独立 kind，保证多实例一致；非共享实现只在本实例生效。
+     */
+    void registerTenantQuotaConfig(TenantQuotaConfig config);
+
+    /** 按租户读取配额覆盖；未设置时返回 {@link Optional#empty()}（该租户不限额，fail-open）。 */
+    Optional<TenantQuotaConfig> getTenantQuotaConfig(String tenantId);
+
+    /** 列出当前注册的全部租户配额覆盖（不可变快照）。 */
+    List<TenantQuotaConfig> listTenantQuotaConfigs();
+
+    /** 按租户移除配额覆盖（若存在），该租户回到不限额。 */
+    void removeTenantQuotaConfig(String tenantId);
+
+    /**
+     * 注册（或覆盖）一条用户级配额覆盖（同 tenantId:userId 重复写入最新胜出），是用户配额的
+     * 单一写入入口（共享真相源）。共享后端实现持久化到独立 kind，保证多实例一致；非共享实现只在本实例生效。
+     */
+    void registerUserQuotaConfig(UserQuotaConfig config);
+
+    /** 按租户 + 用户读取配额覆盖；未设置时返回 {@link Optional#empty()}（该用户不限额，fail-open）。 */
+    Optional<UserQuotaConfig> getUserQuotaConfig(String tenantId, String userId);
+
+    /** 列出指定租户下的全部用户级配额覆盖（不可变快照）。 */
+    List<UserQuotaConfig> listUserQuotaConfigs(String tenantId);
+
+    /** 按租户 + 用户移除用户级配额覆盖（若存在），该用户回到不限额。 */
+    void removeUserQuotaConfig(String tenantId, String userId);
+
+    /**
+     * 注册（或覆盖）一条模型目录条目（同逻辑名重复写入最新胜出），是模型目录的单一写入入口
+     * （共享真相源）。共享后端实现持久化到独立 kind，保证多实例一致；非共享实现只在本实例生效。
+     */
+    void registerModelCatalogEntry(io.yunxi.definition.ModelCatalogEntry entry);
+
+    /** 按逻辑名读取模型目录条目；不存在时返回 {@link Optional#empty()}。 */
+    Optional<io.yunxi.definition.ModelCatalogEntry> getModelCatalogEntry(String logicalName);
+
+    /** 列出当前注册的全部模型目录条目（不可变快照）。 */
+    List<io.yunxi.definition.ModelCatalogEntry> listModelCatalogEntries();
+
+    /** 按逻辑名移除模型目录条目（若存在）；是否被绑定引用由调用方（管理端）先行校验。 */
+    void removeModelCatalogEntry(String logicalName);
+
+    /**
+     * 注册（或覆盖）一条租户级模型绑定（同租户重复写入最新胜出），是租户模型绑定的单一写入入口
+     * （共享真相源）。共享后端实现持久化到独立 kind，保证多实例一致；非共享实现只在本实例生效。
+     */
+    void registerModelBinding(io.yunxi.definition.ModelBinding binding);
+
+    /** 按租户读取模型绑定；未绑定时返回 {@link Optional#empty()}（回落平台静态路由）。 */
+    Optional<io.yunxi.definition.ModelBinding> getModelBinding(String tenantId);
+
+    /** 列出当前注册的全部租户模型绑定（不可变快照）。 */
+    List<io.yunxi.definition.ModelBinding> listModelBindings();
+
+    /** 按租户移除模型绑定（若存在），该租户回落平台静态路由。 */
+    void removeModelBinding(String tenantId);
+
+    /**
+     * 注册（或覆盖）一个 Agent 的长期权限规则集（同 agentId 整份原子替换最新胜出），是 HITL
+     * 长期规则账本的单一写入入口（共享真相源）。共享后端实现持久化到独立 kind，保证多实例
+     * 一致；非共享实现只在本实例生效。
+     */
+    void registerPermissionRuleset(AgentPermissionRuleset ruleset);
+
+    /** 按 agentId 读取长期权限规则集；不存在时返回 {@link Optional#empty()}（该 Agent 无账本规则）。 */
+    Optional<AgentPermissionRuleset> getPermissionRuleset(String agentId);
+
+    /** 按 agentId 移除长期权限规则集（若存在），该 Agent 回到无账本规则。 */
+    void removePermissionRuleset(String agentId);
+
+    /**
      * 注册（或覆盖）一条在线创建的 Agent 定义 head 行（同 agentId 重复写入最新胜出），
      * 是在线定义的单一写入入口（共享真相源）。共享后端实现持久化到独立 kind（与发布包
      * {@code agent_spec} 快照物理隔离，保证多实例一致）；非共享实现只在本实例生效。
@@ -212,4 +282,16 @@ public interface ConfigCenter {
 
     /** 列出指定在线 agentId 的全部版本历史行（按版本号升序，不可变快照）。 */
     List<RuntimeAgentVersion> listRuntimeAgentVersions(String agentId);
+
+    /**
+     * 写入一条能力片段（同租户 + 片段标识 + 版本内容不可变，重复写入不同内容抛异常）。
+     * 共享后端持久化到独立 kind，并通过 Agent 族广播与版本栅栏同步其它实例。
+     */
+    void registerCapabilityFragment(CapabilityFragment fragment);
+
+    /** 按租户 + 片段标识 + 版本读取能力片段；不存在返回 {@link Optional#empty()}。 */
+    Optional<CapabilityFragment> findCapabilityFragment(String tenantId, String fragmentId, int version);
+
+    /** 列出指定租户下的全部能力片段版本（按片段标识与版本号排序，不可变快照）。 */
+    List<CapabilityFragment> listCapabilityFragments(String tenantId);
 }

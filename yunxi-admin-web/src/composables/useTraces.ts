@@ -1,6 +1,6 @@
 import { readonly, shallowRef, type Ref } from 'vue'
 import { adminApi } from '../api/client'
-import type { TraceRecord } from '../api/types'
+import type { TraceRecord, TraceSummary } from '../api/types'
 import { useAsyncResource } from './useAsyncResource'
 
 /** 轨迹查询：tenantId 强制（红线），条件变化自动重载；详情按需单独拉取。 */
@@ -24,7 +24,7 @@ export function useTraces() {
             limit: 100,
           })
         : Promise.resolve([]),
-    [] as readonly TraceRecord[],
+    [] as readonly TraceSummary[],
     { enabled: () => !!tenantId.value.trim(), watchKey: () => `${tenantId.value}|${userId.value}|${sessionId.value}` },
   )
 
@@ -34,7 +34,7 @@ export function useTraces() {
   }
 
   return {
-    items: items as Ref<readonly TraceRecord[]>,
+    items: items as Ref<readonly TraceSummary[]>,
     pending,
     error: readonly(error),
     tenantId,

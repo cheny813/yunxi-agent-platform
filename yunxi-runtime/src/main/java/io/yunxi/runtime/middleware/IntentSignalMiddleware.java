@@ -15,7 +15,7 @@ import reactor.core.publisher.Flux;
  * 意图信号透传中间件（无状态，只挂 ON_MODEL_CALL）。
  *
  * <p>职责：把入口意图引擎解析出的标签，从 {@link RuntimeContext} 属性搬到模型调用的
- * {@link GenerateOptions} 里——供按请求选型（AutoModelProvider 经 TaskSignals）消费。
+ * {@link GenerateOptions} 里——供逐调用模型路由中间件产生 TaskSignals 时消费。
  * 这是横切信号的「搬运」，不改变推理语义：标签缺失或空白时原样放行，规则式选型不受影响。
  *
  * <p>归属：意图信号传递是横切关切，落在运行时平面的中间件中是框架原生扩展点的合法用法；

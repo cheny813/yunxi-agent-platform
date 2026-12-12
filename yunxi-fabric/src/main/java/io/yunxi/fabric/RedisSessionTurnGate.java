@@ -17,8 +17,8 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.RedisScript;
 
 /**
- * 基于 Redis 的跨实例轮次闸门。以 {@code SET key token NX PX(ttl)} 抢占锁，后台定时续租，
- * 关闭时释放租约。
+ * 基于 Redis 的跨实例 keyed 租约锁（框架 {@link SessionTurnGate} 语义）。以 {@code SET key token NX PX(ttl)}
+ * 抢占锁，后台定时续租，关闭时释放租约。
  *
  * <p>续租与释放都必须以「键内仍是本租约的 token」为前提，且判定与写入要在同一段 Lua 内完成：
  * 若在 Java 侧先读后写，两步之间的空窗足以让「原持有者的锁已过期、他人已接管」发生，
@@ -26,13 +26,13 @@ import org.springframework.data.redis.core.script.RedisScript;
  * 条件不满足时静默无操作。</p>
  *
  * <p>抢占在 {@code ACQUIRE_TIMEOUT_MS} 内重试，超时抛 {@link TurnBusyException}，
- * 使并发入站被明确拒绝而非双跑——这是分布式会话正确性的第一道闸门（让冲突不发生）。
- * 锁到期（续租失败 / 进程崩溃）由 Redis TTL 自然释放，无需强一致。
+ * 使并发入站被明确拒绝而非双跑。锁到期（续租失败 / 进程崩溃）由 Redis TTL 自然释放，无需强一致。
+ * 当前消费方为 MUSE 技能演进的跨副本单写者互斥；会话轮次串行化由 Durable 执行内核的
+ * lease/fencing 承载，本类不再接入会话执行路径。</p>
  *
  * <p>闸门复用全局共享 {@link StringRedisTemplate}（由 Spring Boot 自动配置的全局
  * {@code RedisConnectionFactory} 支撑，绑定 config/redis.yml），不额外创建 Redis 客户端。</p>
  *
- * <p>常量与 AgentScope-Java 的 {@code ControlPlaneSessionTurnGate} 对齐，便于跨实现理解。</p>
  */
 public final class RedisSessionTurnGate implements SessionTurnGate {
 

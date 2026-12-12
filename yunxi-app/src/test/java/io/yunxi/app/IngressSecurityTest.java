@@ -2,6 +2,7 @@ package io.yunxi.app;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import org.junit.jupiter.api.Test;
@@ -20,7 +21,8 @@ import org.springframework.test.web.servlet.MockMvc;
 @AutoConfigureMockMvc
 @TestPropertySource(properties = {
         "yunxi.security.user-name=admin",
-        "yunxi.security.user-password=test-secret"
+        "yunxi.security.user-password=test-secret",
+        "yunxi.security.reset-admin-credential=true"
 })
 class IngressSecurityTest {
 
@@ -41,6 +43,15 @@ class IngressSecurityTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(BODY))
                 .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void unauthorizedResponseOmitsBasicChallenge() throws Exception {
+        // 浏览器收到带 WWW-Authenticate: Basic 的 401 会弹原生登录框；管理控制台自带登录框，
+        // 原生弹框形成第二个登录页。401 必须不带质询头，登录入口收敛到控制台自身。
+        mockMvc.perform(get("/v1/admin/tenants"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(header().doesNotExist("WWW-Authenticate"));
     }
 
     @Test

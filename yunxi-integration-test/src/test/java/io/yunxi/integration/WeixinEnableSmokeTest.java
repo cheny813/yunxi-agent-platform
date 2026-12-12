@@ -16,7 +16,7 @@ import io.yunxi.app.YunxiApplication;
 /**
  * 微信（iLink）渠道启用冒烟测试（仿 GitHubEnableSmokeTest / WeComEnableSmokeTest）：
  * 仅验证 buildWeixin → WeixinChannel.create（6 参，含持久化状态存储注入）→ GatewayBootstrap.channel(...)
- * → start() 全链路接线在 2.0.4 / 2.1.0-BETA1 下跑通，不触达真实 iLink 服务端
+ * → start() 全链路接线在当前框架基线下跑通，不触达真实 iLink 服务端
  * （botToken 为假值、base-url 指向本地死端口，长轮询连接快速失败、指数退避 best-effort 仅告警）。
  *
  * 关键断言信号：框架无 WeixinChannelRegistry 进程级单例（与 GitHub / 企业微信 / 飞书不同），微信渠道注册进
@@ -29,6 +29,7 @@ import io.yunxi.app.YunxiApplication;
 @TestPropertySource(properties = {
         "yunxi.security.user-name=health",
         "yunxi.security.user-password=health123",
+        "yunxi.security.reset-admin-credential=true",
         "yunxi.im.weixin.enabled=true",
         "yunxi.im.weixin.channel-id=weixin-smoke",
         "yunxi.im.weixin.account-id=weixin-smoke",

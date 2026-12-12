@@ -24,7 +24,9 @@ public record RegisteredApplication(
         /** 创建时间，ISO-8601 字符串。 */
         String createdAt,
         /** 最近更新时间，ISO-8601 字符串；状态变更时自动刷新。 */
-        String updatedAt) {
+        String updatedAt,
+        /** 是否允许该应用签发终端用户断言；缺省 false，未显式授权时 fail-closed。 */
+        boolean endUserAssertionEnabled) {
 
     /** 便捷工厂：创建处于 {@code ACTIVE} 的新应用注册，时间戳取当前时刻（ISO-8601）。 */
     public static RegisteredApplication active(String appId, String tenantId) {
@@ -33,12 +35,26 @@ public record RegisteredApplication(
 
     /** 便捷工厂：创建处于 {@code ACTIVE} 的新应用注册，带展示名称。 */
     public static RegisteredApplication active(String appId, String tenantId, String displayName) {
+        return active(appId, tenantId, displayName, false);
+    }
+
+    /** 便捷工厂：创建处于 {@code ACTIVE} 的新应用注册，并显式设置终端用户断言能力。 */
+    public static RegisteredApplication active(String appId, String tenantId, String displayName,
+                                               boolean endUserAssertionEnabled) {
         String now = Instant.now().toString();
-        return new RegisteredApplication(appId, tenantId, ApplicationStatus.ACTIVE, displayName, now, now);
+        return new RegisteredApplication(appId, tenantId, ApplicationStatus.ACTIVE, displayName, now, now,
+                endUserAssertionEnabled);
     }
 
     /** 状态变更：返回新实例（不可变记录语义），并刷新 {@code updatedAt}。 */
     public RegisteredApplication withStatus(ApplicationStatus next) {
-        return new RegisteredApplication(appId, tenantId, next, displayName, createdAt, Instant.now().toString());
+        return new RegisteredApplication(appId, tenantId, next, displayName, createdAt, Instant.now().toString(),
+                endUserAssertionEnabled);
+    }
+
+    /** 终端用户断言能力变更：返回新实例并刷新 {@code updatedAt}。 */
+    public RegisteredApplication withEndUserAssertion(boolean enabled) {
+        return new RegisteredApplication(appId, tenantId, status, displayName, createdAt,
+                Instant.now().toString(), enabled);
     }
 }

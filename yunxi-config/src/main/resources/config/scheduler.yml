@@ -7,10 +7,10 @@ yunxi:
     store: ${YUNXI_SCHEDULER_STORE:ram}                   # ram | jdbc（jdbc 需先执行 quartz-tables.sql）
     scheduler-id: ${YUNXI_SCHEDULER_ID:}
     table-prefix: QRTZ_
-    jdbc-driver: com.mysql.cj.jdbc.Driver
-    jdbc-url: ${MYSQL_JDBC_URL:}
-    jdbc-user: ${MYSQL_USER:}
-    jdbc-password: ${MYSQL_PASSWORD:}
+    jdbc-driver: org.postgresql.Driver
+    jdbc-url: ${POSTGRES_JDBC_URL:}
+    jdbc-user: ${POSTGRES_USER:}
+    jdbc-password: ${POSTGRES_PASSWORD:}
     xxl-admin-addresses: ${XXL_JOB_ADMIN_ADDRESSES:}
     xxl-appname: ${XXL_JOB_APPNAME:yunxi-agent-platform}
     xxl-port: ${XXL_JOB_PORT:9999}

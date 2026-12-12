@@ -20,6 +20,7 @@ import org.springframework.test.context.TestPropertySource;
 @TestPropertySource(properties = {
         "yunxi.security.user-name=admin",
         "yunxi.security.user-password=test-secret",
+        "yunxi.security.reset-admin-credential=true",
         "yunxi.cluster.mode=cluster",
         // 集群形态守卫拒绝 dev 身份（启动期 fail-closed），测试用 jwt 形态占位配置。
         "yunxi.identity.mode=jwt",

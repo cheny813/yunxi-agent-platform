@@ -1,8 +1,11 @@
 package io.yunxi.app;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.yunxi.fabric.CrossInstanceEventBus;
+import io.yunxi.fabric.InProcessMessageBus;
 import io.yunxi.fabric.RedisDistributedRuntimeConfig;
 import io.yunxi.fabric.RedisSandboxExecutionGuard;
 import io.yunxi.runtime.DistributedRuntimeConfig;
@@ -21,6 +24,7 @@ import org.springframework.test.context.TestPropertySource;
 @TestPropertySource(properties = {
         "yunxi.security.user-name=admin",
         "yunxi.security.user-password=test-secret",
+        "yunxi.security.reset-admin-credential=true",
         "yunxi.cluster.mode=cluster",
         // 集群形态守卫拒绝 dev 身份（启动期 fail-closed），测试用 jwt 形态占位配置。
         "yunxi.identity.mode=jwt",
@@ -53,5 +57,13 @@ class ClusterModeSwitchTest {
         assertNotNull(guard, "cluster 模式必须注册 sandboxExecutionGuard");
         assertTrue(guard instanceof RedisSandboxExecutionGuard,
                 "cluster 模式 sandboxExecutionGuard 必须是跨实例 Redis 锁，实际：" + guard.getClass().getName());
+    }
+
+    @Test
+    void clusterModeUsesRedisEventBusOnly() {
+        assertEquals(0, context.getBeanNamesForType(InProcessMessageBus.class).length,
+                "cluster 模式不得装配 standalone 进程内广播后端");
+        assertEquals(1, context.getBeanNamesForType(CrossInstanceEventBus.class).length,
+                "cluster 模式应恰好装配一个 Redis 事件门面");
     }
 }

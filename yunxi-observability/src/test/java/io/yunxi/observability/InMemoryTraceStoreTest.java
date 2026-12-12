@@ -5,13 +5,11 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 
 import java.time.Instant;
 import java.util.List;
-import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
 /**
- * {@link InMemoryTraceStore} 行为测试：轨迹写入 / 读取 / 幂等覆盖，
- * 以及 {@code recentTraceIds} 以「新→旧」顺序返回最近 {@code limit} 条。
+ * {@link InMemoryTraceStore} 行为测试：轨迹写入 / 读取 / 幂等覆盖 / 容量淘汰。
  *
  * <p>本类使用进程内实现，无外部依赖，属于纯单元测试。
  */
@@ -45,40 +43,6 @@ class InMemoryTraceStoreTest {
     }
 
     @Test
-    void recentTraceIdsReturnsMostRecentFirstAndCapsAtLimit() {
-        InMemoryTraceStore store = new InMemoryTraceStore();
-        for (int i = 1; i <= 5; i++) {
-            store.record(rec("t" + i, "u"));
-        }
-        // 最近的 3 条须为新→旧且截断到 limit。
-        assertEquals(List.of("t5", "t4", "t3"), store.recentTraceIds(3));
-    }
-
-    @Test
-    void recentTraceIdsWhenFewerThanLimitReturnsAllNewestFirst() {
-        InMemoryTraceStore store = new InMemoryTraceStore();
-        store.record(rec("t1", "u"));
-        store.record(rec("t2", "u"));
-        assertEquals(List.of("t2", "t1"), store.recentTraceIds(10));
-    }
-
-    @Test
-    void recentTraceIdsWithZeroLimitReturnsEmpty() {
-        InMemoryTraceStore store = new InMemoryTraceStore();
-        store.record(rec("t1", "u"));
-        assertEquals(List.of(), store.recentTraceIds(0));
-    }
-
-    @Test
-    void recentTraceIdsAfterOverwriteDoesNotDuplicate() {
-        // 覆盖写入不应在活跃序中重复计数：最近查询返回唯一的最新 id。
-        InMemoryTraceStore store = new InMemoryTraceStore();
-        store.record(rec("t1", "u"));
-        store.record(rec("t1", "u"));
-        assertEquals(List.of("t1"), store.recentTraceIds(10));
-    }
-
-    @Test
     void capacityBoundEvictsOldestRecords() {
         // 容量上限：超出后淘汰最旧轨迹，防止长驻进程内存无界增长。
         InMemoryTraceStore store = new InMemoryTraceStore(3);
@@ -88,7 +52,6 @@ class InMemoryTraceStoreTest {
         assertNull(store.read("t1"));
         assertNull(store.read("t2"));
         assertEquals("t3", store.read("t3").traceId());
-        assertEquals(List.of("t5", "t4", "t3"), store.recentTraceIds(10));
     }
 
     @Test
@@ -100,6 +63,5 @@ class InMemoryTraceStoreTest {
         store.record(rec("t3", "u"));
         store.record(rec("t1", "u2"));
         assertEquals("u2", store.read("t1").userId());
-        assertEquals(List.of("t1", "t3"), store.recentTraceIds(10));
     }
 }

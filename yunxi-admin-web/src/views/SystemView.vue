@@ -75,10 +75,5 @@ function reload() {
 </template>
 
 <style scoped>
-.page { padding: 8px; }
-.page-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
-.page-head h2 { margin: 0; }
-.section-title { margin: 24px 0 12px; font-size: 15px; }
-.alert { margin-bottom: 16px; }
 code { font-size: 12px; word-break: break-all; }
 </style>

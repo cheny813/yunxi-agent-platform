@@ -5,7 +5,7 @@
 .DESCRIPTION
     构建并启动后端（yunxi-app），可选一并拉起前端 dev server（yunxi-nutritionist-web）。
     支持 Normal / Fast 两种模式：
-      Normal：先 mvn 打包安装全部上游模块，再 spring-boot:run 启动；
+      Normal：先 mvn clean 打包安装全部上游模块，再启动（clean 保证资源改名/删除后产物无残留）；
       Fast：跳过打包，直接 spring-boot:run（要求此前已 install）。
     启动前会强制释放目标端口（结束占用该端口的任意旧实例），避免端口冲突导致静默失败。
     支持的大模型见 yunxi-config/src/main/resources/config/models.yml 的 yunxi.models（云端 DashScope + 本地 Ollama）。
@@ -69,7 +69,7 @@ Set-Location $scriptDir
 # 如需临时切换模型 key，通过脚本参数 -DashscopeKey 显式传入（变量传递，不落地、不持久化），
 # 而非设置系统环境变量。生产部署不通过此脚本启动，应通过网关/环境变量显式设置真实 key。
 # 安全提示：真实密钥写入脚本后请勿提交含密钥的版本；泄露请立即在 DashScope 控制台吊销并更换。
-$DevDashscopeKey = 'sk-dccb09e15d5'
+$DevDashscopeKey = 'sk-dccb07672a39e15d5'
 # 仅在本进程内写入，作为子进程（后端 JVM）的环境变量传递给模型服务；仅在本次启动进程内生效，不持久化。
 $env:DASHSCOPE_API_KEY = if ($DashscopeKey) { $DashscopeKey } else { $DevDashscopeKey }
 # OpenAI 兼容 provider：DashScope 新版模型（qwen4-max 等）只暴露兼容端点，
@@ -83,36 +83,47 @@ $env:OPENAI_API_KEY = $env:DASHSCOPE_API_KEY
 # 避免启动终端里残留的旧口令（如旧随机口令）劫持导致前后端口令不一致而 401。
 # 口令仅在本次启动进程内生效、传递给后端，不持久化到系统或用户作用域；生产部署不通过此脚本启动，经网关鉴权。
 $env:YUNXI_SECURITY_USER_PASSWORD = 'yunxi-dev-pass'
+# 每次启动把管理员口令重置回上述 dev 口令：口令真相源在数据库（admin_credential），
+# 在管理端「账号安全」改过口令后库里凭证即与 dev 口令分叉，后续启动沿用库中旧凭证会莫名 401。
+# dev 启动器固定 reset，保证本脚本启动的后端口令恒等于 yunxi-dev-pass；生产部署绝不这样启动，
+# reset 通道仅供口令找回（见 yunxi.security.reset-admin-credential 语义）。
+$env:YUNXI_SECURITY_RESET_ADMIN_CREDENTIAL = 'true'
 
-# MySQL 前置检查：ConfigCenter 默认后端为 yunxi.config.backend=mysql，数据库不可达时应用会 fail-fast
+# PostgreSQL 前置检查：ConfigCenter 默认后端为 yunxi.config.backend=postgres，数据库不可达时应用会 fail-fast
 # （构造器抛异常 → Spring Bean 创建失败），报错只写在后端日志里难以排查。此处提前探测并给出明确指引。
 # 只探测、不自动拉起 Docker——保持现有启动习惯（用户自行决定何时启停容器）。
-$mysqlUrl = if ($env:MYSQL_JDBC_URL) { $env:MYSQL_JDBC_URL } else { 'jdbc:mysql://localhost:3306/yunxi_agent_platform' }
-$mysqlHostPort = if ($mysqlUrl -match 'jdbc:mysql://([^:/]+)(?::(\d+))?') {
-    @{ Host = $Matches[1]; Port = if ($Matches[2]) { [int]$Matches[2] } else { 3306 } }
+if (-not $env:POSTGRES_JDBC_URL) { $env:POSTGRES_JDBC_URL = 'jdbc:postgresql://localhost:5432/yunxi_agent_platform' }
+if (-not $env:POSTGRES_USER) { $env:POSTGRES_USER = 'postgres' }
+if (-not $env:POSTGRES_PASSWORD) { $env:POSTGRES_PASSWORD = 'postgres' }
+$postgresUrl = $env:POSTGRES_JDBC_URL
+$postgresHostPort = if ($postgresUrl -match 'jdbc:postgresql://([^:/]+)(?::(\d+))?') {
+    @{ Host = $Matches[1]; Port = if ($Matches[2]) { [int]$Matches[2] } else { 5432 } }
 } else {
-    @{ Host = 'localhost'; Port = 3306 }
+    @{ Host = 'localhost'; Port = 5432 }
 }
-$mysqlReachable = $false
+$postgresReachable = $false
 try {
     $client = New-Object System.Net.Sockets.TcpClient
-    $iar = $client.BeginConnect($mysqlHostPort.Host, $mysqlHostPort.Port, $null, $null)
-    $mysqlReachable = $iar.AsyncWaitHandle.WaitOne(2000, $false) -and $client.Connected
+    $iar = $client.BeginConnect($postgresHostPort.Host, $postgresHostPort.Port, $null, $null)
+    $postgresReachable = $iar.AsyncWaitHandle.WaitOne(2000, $false) -and $client.Connected
     $client.Close()
-} catch { $mysqlReachable = $false }
-if (-not $mysqlReachable) {
-    Write-Error "MySQL 不可达 ($($mysqlHostPort.Host):$($mysqlHostPort.Port))，ConfigCenter 唯一真相源将无法启动。`n请先启动 Docker MySQL：`n  docker compose -f deploy/infra/docker-compose.yml up -d mysql`n（生产 ConfigCenter 只支持 MySQL，无内存/Nacos 后端可切换。）"
+} catch { $postgresReachable = $false }
+if (-not $postgresReachable) {
+    Write-Error "PostgreSQL 不可达 ($($postgresHostPort.Host):$($postgresHostPort.Port))，ConfigCenter 唯一真相源将无法启动。`n请先启动 Docker PostgreSQL：`n  docker compose -f deploy/infra/docker-compose.yml up -d postgres`n（生产 ConfigCenter 只支持 PostgreSQL，无内存/Nacos 后端可切换。）"
     exit 1
 }
-Write-Host "==> MySQL 可达: $($mysqlHostPort.Host):$($mysqlHostPort.Port)"
+Write-Host "==> PostgreSQL 可达: $($postgresHostPort.Host):$($postgresHostPort.Port)"
 
 # 释放目标端口，避免旧实例端口冲突导致静默失败。
 Stop-ProcessByPort -TargetPort $Port
 
-# 构建（Normal 模式）：安装全部上游模块到本地仓库。
+# 构建（Normal 模式）：clean 后安装全部上游模块到本地仓库。
+# 必须带 clean：Maven resources 增量拷贝"只增不删"，资源改名/删除后 target/classes
+# 会残留旧目录并被打进 jar（教训见 .codebuddy/rules/dev-engineering-lessons.md 条目 19）。
+# 端口已在上方 Stop-ProcessByPort 释放，jar 不被运行中 JVM 锁定，clean 可正常删除。
 if (-not $Fast) {
-    Write-Host "==> 正在打包安装后端模块（mvn -o -pl yunxi-app -am install -DskipTests）..."
-    cmd /c "mvn -o -pl yunxi-app -am install -DskipTests"
+    Write-Host "==> 正在打包安装后端模块（mvn -o clean -pl yunxi-app -am install -DskipTests）..."
+    cmd /c "mvn -o clean -pl yunxi-app -am install -DskipTests"
     if ($LASTEXITCODE -ne 0) { Write-Error "mvn install 失败"; exit 1 }
 }
 

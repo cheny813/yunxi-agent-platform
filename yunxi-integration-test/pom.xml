@@ -40,33 +40,33 @@
             <groupId>io.yunxi</groupId>
             <artifactId>yunxi-fabric</artifactId>
         </dependency>
-        <!-- 企业微信同构于钉钉：版本由根 pom dependencyManagement 统一锁定（2.0.4）。 -->
+        <!-- 企业微信同构于钉钉：版本由 AgentScope BOM 统一锁定。 -->
         <dependency>
             <groupId>io.agentscope</groupId>
             <artifactId>agentscope-extensions-channel-wecom</artifactId>
         </dependency>
-        <!-- 飞书同构于钉钉 / 企业微信：版本由根 pom dependencyManagement 统一锁定（2.0.4）。 -->
+        <!-- 飞书同构于钉钉 / 企业微信：版本由 AgentScope BOM 统一锁定。 -->
         <dependency>
             <groupId>io.agentscope</groupId>
             <artifactId>agentscope-extensions-channel-feishu</artifactId>
         </dependency>
-        <!-- GitHub 同构于钉钉 / 企业微信 / 飞书：版本由根 pom dependencyManagement 统一锁定（2.0.4）。 -->
+        <!-- GitHub 同构于钉钉 / 企业微信 / 飞书：版本由 AgentScope BOM 统一锁定。 -->
         <dependency>
             <groupId>io.agentscope</groupId>
             <artifactId>agentscope-extensions-channel-github</artifactId>
         </dependency>
-        <!-- GitLab 同构于钉钉 / 企业微信 / 飞书 / GitHub：版本由根 pom dependencyManagement 统一锁定（2.0.4）。 -->
+        <!-- GitLab 同构于钉钉 / 企业微信 / 飞书 / GitHub：版本由 AgentScope BOM 统一锁定。 -->
         <dependency>
             <groupId>io.agentscope</groupId>
             <artifactId>agentscope-extensions-channel-gitlab</artifactId>
         </dependency>
-        <!-- 微信（iLink）同构于钉钉 / 企业微信 / 飞书 / GitHub：版本由根 pom dependencyManagement 统一锁定（2.0.4）。 -->
+        <!-- 微信（iLink）同构于钉钉 / 企业微信 / 飞书 / GitHub：版本由 AgentScope BOM 统一锁定。 -->
         <dependency>
             <groupId>io.agentscope</groupId>
             <artifactId>agentscope-extensions-channel-weixin</artifactId>
         </dependency>
         <!-- 真实大模型联调（默认禁用，仅 -Dreal.llm=true 激活）：用 AgentScope-Java 原生 DashScope provider
-             构造真实 HarnessAgent，注册到真实 aistio 控制面验证端到端接线。key 仅从 DASHSCOPE_API_KEY 读取。 -->
+             构造真实 HarnessAgent 验证端到端调用。key 仅从 DASHSCOPE_API_KEY 读取。 -->
         <dependency>
             <groupId>io.agentscope</groupId>
             <artifactId>agentscope-extensions-model-dashscope</artifactId>

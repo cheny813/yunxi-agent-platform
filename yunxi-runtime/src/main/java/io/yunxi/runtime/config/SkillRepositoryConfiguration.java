@@ -4,7 +4,9 @@ import com.zaxxer.hikari.HikariDataSource;
 import io.agentscope.core.skill.repository.GitSkillRepository;
 import io.agentscope.extensions.jdbc.dialect.AbstractJdbcDialect;
 import io.agentscope.extensions.jdbc.skill.JdbcAgentSkillRepository;
+import io.yunxi.runtime.skill.TenantRoutingSkillRepository;
 import javax.sql.DataSource;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -21,11 +23,13 @@ import org.springframework.context.annotation.Primary;
  * L2 内置/团队/JDBC 末位优先）。
  *
  * <ul>
- *   <li>JDBC（{@link JdbcAgentSkillRepository}）：用户 / MUSE 可写、版本化技能后端，复用调度 MySQL。
- *       经 {@code yunxi.skill.jdbc.*} 配置，默认关闭；框架基础表（store/session/snapshot）
- *       与技能表由框架 dialect 在 build() 阶段幂等建表并校验（DDL 真相在框架内，不在本仓手抄）；
- *       {@code skill-store.sql} 仅作部署期参考文档。该 bean 为 {@code @Primary}
- *       AgentSkillRepository，使 MUSE 的 SkillRefiner 写回落到版本化 JDBC 后端。</li>
+ *   <li>JDBC（{@link TenantRoutingSkillRepository} 包裹 {@link JdbcAgentSkillRepository}）：
+ *       用户 / MUSE 可写、版本化技能后端，复用调度 MySQL。按请求期租户路由到框架 namespace scope，
+ *       无租户上下文落默认 scope。经 {@code yunxi.skill.jdbc.*} 配置，默认关闭；框架基础表
+ *       （store/session/snapshot）与技能表由框架 dialect 在 build() 阶段幂等建表并校验
+ *       （DDL 真相在框架内，不在本仓手抄）；{@code skill-store.sql} 仅作部署期参考文档。
+ *       该 bean 为 {@code @Primary} AgentSkillRepository，使 MUSE 的 SkillRefiner 写回落到当前租户的
+ *       版本化 JDBC 后端。</li>
  *   <li>Git（{@link GitSkillRepository}）：团队 / 策展只读技能仓库，经 {@code yunxi.skill.git.*} 配置，
  *       默认关闭。鉴权复用系统级 git 配置（SSH 密钥 {@code ~/.ssh} / HTTPS token 凭据助手 / token 内联 URL），
  *       仓库地址由 {@code yunxi.skill.git.url} 注入。构造期仅建临时目录，首次读时按需 clone / pull，不阻塞启动。</li>
@@ -63,19 +67,21 @@ public class SkillRepositoryConfiguration {
         return ds;
     }
 
-    /** 注册可写、版本化的 JDBC 技能仓库（@Primary，MUSE 的 SkillRefiner 写回此仓库）；仅启用时创建。 */
+    /**
+     * 注册租户路由的可写 JDBC 技能仓库（{@code @Primary}，MUSE 的 SkillRefiner 写回当前租户 scope）；仅启用时创建。
+     * 数据源显式取 {@code skillStoreDataSource}，避免注入 {@code @Primary} 的 ConfigCenter 连接池。
+     */
     @Bean
     @Primary
     @ConditionalOnProperty(name = JDBC_ENABLED, havingValue = "true")
-    public JdbcAgentSkillRepository jdbcSkillRepository(DataSource dataSource, JdbcProperties props) {
-        // 当前发布基线（框架 2.1.0-BETA1）的 JdbcAgentSkillRepository 构造器仅接收
-        // (DataSource, dialect, writeable)，namespace 固定默认值（"default"）；带 namespace 的
-        // 4 参构造器已在框架主干就绪、待发版接入。按租户路由技能仓库的适配层
-        // TenantRoutingSkillRepository 已落地（单测覆盖），本 bean 接线届时切换为路由仓库。
+    public TenantRoutingSkillRepository jdbcSkillRepository(
+            @Qualifier("skillStoreDataSource") DataSource dataSource, JdbcProperties props) {
         AbstractJdbcDialect dialect = AbstractJdbcDialect.from(dataSource)
                 .enableSkillTables(true)
                 .build();
-        return new JdbcAgentSkillRepository(dataSource, dialect, true);
+        return new TenantRoutingSkillRepository(
+                namespace -> new JdbcAgentSkillRepository(dataSource, dialect, namespace, true),
+                props.getNamespace());
     }
 
     /** 注册团队 / 策展只读 Git 技能仓库；仅在 Git 技能仓库启用时创建。 */
@@ -102,8 +108,6 @@ public class SkillRepositoryConfiguration {
         private String password;
         /** JDBC 驱动类名，为 null 时由连接池按 URL 推断。 */
         private String driverClassName;
-        // 预留字段：发布基线框架构造器仅默认 namespace；租户路由仓库接线届时以其作为
-        // 无租户上下文时的默认 scope（取值与框架默认 namespace 一致）。
         /** 无租户上下文时使用的默认 namespace，取值与框架默认一致。 */
         private String namespace = "default";
         /** 连接池最大连接数，为 null 时用连接池默认值。 */

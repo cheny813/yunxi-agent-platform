@@ -39,9 +39,15 @@ public record ApplicationCredential(
                 ApplicationCredentialStatus.ACTIVE, null, now, now, null);
     }
 
-    /** 状态变更：返回新实例（不可变 record 语义）并刷新 {@code updatedAt}。 */
+    /** 状态变更：返回新实例（不可变 record 语义）并刷新 {@code updatedAt}，过期时间不变。 */
     public ApplicationCredential withStatus(ApplicationCredentialStatus next, String rotatedTo) {
         return new ApplicationCredential(appId, keyId, keyPrefix, secretHash, next, rotatedTo,
+                createdAt, Instant.now().toString(), expiresAt);
+    }
+
+    /** 变更过期时间：返回新实例（不可变 record 语义）并刷新 {@code updatedAt}，其余字段不变。 */
+    public ApplicationCredential withExpiry(String expiresAt) {
+        return new ApplicationCredential(appId, keyId, keyPrefix, secretHash, status, rotatedTo,
                 createdAt, Instant.now().toString(), expiresAt);
     }
 

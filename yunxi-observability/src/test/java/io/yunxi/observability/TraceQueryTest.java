@@ -33,11 +33,12 @@ class TraceQueryTest {
 
     @Test
     void queryFiltersByTenantAndOrdersNewestFirst() {
-        List<TraceRecord> rows = storeWithTraces().query(new TraceQuery("tenant-a", null, null, null, null, 0, 10));
+        List<TraceSummary> rows = storeWithTraces().query(new TraceQuery("tenant-a", null, null, null, null, 0, 10));
         assertEquals(3, rows.size());
         assertTrue(rows.stream().allMatch(r -> "tenant-a".equals(r.tenantId())));
         assertEquals("t1-c", rows.get(0).traceId());
         assertEquals("t1-a", rows.get(2).traceId());
+        assertEquals(1, rows.get(0).spanCount(), "列表投影携带 span 计数、不含 spans 正文");
     }
 
     @Test

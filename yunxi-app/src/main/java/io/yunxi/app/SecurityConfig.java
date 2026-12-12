@@ -5,6 +5,8 @@ import io.yunxi.config.ConfigCenter;
 import io.yunxi.observability.AuditSink;
 import io.yunxi.runtime.ProtocolUserIdResolver;
 import io.yunxi.runtime.tenant.TenantIdentityResolver;
+import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.actuate.autoconfigure.security.servlet.EndpointRequest;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
@@ -17,11 +19,10 @@ import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.core.userdetails.User;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.core.userdetails.UserDetailsService;
-import org.springframework.security.authentication.dao.DaoAuthenticationProvider;
 import org.springframework.security.authentication.AuthenticationProvider;
+import org.springframework.security.authentication.dao.DaoAuthenticationProvider;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.security.provisioning.InMemoryUserDetailsManager;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.access.intercept.AuthorizationFilter;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
@@ -33,7 +34,8 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
  *     <li>HTTP Basic 认证（无状态，不创建会话）；jwt 身份模式下 Bearer JWT 验签通过同样构成
  *         平台认证（见 {@link BearerIdentityAuthenticationFilter}）；</li>
  *     <li>关闭 CSRF（面向无浏览器的 API 客户端）；</li>
- *     <li>凭据由 {@link SecurityProperties} 提供，口令缺省时拒绝启动。</li>
+ *     <li>管理员口令真相源在配置中心（admin_credential kind，BCrypt 哈希），
+ *         配置 {@code yunxi.security.user-password} 只作首启播种种子；两者皆缺时拒绝启动。</li>
  * </ul>
  *
  * <p>企业部署可通过覆盖 {@link UserDetailsService} / {@link SecurityFilterChain} Bean 接入 LDAP、OAuth2、API 网关等。
@@ -81,12 +83,23 @@ public class SecurityConfig {
     }
 
     /**
+     * 终端用户断言校验器：纯验签组件，最大剩余有效期默认 300 秒、上限 600 秒。
+     * 应用是否具备断言能力由注册记录决定，不再读取任何环境变量白名单。
+     */
+    @Bean
+    public EndUserAssertionVerifier endUserAssertionVerifier(
+            @Value("${yunxi.identity.end-user-assertion.max-ttl-seconds:"
+                    + "${YUNXI_END_USER_ASSERTION_MAX_TTL_SECONDS:300}}") int maxTtlSeconds) {
+        return new EndUserAssertionVerifier(maxTtlSeconds);
+    }
+
+    /**
      * 主安全过滤链：除 {@code /actuator/health} 外全部端点需认证，HTTP Basic 无状态会话，
      * 关闭 CSRF，并在鉴权后挂 {@link UserIdCaptureFilter} 解析并暂存 userId。
      */
     @Bean
-    public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
-        requireConfiguredPassword();
+    public SecurityFilterChain securityFilterChain(HttpSecurity http, EndUserAssertionVerifier assertionVerifier)
+            throws Exception {
         http
                 .csrf(AbstractHttpConfigurer::disable)
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
@@ -101,7 +114,13 @@ public class SecurityConfig {
                         // Basic 平台用户经 userDetailsService 授予同角色，dev 行为不变。
                         .requestMatchers("/v1/admin/**").hasRole("PLATFORM_ADMIN")
                         .anyRequest().authenticated())
-                .httpBasic(Customizer.withDefaults())
+                // Basic 认证但不用默认 Entry Point：默认实现会在 401 上回写 WWW-Authenticate: Basic 质询头，
+                // 浏览器收到即弹原生登录框——与管理控制台自带的登录框形成两个登录入口。
+                // 管理面登录由控制台前端收集凭据后主动携带 Authorization 头，curl 等脚本客户端同样直接发凭证，
+                // 均不依赖质询协商，故 401 只回状态码、不带质询头，登录界面收敛为控制台登录框一个。
+                .httpBasic(basic -> basic.authenticationEntryPoint(
+                        (request, response, authException) ->
+                                response.setStatus(HttpServletResponse.SC_UNAUTHORIZED)))
                 // jwt 生产模式：Bearer JWT 验签通过即在认证层落已认证上下文（单一验签源 = 身份 SPI），
                 // 业务端点据此放行；验签失败不设上下文，由认证层 401。
                 // 同时开 fail-closed：已认证请求验签失败直接 401，绝不回退裸头
@@ -111,31 +130,36 @@ public class SecurityConfig {
                         UsernamePasswordAuthenticationFilter.class)
                 // 第三方应用凭证认证：只处理三头齐备且无 Bearer 的请求，失败 401 fail-closed。
                 .addFilterBefore(new ApplicationCredentialAuthFilter(
-                                credentialAuthenticator, configCenter, auditSink),
+                                credentialAuthenticator, configCenter, auditSink, assertionVerifier),
                         UsernamePasswordAuthenticationFilter.class)
                 .addFilterAfter(new UserIdCaptureFilter(userIdResolver, activeIdentityResolver(),
                         activeIdentityResolver() != null, auditSink), AuthorizationFilter.class);
         return http.build();
     }
 
-    /** 内存用户明细服务：用配置中的用户名 / BCrypt 编码口令构建单用户（角色 PLATFORM）。 */
+    /**
+     * 数据库用户明细服务：管理员口令真相源在配置中心（admin_credential kind，BCrypt 哈希），
+     * 每次认证直读共享后端（跨实例改密即时生效）；首启播种由 {@link AdminAccountService} 保证。
+     */
     @Bean
-    public UserDetailsService userDetailsService() {
-        requireConfiguredPassword();
-        UserDetails user = User.withUsername(properties.getUserName())
-                .password(passwordEncoder().encode(properties.getUserPassword()))
-                .roles("PLATFORM", "PLATFORM_ADMIN")
-                .build();
-        return new InMemoryUserDetailsManager(user);
+    public UserDetailsService userDetailsService(AdminAccountService adminAccountService) {
+        adminAccountService.ensureSeeded();
+        return username -> configCenter.getAdminCredentialDirect(username)
+                .map(credential -> User.withUsername(credential.username())
+                        .password(credential.passwordHash())
+                        .roles("PLATFORM", "PLATFORM_ADMIN")
+                        .build())
+                .orElseThrow(() -> new org.springframework.security.core.userdetails.UsernameNotFoundException(
+                        "平台管理员不存在: " + username));
     }
 
     /** 显式装配 DaoAuthenticationProvider，把编码/校验锁定到同一 BCrypt 实例。 */
     @Bean
-    public AuthenticationProvider authenticationProvider() {
+    public AuthenticationProvider authenticationProvider(AdminAccountService adminAccountService) {
         // 显式装配：上下文中若存在其它 PasswordEncoder Bean（来自 Spring AI / 框架依赖），
         // DaoAuthenticationProvider 默认会选择 DelegatingPasswordEncoder 而非本平台的 BCrypt，导致口令永远不匹配。
         // 此处把编码与校验锁定到同一 BCrypt 实例，避免该歧义。
-        DaoAuthenticationProvider provider = new DaoAuthenticationProvider(userDetailsService());
+        DaoAuthenticationProvider provider = new DaoAuthenticationProvider(userDetailsService(adminAccountService));
         provider.setPasswordEncoder(passwordEncoder());
         return provider;
     }
@@ -144,14 +168,5 @@ public class SecurityConfig {
     @Bean
     public PasswordEncoder passwordEncoder() {
         return new BCryptPasswordEncoder();
-    }
-
-    /** 启动期守卫：口令未配置时立即拒绝启动，避免以空口令暴露端点。 */
-    private void requireConfiguredPassword() {
-        if (properties.getUserPassword() == null || properties.getUserPassword().isBlank()) {
-            throw new IllegalStateException(
-                    "yunxi.security.user-password 未配置：平台拒绝以空口令启动。"
-                            + "请通过 yunxi.security.user-password（或环境变量 YUNXI_SECURITY_USER_PASSWORD）设置访问口令。");
-        }
     }
 }
