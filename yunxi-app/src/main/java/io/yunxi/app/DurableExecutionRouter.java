@@ -20,11 +20,11 @@ public final class DurableExecutionRouter implements AgentExecutor, ExecutionFac
 
     private final AgentExecutor legacy;
     private final AgentExecutor durable;
-    private final DurableCutoverPolicy cutover;
+    private final DurableCutoverPolicyHolder cutover;
     private final TenantConfig tenantConfig;
 
     public DurableExecutionRouter(AgentExecutor legacy, AgentExecutor durable,
-            DurableCutoverPolicy cutover, TenantConfig tenantConfig) {
+            DurableCutoverPolicyHolder cutover, TenantConfig tenantConfig) {
         this.legacy = Objects.requireNonNull(legacy, "legacy");
         this.durable = Objects.requireNonNull(durable, "durable");
         this.cutover = Objects.requireNonNull(cutover, "cutover");
@@ -66,12 +66,12 @@ public final class DurableExecutionRouter implements AgentExecutor, ExecutionFac
 
     /** 供协议入口在派发前裁决是否切流；同一身份走与执行完全相同的租户口径。 */
     public boolean isDurable(InvocationContext invocation) {
-        return cutover.matches(DurableTenantResolver.resolve(invocation, tenantConfig));
+        return cutover.get().matches(DurableTenantResolver.resolve(invocation, tenantConfig));
     }
 
     private AgentExecutor executorFor(AgentCommand command) {
         String tenant = DurableTenantResolver.resolve(command, tenantConfig);
-        return cutover.matches(tenant) ? durable : legacy;
+        return cutover.get().matches(tenant) ? durable : legacy;
     }
 
     private static ProtocolEnvelope envelopeOf(AgentCommand command) {

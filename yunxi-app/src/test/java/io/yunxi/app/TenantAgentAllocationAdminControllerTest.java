@@ -45,6 +45,22 @@ class TenantAgentAllocationAdminControllerTest {
     }
 
     @Test
+    void listsPublishedCustomAgentsOwnedByTenant() {
+        InMemoryConfigCenter center = new InMemoryConfigCenter();
+        center.registerAgentSpec(spec("a1"));
+        center.registerTenantAllocation(new TenantAgentAllocation(Map.of("t1", Set.of("a1")), Set.of()));
+        String customId = "custom.t1.mine";
+        center.registerCustomAgent(new io.yunxi.definition.CustomAgentDefinition(
+                customId, spec(customId), io.yunxi.definition.CustomAgentDefinition.Status.PUBLISHED,
+                "t1", 1, "admin", "2026-12-13T00:00:00Z", "2026-12-13T00:00:00Z", null));
+
+        ResponseEntity<List<AgentSpec.Identity>> resp = controller(center).listAgents("t1");
+        assertEquals(200, resp.getStatusCodeValue());
+        assertEquals(Set.of("a1", customId),
+                resp.getBody().stream().map(AgentSpec.Identity::agentId).collect(Collectors.toSet()));
+    }
+
+    @Test
     void failOpenToFullCatalogWhenNoAllocation() {
         InMemoryConfigCenter center = new InMemoryConfigCenter();
         center.registerAgentSpec(spec("a1"));

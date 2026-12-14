@@ -10,7 +10,8 @@ import io.yunxi.capability.McpDirectory;
 import io.yunxi.capability.McpServerSpec;
 import io.yunxi.runtime.Json;
 import java.util.ArrayList;
-import java.util.HashSet;
+import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -26,14 +27,15 @@ import org.springframework.stereotype.Component;
  * 应用平面。MCP 动态注册的 Nacos 协调底座（唯一实现，无降级路径）。负责：
  *
  * <ul>
- *   <li>启动时从 Nacos {@code dataId} 读取全量目录快照并同步进内存权威目录 {@link McpDirectory}；</li>
- *   <li>注册 Nacos 配置监听器，目录内容变更时实时对齐；</li>
- *   <li>运行时 {@code register/unregister} 先更新内存目录、再发布全量快照回 Nacos（解决多实例读-改-写竞态）；</li>
- *   <li>Nacos 是必备基础设施：不可达 / 读取 / 发布失败一律 fail-fast，杜绝"本地目录 vs Nacos 目录"双路径分叉。</li>
+ *   <li>启动时从 Nacos {@code dataId} 读取全量配置快照，镜像为内存配置列表；</li>
+ *   <li>把镜像中的启用项投影进 {@link McpDirectory}，禁用项保留在全量配置但不进运行时目录；</li>
+ *   <li>注册 Nacos 配置监听器，配置变更时同步刷新镜像与目录投影；</li>
+ *   <li>运行时 {@code register/unregister} 先更新全量配置镜像、再发布快照回 Nacos（解决多实例读-改-写竞态）；</li>
+ *   <li>Nacos 是必备基础设施：不可达 / 读取 / 发布失败一律 fail-fast，杜绝本地镜像与共享快照分叉。</li>
  * </ul>
  *
- * <p><b>首次引导</b>：Nacos dataId 不存在（快照为空）时，用 {@code static-servers} 中 enabled 项
- * 初始化并发布为首次快照；此后 Nacos 是唯一真相源，static-servers 不再参与。
+ * <p><b>首次引导</b>：Nacos dataId 不存在（快照为空）时，用 {@code static-servers} 初始化并发布首
+ * 次快照；此后 Nacos 是唯一真相源，static-servers 不再参与。
  * Agent 构建期按名从目录解析，无需写死连接。
  */
 @Component
@@ -42,7 +44,9 @@ public class NacosMcpRegistrationSource implements AutoCloseable {
     /** MCP 协调日志入口。 */
     private static final Logger log = LoggerFactory.getLogger(NacosMcpRegistrationSource.class);
 
-    /** 内存权威目录：与 Nacos 全量快照镜像对齐。 */
+    /** Nacos 全量配置快照的内存镜像：快照序列化与管理端列表均以此为准。 */
+    private final Map<String, McpServerConfig> configs = new LinkedHashMap<>();
+    /** 运行时目录：仅投影镜像中的启用项，供 Agent 构建期按名解析。 */
     private final McpDirectory mcpDirectory;
     /** Nacos 协调底座配置。 */
     private final McpNacosProperties props;
@@ -74,7 +78,7 @@ public class NacosMcpRegistrationSource implements AutoCloseable {
             configService = NacosFactory.createConfigService(p);
             String content = configService.getConfig(props.getDataId(), props.getGroup(), 5000);
             if (content == null || content.isBlank()) {
-                // 首次启动：用 enabled 种子初始化，CAS 发布（casMd5="" 表示期望 dataId 不存在）。
+                // 首次启动：用 static-servers 初始化全量配置镜像，CAS 发布（casMd5="" 表示期望 dataId 不存在）。
                 // 多实例并发引导时仅一个 CAS 成功；失败者重读 Nacos 快照，绝不覆盖对方已写入的运行时注册项。
                 List<McpServerConfig> seeds = seedFromStaticServers();
                 if (!publishSnapshotCas(seeds, "")) {
@@ -123,51 +127,54 @@ public class NacosMcpRegistrationSource implements AutoCloseable {
         }
     }
 
-    /**
-     * 首次引导：把 static-servers 中 enabled 项写入内存目录，并返回原始配置列表。
-     * 返回原始列表而非从 spec 反推，是为了保留 description/headers/timeout/group 等
-     * {@link McpServerSpec} 不承载的字段——它们在 Nacos 中是唯一真相源，往返会永久丢失。
-     */
+    /** 首次引导：用 static-servers 初始化全量配置镜像，并把启用项投影进运行时目录。 */
     private List<McpServerConfig> seedFromStaticServers() {
         List<McpServerConfig> configured = props.getStaticServers();
         if (configured == null || configured.isEmpty()) {
             return List.of();
         }
-        List<McpServerConfig> enabled = new ArrayList<>();
-        for (McpServerConfig c : configured) {
-            if (c == null || c.getName() == null || !Boolean.TRUE.equals(c.getEnabled())) {
-                continue;
-            }
-            mcpDirectory.register(c.toSpec());
-            enabled.add(c);
-        }
-        log.info("[MCP] 首次引导种子：{}", enabled.stream().map(McpServerConfig::getName).toList());
-        return enabled;
+        replaceConfigs(configured);
+        projectDirectory();
+        log.info("[MCP] 首次引导种子：{}", configs.keySet());
+        return new ArrayList<>(configs.values());
     }
 
-    /** 把 Nacos 快照内容对齐进内存目录（启用项注册、禁用/缺失项移除），使目录成为 Nacos 全量快照的镜像。 */
-    private void syncFromContent(String content) {
+    /** 把 Nacos 全量快照对齐进内存配置镜像，并刷新运行时目录的启用项投影。 */
+    private synchronized void syncFromContent(String content) {
         List<McpServerConfig> desired = parse(content);
-        Set<String> desiredNames = new HashSet<>();
-        for (McpServerConfig c : desired) {
-            if (c == null || c.getName() == null) {
-                continue;
-            }
-            if (!Boolean.TRUE.equals(c.getEnabled())) {
-                mcpDirectory.unregister(c.getName());
-                continue;
-            }
-            mcpDirectory.register(c.toSpec());
-            desiredNames.add(c.getName());
+        replaceConfigs(desired);
+        projectDirectory();
+        log.info("[MCP] 配置镜像已与 Nacos 快照对齐，启用项：{}",
+                mcpDirectory.all().stream().map(McpServerSpec::name).toList());
+    }
+
+    /** 原子替换全量配置镜像；每条配置归一化后按名称去重，latest wins。 */
+    private synchronized void replaceConfigs(Collection<McpServerConfig> source) {
+        configs.clear();
+        if (source == null) {
+            return;
         }
-        // 移除目录中不再出现在快照里的条目（内存权威目录 + Nacos 全量快照）
+        for (McpServerConfig cfg : source) {
+            if (cfg != null && cfg.getName() != null) {
+                configs.put(cfg.getName(), normalizedCopy(cfg));
+            }
+        }
+    }
+
+    /** 按全量配置镜像刷新运行时目录：启用项注册，禁用项与已移除项从目录摘除。 */
+    private void projectDirectory() {
+        for (McpServerConfig cfg : configs.values()) {
+            if (Boolean.TRUE.equals(cfg.getEnabled())) {
+                mcpDirectory.register(cfg.toSpec());
+            } else {
+                mcpDirectory.unregister(cfg.getName());
+            }
+        }
         for (McpServerSpec existing : mcpDirectory.all()) {
-            if (!desiredNames.contains(existing.name())) {
+            if (!configs.containsKey(existing.name())) {
                 mcpDirectory.unregister(existing.name());
             }
         }
-        log.info("[MCP] 目录已与 Nacos 快照对齐，当前服务器：{}",
-                mcpDirectory.all().stream().map(McpServerSpec::name).toList());
     }
 
     /**
@@ -186,21 +193,20 @@ public class NacosMcpRegistrationSource implements AutoCloseable {
         }
     }
 
-    /** 运行时注册一个服务器（供 REST API 调用），更新内存目录并回写全量快照到 Nacos。 */
+    /** 运行时写入一个服务器配置（供 REST API 调用），更新全量镜像与目录投影并回写 Nacos 快照。 */
     public synchronized void register(McpServerConfig cfg) {
         if (cfg == null || cfg.getName() == null) {
             throw new IllegalArgumentException("MCP 服务器 name 不能为空");
         }
-        if (cfg.getEnabled() == null) {
-            cfg.setEnabled(true);
-        }
-        mcpDirectory.register(cfg.toSpec());
+        configs.put(cfg.getName(), normalizedCopy(cfg));
+        projectDirectory();
         publishSnapshot();
     }
 
-    /** 运行时注销一个服务器（供 REST API 调用），更新内存目录并回写全量快照到 Nacos。 */
+    /** 运行时注销一个服务器（供 REST API 调用），从全量镜像与目录投影同时移除并回写快照。 */
     public synchronized void unregister(String name) {
-        mcpDirectory.unregister(name);
+        configs.remove(name);
+        projectDirectory();
         publishSnapshot();
     }
 
@@ -240,28 +246,42 @@ public class NacosMcpRegistrationSource implements AutoCloseable {
         }
     }
 
-    /** 把内存目录全部条目序列化为快照 JSON（经 spec 反推，运行时注册项）。 */
-    private String serializeSnapshot() {
+    /** 把全量配置镜像序列化为快照 JSON，保留禁用项与管理端字段。 */
+    private synchronized String serializeSnapshot() {
         try {
-            List<McpServerConfig> snapshot = new ArrayList<>();
-            for (McpServerSpec s : mcpDirectory.all()) {
-                snapshot.add(McpServerConfig.fromSpec(s));
-            }
-            return objectMapper.writeValueAsString(snapshot);
+            return objectMapper.writeValueAsString(new ArrayList<>(configs.values()));
         } catch (Exception e) {
             throw new IllegalStateException("序列化 MCP 快照失败: " + e.getMessage(), e);
         }
     }
 
-    /** 返回内存目录当前全部条目（Nacos 托管，状态恒 UP）。 */
-    public List<McpServerConfig> currentEntries() {
+    /** 返回全量配置镜像（Nacos 托管，状态恒 UP）；禁用项也返回，供管理端重新启用。 */
+    public synchronized List<McpServerConfig> currentEntries() {
         List<McpServerConfig> list = new ArrayList<>();
-        for (McpServerSpec s : mcpDirectory.all()) {
-            McpServerConfig c = McpServerConfig.fromSpec(s);
-            c.setStatus("UP");
-            list.add(c);
+        for (McpServerConfig cfg : configs.values()) {
+            McpServerConfig copy = normalizedCopy(cfg);
+            copy.setStatus("UP");
+            list.add(copy);
         }
         return list;
+    }
+
+    /** 归一化配置为可安全缓存的副本：补齐默认启用值，复制可变集合，不携带只读状态字段。 */
+    private static McpServerConfig normalizedCopy(McpServerConfig source) {
+        McpServerConfig copy = new McpServerConfig();
+        copy.setName(source.getName());
+        copy.setTransport(source.getTransport());
+        copy.setCommand(source.getCommand());
+        copy.setArgs(source.getArgs() == null ? List.of() : List.copyOf(source.getArgs()));
+        copy.setUrl(source.getUrl());
+        copy.setHeaders(source.getHeaders() == null ? Map.of() : Map.copyOf(source.getHeaders()));
+        copy.setEnv(source.getEnv() == null ? Map.of() : Map.copyOf(source.getEnv()));
+        copy.setTimeout(source.getTimeout());
+        copy.setEnabled(source.getEnabled() == null || source.getEnabled());
+        copy.setDescription(source.getDescription());
+        copy.setGroup(source.getGroup());
+        copy.setToolNamePrefix(source.getToolNamePrefix());
+        return copy;
     }
 
     /** 当前是否被 Nacos 托管（Nacos 为必备基础设施，恒 true）。 */

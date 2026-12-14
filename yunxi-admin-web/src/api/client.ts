@@ -1,24 +1,41 @@
 import type {
   AgentIdentity,
+  AgentRuleRequest,
+  AgentRuleView,
   Application,
   ApplicationCredential,
   CredentialCreateResult,
+  CustomAgentVersionView,
+  CustomAgentView,
+  BootstrapConfigView,
+  DatabaseStats,
+  DurableCutoverConfigView,
+  DurableCutoverPolicy,
   HealthResponse,
   AdminAuditEvent,
   IdentityLink,
   IdentityLinkBindRequest,
   IdentityLinkImportResult,
+  JevPolicyConfigView,
+  McpServerRegisterRequest,
+  McpServerView,
   MetricSnapshot,
   ModelBinding,
   ModelCatalogUpsertRequest,
   ModelCatalogView,
   ModelProbeRequest,
   ModelProbeResult,
+  ModelProviderWhitelistView,
+  ModelRoutingConfigView,
   OperationRequest,
-  RuntimeAgentDefinition,
-  RuntimeAgentDeriveRequest,
-  RuntimeAgentVersion,
+  PoolConfigView,
+  PoolTuningRequest,
+  ResilienceConfigView,
+  ToolCatalogView,
+  ResilienceThresholds,
   ScheduledRunsPage,
+  SkillRequest,
+  SkillView,
   TenantRecord,
   TenantStatus,
   TenantQuotaConfig,
@@ -27,6 +44,7 @@ import type {
   TraceReplayResult,
   TraceSummary,
   UserQuotaConfig,
+  WorkspaceCapabilities,
 } from './types'
 import { authorizationHeader } from '../composables/useAdminSession'
 
@@ -70,7 +88,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (response.status === 204) {
     return undefined as T
   }
-  return (await response.json()) as T
+  const body = await response.text()
+  if (!body.trim()) {
+    return undefined as T
+  }
+  return JSON.parse(body) as T
 }
 
 async function requestText(path: string, init?: RequestInit): Promise<string> {
@@ -205,37 +227,6 @@ export const adminApi = {
     },
   },
 
-  runtimeAgents: {
-    list: () => request<RuntimeAgentDefinition[]>('/v1/admin/runtime-agents'),
-    /** 只读查看定义 YAML：version 省略时取当前定义。 */
-    definition: (agentId: string, version?: number) =>
-      requestText(
-        `/v1/admin/runtime-agents/${enc(agentId)}/definition${version === undefined ? '' : `?version=${version}`}`,
-      ),
-    derive: (dto: RuntimeAgentDeriveRequest) =>
-      request<RuntimeAgentDefinition>('/v1/admin/runtime-agents/derive', {
-        method: 'POST',
-        body: JSON.stringify(dto),
-      }),
-    publish: (agentId: string, op?: OperationRequest) =>
-      request<RuntimeAgentDefinition>(`/v1/admin/runtime-agents/${enc(agentId)}/publish`, {
-        method: 'POST',
-        body: op ? JSON.stringify(op) : undefined,
-      }),
-    rollback: (agentId: string, version: number, op?: OperationRequest) =>
-      request<RuntimeAgentDefinition>(
-        `/v1/admin/runtime-agents/${enc(agentId)}/rollback/${version}`,
-        { method: 'POST', body: op ? JSON.stringify(op) : undefined },
-      ),
-    versions: (agentId: string) =>
-      request<RuntimeAgentVersion[]>(`/v1/admin/runtime-agents/${enc(agentId)}/versions`),
-    remove: (agentId: string, op?: OperationRequest) =>
-      request<void>(`/v1/admin/runtime-agents/${enc(agentId)}`, {
-        method: 'DELETE',
-        body: op ? JSON.stringify(op) : undefined,
-      }),
-  },
-
   /** 管理审计查询：tenantId 必填（后端红线，不提供跨租户全量）。 */
   audit: {
     query: (params: {
@@ -366,6 +357,8 @@ export const adminApi = {
       request<{ deleted: string }>(`/v1/admin/model-catalog/${enc(logicalName)}`, {
         method: 'DELETE',
       }),
+    /** 只读白名单：目录条目的 provider 只能引用这里列出的 id，无法从 HTTP 扩充工厂。 */
+    providers: () => request<ModelProviderWhitelistView>('/v1/admin/model-catalog/providers'),
   },
 
   modelBindings: {
@@ -379,6 +372,139 @@ export const adminApi = {
     remove: (tenantId: string) =>
       request<{ deleted: string }>(`/v1/admin/model-bindings/${enc(tenantId)}`, {
         method: 'DELETE',
+      }),
+  },
+
+  /** 工作区配置能力：技能可写后端默认可选，前端据此避免调用未装配的 API。 */
+  workspaceConfig: {
+    capabilities: () => request<WorkspaceCapabilities>('/v1/admin/workspace-config/capabilities'),
+  },
+
+  /** 工作区技能：正文经框架 AgentSkillRepository 读写，列表含内置只读技能。 */
+  skills: {
+    list: (tenantId: string) => request<SkillView[]>(`/v1/admin/skills?tenantId=${enc(tenantId)}`),
+    create: (dto: SkillRequest) =>
+      request<SkillView>('/v1/admin/skills', { method: 'POST', body: JSON.stringify(dto) }),
+    update: (name: string, dto: SkillRequest) =>
+      request<SkillView>(`/v1/admin/skills/${enc(name)}`, {
+        method: 'PUT',
+        body: JSON.stringify(dto),
+      }),
+    remove: (name: string, tenantId: string) =>
+      request<void>(`/v1/admin/skills/${enc(name)}?tenantId=${enc(tenantId)}`, { method: 'DELETE' }),
+  },
+
+  /** MCP 目录：启停与刷新均回写 Nacos 全量快照，列表凭证字段已掩码。 */
+  mcpServers: {
+    list: () => request<McpServerView[]>('/api/mcp/servers'),
+    register: (dto: McpServerRegisterRequest) =>
+      request<void>(`/api/mcp/servers?name=${enc(dto.name)}`, {
+        method: 'POST',
+        body: JSON.stringify(dto),
+      }),
+    setEnabled: (name: string, enabled: boolean) =>
+      request<void>(`/api/mcp/servers/${enc(name)}/enabled?enabled=${enabled}`, { method: 'PUT' }),
+    refresh: (name: string) =>
+      request<void>(`/api/mcp/servers/${enc(name)}/refresh`, { method: 'POST' }),
+    remove: (name: string) =>
+      request<void>(`/api/mcp/servers?name=${enc(name)}`, { method: 'DELETE' }),
+  },
+
+  /** 工作区规则：ALWAYS 在请求期注入系统提示词，其余类型仅登记。 */
+  rules: {
+    list: (tenantId: string) => request<AgentRuleView[]>(`/v1/admin/rules?tenantId=${enc(tenantId)}`),
+    create: (dto: AgentRuleRequest) =>
+      request<AgentRuleView>('/v1/admin/rules', { method: 'POST', body: JSON.stringify(dto) }),
+    update: (name: string, dto: AgentRuleRequest) =>
+      request<AgentRuleView>(`/v1/admin/rules/${enc(name)}`, {
+        method: 'PUT',
+        body: JSON.stringify(dto),
+      }),
+    remove: (name: string, tenantId: string) =>
+      request<void>(`/v1/admin/rules/${enc(name)}?tenantId=${enc(tenantId)}`, { method: 'DELETE' }),
+  },
+
+  /** 自定义 Agent：保存草稿不装配，发布/回滚后精确重建目标 Agent。 */
+  customAgents: {
+    list: (tenantId: string) =>
+      request<CustomAgentView[]>(`/v1/admin/custom-agents?tenantId=${enc(tenantId)}`),
+    save: (dto: { tenantId: string; localName: string; yaml: string; operator: string }) =>
+      request<CustomAgentView>('/v1/admin/custom-agents', {
+        method: 'POST',
+        body: JSON.stringify(dto),
+      }),
+    publish: (agentId: string, operator: string) =>
+      request<CustomAgentView>(`/v1/admin/custom-agents/${enc(agentId)}/publish`, {
+        method: 'POST',
+        body: JSON.stringify({ operator }),
+      }),
+    rollback: (agentId: string, version: number, operator: string) =>
+      request<CustomAgentView>(
+        `/v1/admin/custom-agents/${enc(agentId)}/rollback/${version}`,
+        { method: 'POST', body: JSON.stringify({ operator }) },
+      ),
+    versions: (agentId: string) =>
+      request<CustomAgentVersionView[]>(`/v1/admin/custom-agents/${enc(agentId)}/versions`),
+    remove: (agentId: string) =>
+      request<void>(`/v1/admin/custom-agents/${enc(agentId)}`, { method: 'DELETE' }),
+  },
+  toolCatalog: {
+    list: () => request<ToolCatalogView>('/v1/admin/tool-catalog'),
+  },
+
+  /** 数据库连接池管理：运行态统计只读，池参数热调整落配置中心片段。 */
+  database: {
+    stats: () => request<DatabaseStats>('/v1/admin/database/stats'),
+    pools: () => request<PoolConfigView>('/v1/admin/database/pools'),
+    putPool: (poolName: string, dto: PoolTuningRequest) =>
+      request<Record<string, unknown>>(`/v1/admin/database/pools/${enc(poolName)}`, {
+        method: 'PUT',
+        body: JSON.stringify(dto),
+      }),
+  },
+
+  /** resilience 阈值管理：片段为唯一真相（缺失回落 yml），写入后广播热生效。 */
+  resilience: {
+    get: () => request<ResilienceConfigView>('/v1/admin/resilience'),
+    put: (thresholds: ResilienceThresholds) =>
+      request<ResilienceThresholds>('/v1/admin/resilience', {
+        method: 'PUT',
+        body: JSON.stringify(thresholds),
+      }),
+  },
+
+  /** JEV 内容安全策略管理：片段写入即热生效（消费方逐调用重读）。 */
+  jevPolicy: {
+    get: () => request<JevPolicyConfigView>('/v1/admin/jev-policy'),
+    put: (content: Record<string, unknown>) =>
+      request<JevPolicyConfigView['effective']>('/v1/admin/jev-policy', {
+        method: 'PUT',
+        body: JSON.stringify(content),
+      }),
+  },
+
+  /** 模型路由 defaults 管理：目录校验 + 片段热生效；auto 段只读。 */
+  modelRouting: {
+    get: () => request<ModelRoutingConfigView>('/v1/admin/model-routing'),
+    put: (defaults: Record<string, string>) =>
+      request<{ defaults: Record<string, string> }>('/v1/admin/model-routing', {
+        method: 'PUT',
+        body: JSON.stringify({ defaults }),
+      }),
+  },
+
+  /** 部署配置只读展示：连接参数 / 身份模式等引导期配置的当前生效值（敏感值掩码）。 */
+  bootstrapConfig: {
+    get: () => request<BootstrapConfigView>('/v1/admin/bootstrap-config'),
+  },
+
+  /** 灰度切流：人工决策写入 ConfigCenter 片段，经广播热生效；写入即落管理审计。 */
+  durableCutover: {
+    get: () => request<DurableCutoverConfigView>('/v1/admin/durable/cutover'),
+    put: (dto: DurableCutoverPolicy) =>
+      request<DurableCutoverPolicy>('/v1/admin/durable/cutover', {
+        method: 'PUT',
+        body: JSON.stringify(dto),
       }),
   },
 

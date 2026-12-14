@@ -3,6 +3,7 @@ package io.yunxi.app;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import io.yunxi.config.ConfigCenter;
@@ -17,6 +18,7 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
+import org.springframework.http.MediaType;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -72,6 +74,23 @@ class ApplicationCredentialHttpE2eTest {
                         .header("X-Yunxi-Key-Id", "key-1")
                         .header("X-Yunxi-Secret", "secret"))
                 .andExpect(status().isOk());
+    }
+
+    @Test
+    void validCredentialHeader_canListButCannotMutateMcpServers() throws Exception {
+        when(authenticator.authenticate("app-e2e", "key-1", "secret")).thenReturn(true);
+        when(configCenter.getApplicationDirect("app-e2e"))
+                .thenReturn(Optional.of(RegisteredApplication.active("app-e2e", "tenant-e2e")));
+        when(configCenter.getApplication("app-e2e"))
+                .thenReturn(Optional.of(RegisteredApplication.active("app-e2e", "tenant-e2e")));
+
+        mockMvc.perform(post("/api/mcp/servers?name=demo")
+                        .header("X-Yunxi-App-Id", "app-e2e")
+                        .header("X-Yunxi-Key-Id", "key-1")
+                        .header("X-Yunxi-Secret", "secret")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"transport\":\"stdio\",\"command\":\"noop\"}"))
+                .andExpect(status().isForbidden());
     }
 
     @Test

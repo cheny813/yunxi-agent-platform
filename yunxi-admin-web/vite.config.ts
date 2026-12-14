@@ -7,6 +7,7 @@ const BACKEND_URL = process.env.YUNXI_BACKEND_URL || `http://${BACKEND_HOST}:${B
 // 管理端凭证由浏览器登录态提供；代理只转发 Authorization，不注入固定 Basic。
 const PROXY = {
   '/v1': { target: BACKEND_URL, changeOrigin: true },
+  '/api': { target: BACKEND_URL, changeOrigin: true },
   '/actuator': { target: BACKEND_URL, changeOrigin: true },
 }
 

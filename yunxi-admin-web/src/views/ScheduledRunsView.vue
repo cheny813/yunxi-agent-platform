@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { useScheduledRuns, PAGE_SIZE } from '../composables/useScheduledRuns'
 import { useTenants } from '../composables/useTenants'
 import TenantSelect from '../components/TenantSelect.vue'
+import PaginationBar from '../components/PaginationBar.vue'
 import { formatDateTime } from '../utils/format'
 import type { ScheduledRunRecord, ScheduledRunStatus } from '../api/types'
 
@@ -30,8 +31,11 @@ const statusTagType = (value: ScheduledRunStatus): 'success' | 'danger' | 'warni
 
 const needsTenant = computed(() => !tenantId.value.trim())
 const currentPage = computed(() => Math.floor(offset.value / PAGE_SIZE) + 1)
-const hasPrev = computed(() => offset.value > 0)
-const hasNext = computed(() => offset.value + PAGE_SIZE < page.value.total)
+
+// 筛选条件变化后回第 1 页（offset 归零；重载由 useScheduledRuns 的 watchKey 变化触发）。
+watch([agentId, status], () => {
+  offset.value = 0
+})
 
 // 已登记租户是查询的默认上下文，避免用户面对空输入框无从下手。
 watch(
@@ -108,11 +112,13 @@ function showDetail(row: ScheduledRunRecord) {
           </template>
         </el-table-column>
       </el-table>
-      <div class="pager">
-        <el-button :disabled="!hasPrev" @click="goto(currentPage - 2)">上一页</el-button>
-        <span class="pager-label">第 {{ currentPage }} 页（每页 {{ PAGE_SIZE }} 条）</span>
-        <el-button :disabled="!hasNext" @click="goto(currentPage)">下一页</el-button>
-      </div>
+      <PaginationBar
+        :page="currentPage"
+        :page-size="PAGE_SIZE"
+        :total="page.total"
+        :pending="pending"
+        @change="(target: number) => goto(target - 1)"
+      />
     </template>
 
     <el-dialog v-model="detailVisible" title="调度执行详情" width="640px">
@@ -136,7 +142,5 @@ function showDetail(row: ScheduledRunRecord) {
 
 <style scoped>
 .summary { display: flex; gap: 8px; margin-bottom: 12px; }
-.pager { display: flex; align-items: center; gap: 12px; margin-top: 14px; }
-.pager-label { color: var(--yunxi-ink-2); font-size: 13px; }
 .reply-text { white-space: pre-wrap; word-break: break-word; }
 </style>

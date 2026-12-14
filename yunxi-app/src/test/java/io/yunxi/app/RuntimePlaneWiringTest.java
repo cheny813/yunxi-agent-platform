@@ -116,13 +116,18 @@ class RuntimePlaneWiringTest {
     }
 
     @Test
-    void museUsageTelemetryOffWhenSkillJdbcDisabled() {
-        // 技能使用遥测联动条件（MuseUsageEnabledCondition）：默认态 skill.jdbc 关闭 →
-        // 遥测不装配任何 bean，剪枝保持模型自报的旧口径（零回归）。
-        assertEquals(0, context.getBeanNamesForType(io.yunxi.runtime.skilluse.SkillUseEventStore.class).length,
-                "默认态（skill.jdbc 关闭）不应装配技能使用事件存储");
-        assertEquals(0, context.getBeanNamesForType(io.yunxi.runtime.middleware.SkillUseEventRecorder.class).length,
-                "默认态不应装配技能使用事件记录中间件");
+    void skillJdbcEnabledByDefaultRegistersWritableRepositoryAndAdminApi() {
+        // 默认部署启用框架原生 JDBC 技能仓：租户技能管理 API 可用，使用遥测按开关联动启用。
+        assertEquals("true", context.getEnvironment().getProperty("yunxi.skill.jdbc.enabled"),
+                "默认配置应启用框架原生可写技能后端");
+        assertTrue(context.getBeanNamesForType(io.yunxi.runtime.skill.TenantRoutingSkillRepository.class).length > 0,
+                "默认态应装配租户路由的可写技能仓库");
+        assertTrue(context.getBeanNamesForType(io.yunxi.app.admin.SkillAdminController.class).length > 0,
+                "默认态应暴露租户技能管理 API");
+        assertTrue(context.getBeanNamesForType(io.yunxi.runtime.skilluse.SkillUseEventStore.class).length > 0,
+                "技能仓库启用时遥测应联动装配事件存储");
+        assertTrue(context.getBeanNamesForType(io.yunxi.runtime.middleware.SkillUseEventRecorder.class).length > 0,
+                "技能仓库启用时遥测应联动装配事件记录中间件");
     }
 
     @Test

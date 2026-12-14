@@ -30,6 +30,10 @@ public class RedisDistributedRuntimeConfig implements DistributedRuntimeConfig {
     private final BaseStore sharedChunkStore;
     /** 基于全局 Lettuce 的跨实例沙箱执行守卫（防 last-write-wins）。 */
     private final RedisSandboxExecutionGuard sandboxGuard;
+    /** 全局共享 Redis 模板（供并发计数守卫复用）。 */
+    private final StringRedisTemplate redisTemplate;
+    /** Redis 键前缀（供并发计数守卫复用）。 */
+    private final String keyPrefix;
 
     /**
      * 构建分布式运行时后端：会话状态/锁对接全局共享 Redis 模板（由全局 LettuceConnectionFactory 支撑），
@@ -61,6 +65,8 @@ public class RedisDistributedRuntimeConfig implements DistributedRuntimeConfig {
         // 文件存储统一由外部注入的 BaseStore 提供，不得为 null（一个功能不同时依赖两个共享后端）。
         BaseStore baseStore = java.util.Objects.requireNonNull(
                 fileBaseStore, "fileBaseStore must not be null; inject the unified BaseStore bean");
+        this.redisTemplate = redisTemplate;
+        this.keyPrefix = keyPrefix;
         this.sandboxGuard = new RedisSandboxExecutionGuard(redisTemplate, keyPrefix + "sandbox:lock:");
         this.distributedStore = DistributedStore.builder()
                 .agentStateStore(agentStateStore)
@@ -87,4 +93,25 @@ public class RedisDistributedRuntimeConfig implements DistributedRuntimeConfig {
     public SandboxExecutionGuard sandboxExecutionGuard() {
         return sandboxGuard;
     }
+
+    /** 计数键前缀：并发许可与互斥锁分处不同键空间，避免互相干扰。 */
+    private static final String COUNT_KEY_SUFFIX = "sandbox:count:";
+
+    /**
+     * 跨实例并发计数守卫：maxPermits=1 时退回互斥锁（沿用既有语义），>1 时返回 Redis 计数守卫。
+     * 共享全局模板与同一键前缀家族，不私建客户端。
+     */
+    @Override
+    public SandboxExecutionGuard sandboxExecutionGuard(int maxPermits) {
+        if (maxPermits <= 1) {
+            return sandboxGuard;
+        }
+        return new RedisCountingSandboxExecutionGuard(
+                redisTemplate, keyPrefix + COUNT_KEY_SUFFIX, maxPermits, DEFAULT_LEASE_TTL_MS, DEFAULT_RETRY_MS);
+    }
+
+    /** 计数守卫默认租约 TTL（毫秒）。 */
+    private static final long DEFAULT_LEASE_TTL_MS = 60_000L;
+    /** 计数守卫默认重试间隔（毫秒）。 */
+    private static final long DEFAULT_RETRY_MS = 100L;
 }

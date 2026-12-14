@@ -32,6 +32,8 @@ public class McpServerConfig {
     private String description;
     /** 服务器所属分组。 */
     private String group;
+    /** 模型可见工具名的可选命名空间前缀。 */
+    private String toolNamePrefix;
     /** 运行时状态（只读，不参与持久化）。 */
     private String status;
 
@@ -39,10 +41,10 @@ public class McpServerConfig {
     public McpServerSpec toSpec() {
         McpServerSpec.Transport t = "stdio".equalsIgnoreCase(transport)
                 ? McpServerSpec.Transport.STDIO : McpServerSpec.Transport.SSE;
-        if (t == McpServerSpec.Transport.STDIO) {
-            return McpServerSpec.stdio(name, command, args != null ? args : List.of(), env);
-        }
-        return McpServerSpec.sse(name, url);
+        McpServerSpec spec = t == McpServerSpec.Transport.STDIO
+                ? McpServerSpec.stdio(name, command, args != null ? args : List.of(), env)
+                : McpServerSpec.sse(name, url);
+        return spec.withToolNamePrefix(toolNamePrefix == null ? "" : toolNamePrefix.trim());
     }
 
     /** 从框架 MCP 规格反向构造目录条目（status 等运行时字段不回填）。 */
@@ -55,6 +57,7 @@ public class McpServerConfig {
         c.setArgs(s.args());
         c.setEnv(s.env());
         c.setEnabled(s.enabled());
+        c.setToolNamePrefix(s.toolNamePrefix());
         return c;
     }
 
@@ -112,6 +115,11 @@ public class McpServerConfig {
     public String getGroup() { return group; }
     /** 设置所属分组。 */
     public void setGroup(String group) { this.group = group; }
+
+    /** 返回模型可见工具名前缀。 */
+    public String getToolNamePrefix() { return toolNamePrefix; }
+    /** 设置模型可见工具名前缀。 */
+    public void setToolNamePrefix(String toolNamePrefix) { this.toolNamePrefix = toolNamePrefix; }
 
     /** 返回运行时状态。 */
     public String getStatus() { return status; }

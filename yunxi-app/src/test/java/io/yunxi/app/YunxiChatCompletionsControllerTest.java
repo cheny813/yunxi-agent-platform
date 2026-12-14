@@ -4,9 +4,14 @@ import io.agentscope.core.chat.completions.builder.ChatCompletionsResponseBuilde
 import io.agentscope.core.chat.completions.converter.ChatMessageConverter;
 import io.agentscope.core.chat.completions.converter.OpenAIToolConverter;
 import io.agentscope.core.chat.completions.model.ChatCompletionsRequest;
+import io.agentscope.harness.agent.gateway.HarnessGateway;
 import io.agentscope.spring.boot.chat.service.ChatCompletionsStreamingService;
 import io.yunxi.config.InMemoryConfigCenter;
+import io.yunxi.definition.AgentSpec;
+import io.yunxi.definition.CustomAgentDefinition;
+import io.yunxi.runtime.AgentCommand;
 import io.yunxi.runtime.AgentLookup;
+import io.yunxi.runtime.DefaultExecutionFacade;
 import io.yunxi.runtime.IngressGate;
 import io.yunxi.runtime.ExecutionFacade;
 import io.yunxi.runtime.TenantAccessGuard;
@@ -16,8 +21,12 @@ import io.yunxi.runtime.tenant.HeaderTenantResolver;
 import io.yunxi.runtime.tenant.TenantConfig;
 import io.yunxi.runtime.tenant.TenantLifecycleService;
 import org.junit.jupiter.api.AfterEach;
+import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
+import reactor.core.publisher.Flux;
+import reactor.test.StepVerifier;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.web.context.request.RequestContextHolder;
@@ -106,6 +115,28 @@ class YunxiChatCompletionsControllerTest {
                 .thenCancel()
                 // 真实时钟上限：无心跳时断言不会等到事件，5 秒即失败，不悬挂整个测试 JVM。
                 .verify(java.time.Duration.ofSeconds(5));
+    }
+
+    @Test
+    void executionFacadeAcceptsPublishedCustomAgent() {
+        InMemoryConfigCenter config = new InMemoryConfigCenter();
+        String agentId = "custom.t1.mine";
+        AgentSpec spec = new AgentSpec(new AgentSpec.Identity(agentId, "mine", "desc"),
+                null, null, null, null, null, null, null);
+        config.registerCustomAgent(new CustomAgentDefinition(
+                agentId, spec, CustomAgentDefinition.Status.PUBLISHED, "t1",
+                1, "admin", "2026-12-13T00:00:00Z", "2026-12-13T00:00:00Z", null));
+
+        HarnessGateway gateway = Mockito.mock(HarnessGateway.class);
+        Mockito.when(gateway.findAgent(agentId))
+                .thenReturn(Mockito.mock(io.agentscope.harness.agent.HarnessAgent.class));
+        Mockito.when(gateway.runStream(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any()))
+                .thenReturn(Flux.empty());
+        DefaultExecutionFacade facade = new RuntimeConfiguration().executionFacade(gateway, config);
+        AgentCommand command = new AgentCommand(agentId, null, "u", "s", List.of(),
+                Map.of(), Map.of(), Map.of(), null, null, null, null, null, null);
+
+        StepVerifier.create(facade.execute(command)).verifyComplete();
     }
 
     private YunxiChatCompletionsController controller() {

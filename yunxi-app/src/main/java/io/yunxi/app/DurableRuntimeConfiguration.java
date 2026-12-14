@@ -189,6 +189,35 @@ public class DurableRuntimeConfiguration {
         return new DurableCommandGateway(runtime, tenantConfig, metricRegistry);
     }
 
+    /** 启动期切流默认策略：片段缺失时回落值（yml 仅作首启种子）。 */
+    private static DurableCutoverPolicy startupCutoverPolicy(boolean cutoverAll, String cutoverTenants) {
+        Set<String> tenants = Arrays.stream(cutoverTenants.split(","))
+                .map(String::trim)
+                .filter(tenant -> !tenant.isEmpty())
+                .collect(Collectors.toSet());
+        return new DurableCutoverPolicy(cutoverAll, tenants);
+    }
+
+    /** 切流策略持有者：唯一运行期可换引用，供 router 每次决策读取。 */
+    @Bean
+    DurableCutoverPolicyHolder durableCutoverPolicyHolder(
+            @Value("${yunxi.durable.cutover-all:false}") boolean cutoverAll,
+            @Value("${yunxi.durable.cutover-tenants:}") String cutoverTenants) {
+        return new DurableCutoverPolicyHolder(startupCutoverPolicy(cutoverAll, cutoverTenants));
+    }
+
+    /** 切流片段装载器：构造期装载 + 订阅广播重载，经持有者热生效（失败沿用旧策略）。 */
+    @Bean
+    io.yunxi.app.config.DurableCutoverManager durableCutoverManager(
+            io.yunxi.config.ConfigCenter configCenter,
+            DurableCutoverPolicyHolder holder,
+            @Value("${yunxi.durable.cutover-all:false}") boolean cutoverAll,
+            @Value("${yunxi.durable.cutover-tenants:}") String cutoverTenants,
+            ObjectProvider<io.yunxi.fabric.CrossInstanceEventBus> eventBusProvider) {
+        return new io.yunxi.app.config.DurableCutoverManager(
+                configCenter, holder, startupCutoverPolicy(cutoverAll, cutoverTenants), eventBusProvider);
+    }
+
     /** 唯一执行切流边界：切换租户走 Durable，其余租户沿用既有执行链。 */
     @Bean
     @org.springframework.context.annotation.Primary
@@ -196,17 +225,8 @@ public class DurableRuntimeConfiguration {
             io.yunxi.runtime.DefaultExecutionFacade legacyExecutor,
             DurableCommandGateway durableExecutor,
             TenantConfig tenantConfig,
-            @Value("${yunxi.durable.cutover-all:false}") boolean cutoverAll,
-            @Value("${yunxi.durable.cutover-tenants:}") String cutoverTenants) {
-        Set<String> tenants = Arrays.stream(cutoverTenants.split(","))
-                .map(String::trim)
-                .filter(tenant -> !tenant.isEmpty())
-                .collect(Collectors.toSet());
-        return new DurableExecutionRouter(
-                legacyExecutor,
-                durableExecutor,
-                new DurableCutoverPolicy(cutoverAll, tenants),
-                tenantConfig);
+            DurableCutoverPolicyHolder cutover) {
+        return new DurableExecutionRouter(legacyExecutor, durableExecutor, cutover, tenantConfig);
     }
 
     @Bean(destroyMethod = "close")

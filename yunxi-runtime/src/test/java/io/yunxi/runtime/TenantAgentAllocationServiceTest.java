@@ -83,26 +83,27 @@ class TenantAgentAllocationServiceTest {
     }
 
     @Test
-    void resolveAllowed_failOpenAll_includesPublishedRuntimeDefinitions() {
+    void resolveAllowed_includesPublishedCustomAgentsForOwnerTenantOnly() {
         InMemoryConfigCenter c = centerWith(List.of(spec("a1")));
-        String runtimeId = io.yunxi.definition.RuntimeAgentDefinition.runtimeAgentId("default", "online");
-        AgentSpec runtimeSpec = spec(runtimeId);
-        // DRAFT 不进分配解析
-        c.registerRuntimeAgent(new io.yunxi.definition.RuntimeAgentDefinition(
-                runtimeId, runtimeSpec, io.yunxi.definition.RuntimeAgentDefinition.Status.DRAFT,
-                io.yunxi.definition.RuntimeAgentDefinition.Source.ONLINE_CREATED,
-                "admin-1", "default", 0, "2026-12-03T00:00:00Z", "2026-12-03T00:00:00Z", null));
+        c.registerTenantAllocation(new TenantAgentAllocation(Map.of("t1", Set.of("a1")), Set.of()));
+        String customId = "custom.t1.mine";
+        c.registerCustomAgent(new io.yunxi.definition.CustomAgentDefinition(
+                customId, spec(customId), io.yunxi.definition.CustomAgentDefinition.Status.PUBLISHED,
+                "t1", 1, "admin", "2026-12-13T00:00:00Z", "2026-12-13T00:00:00Z", null));
+        String draftId = "custom.t1.draft";
+        c.registerCustomAgent(new io.yunxi.definition.CustomAgentDefinition(
+                draftId, spec(draftId), io.yunxi.definition.CustomAgentDefinition.Status.DRAFT,
+                "t1", 0, "admin", "2026-12-13T00:00:00Z", "2026-12-13T00:00:00Z", null));
+        String otherTenantId = "custom.t2.other";
+        c.registerCustomAgent(new io.yunxi.definition.CustomAgentDefinition(
+                otherTenantId, spec(otherTenantId),
+                io.yunxi.definition.CustomAgentDefinition.Status.PUBLISHED,
+                "t2", 1, "admin", "2026-12-13T00:00:00Z", "2026-12-13T00:00:00Z", null));
         TenantAgentAllocationService svc = new TenantAgentAllocationService(c);
-        assertEquals(Set.of("a1"), svc.resolveAllowed("t1"), "草稿不得进入分配解析");
 
-        // PUBLISHED 进入 fail-open 全量：未定义分配的租户可取用在线 Agent
-        c.registerRuntimeAgent(new io.yunxi.definition.RuntimeAgentDefinition(
-                runtimeId, runtimeSpec, io.yunxi.definition.RuntimeAgentDefinition.Status.PUBLISHED,
-                io.yunxi.definition.RuntimeAgentDefinition.Source.ONLINE_CREATED,
-                "admin-1", "default", 1, "2026-12-03T00:00:00Z", "2026-12-03T00:00:00Z", null));
-        Set<String> allowed = svc.resolveAllowed("t1");
-        assertTrue(allowed.contains("a1"));
-        assertTrue(allowed.contains(runtimeId), "已发布的在线定义须进入 fail-open 全量分配");
-        assertDoesNotThrow(() -> svc.assertAllowed("t1", runtimeId));
+        assertEquals(Set.of("a1", customId), svc.resolveAllowed("t1"));
+        assertDoesNotThrow(() -> svc.assertAllowed("t1", customId));
+        assertThrows(NoSuchAgentException.class, () -> svc.assertAllowed("t1", draftId));
+        assertThrows(NoSuchAgentException.class, () -> svc.assertAllowed("t1", otherTenantId));
     }
 }

@@ -1,7 +1,7 @@
-import { readonly, shallowRef, type Ref } from 'vue'
+import { shallowRef, type Ref } from 'vue'
 import { adminApi } from '../api/client'
 import type { TraceRecord, TraceSummary } from '../api/types'
-import { useAsyncResource } from './useAsyncResource'
+import { usePagedList } from './usePagedList'
 
 /** 轨迹查询：tenantId 强制（红线），条件变化自动重载；详情按需单独拉取。 */
 export function useTraces() {
@@ -10,22 +10,30 @@ export function useTraces() {
   const sessionId = shallowRef('')
 
   const {
-    data: items,
+    items,
+    page,
+    pageSize,
+    hasNext,
     pending,
     error,
     reload,
-  } = useAsyncResource(
-    () =>
-      tenantId.value.trim()
-        ? adminApi.traces.query({
-            tenantId: tenantId.value.trim(),
-            userId: userId.value || undefined,
-            sessionId: sessionId.value || undefined,
-            limit: 100,
-          })
-        : Promise.resolve([]),
-    [] as readonly TraceSummary[],
-    { enabled: () => !!tenantId.value.trim(), watchKey: () => `${tenantId.value}|${userId.value}|${sessionId.value}` },
+    goTo,
+    setPageSize,
+    resetToFirst,
+  } = usePagedList<TraceSummary>(
+    (offset, limit) =>
+      adminApi.traces.query({
+        tenantId: tenantId.value.trim(),
+        userId: userId.value || undefined,
+        sessionId: sessionId.value || undefined,
+        offset,
+        limit,
+      }),
+    [],
+    {
+      enabled: () => !!tenantId.value.trim(),
+      watchKey: () => `${tenantId.value}|${userId.value}|${sessionId.value}`,
+    },
   )
 
   /** 单条详情：后端校验 traceId 归属，越权返回 404。 */
@@ -34,13 +42,19 @@ export function useTraces() {
   }
 
   return {
-    items: items as Ref<readonly TraceSummary[]>,
+    items,
+    page,
+    pageSize,
+    hasNext,
     pending,
-    error: readonly(error),
+    error,
     tenantId,
     userId,
     sessionId,
     reload,
+    goTo,
+    setPageSize,
+    resetToFirst,
     loadDetail,
   }
 }

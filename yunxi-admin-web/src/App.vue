@@ -36,14 +36,15 @@ const menuGroups: { label: string; items: { path: string; label: string; icon: s
       { path: '/tenants', label: '租户管理', icon: icons.users },
       { path: '/quota', label: '配额管理', icon: icons.sliders },
       { path: '/identity-links', label: '渠道身份绑定', icon: icons.link },
-      { path: '/runtime-agents', label: '在线 Agent', icon: icons.cpu },
     ],
   },
   {
     label: '模型与编排',
     items: [
+      { path: '/workspace-config', label: '工作区配置', icon: icons.layers },
       { path: '/model-catalog', label: '模型目录', icon: icons.layers },
       { path: '/model-bindings', label: '租户模型绑定', icon: icons.branch },
+      { path: '/model-routing', label: '模型路由默认值', icon: icons.sliders },
     ],
   },
   {
@@ -53,12 +54,17 @@ const menuGroups: { label: string; items: { path: string; label: string; icon: s
       { path: '/traces', label: '轨迹查询', icon: icons.activity },
       { path: '/metrics', label: '运行指标', icon: icons.chart },
       { path: '/scheduled-runs', label: '调度执行记录', icon: icons.clock },
+      { path: '/resilience', label: '韧性阈值', icon: icons.activity },
+      { path: '/durable-cutover', label: '灰度切流', icon: icons.branch },
+      { path: '/jev-policy', label: 'JEV 内容安全策略', icon: icons.shield },
     ],
   },
   {
     label: '系统',
     items: [
       { path: '/system', label: '系统状态', icon: icons.server },
+      { path: '/database', label: '数据库连接池', icon: icons.server },
+      { path: '/deployment-config', label: '部署配置', icon: icons.server },
       { path: '/account', label: '账号安全', icon: icons.shield },
     ],
   },

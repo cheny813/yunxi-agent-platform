@@ -32,6 +32,7 @@ class DurableExecutionRouterTest {
     private AgentExecutor legacy;
     private AgentExecutor durable;
     private AgentExecutor router;
+    private DurableCutoverPolicyHolder holder;
 
     @BeforeEach
     void setUp() {
@@ -43,8 +44,8 @@ class DurableExecutionRouterTest {
                 Mono.just(Settle.ok(invocation.getArgument(0), "legacy")));
         when(durable.settle(any(), any())).thenAnswer(invocation ->
                 Mono.just(Settle.ok(invocation.getArgument(0), "durable")));
-        router = new DurableExecutionRouter(legacy, durable,
-                new DurableCutoverPolicy(false, Set.of("t1")), new TenantConfig(true, "default"));
+        holder = new DurableCutoverPolicyHolder(new DurableCutoverPolicy(false, Set.of("t1")));
+        router = new DurableExecutionRouter(legacy, durable, holder, new TenantConfig(true, "default"));
     }
 
     @Test
@@ -76,7 +77,8 @@ class DurableExecutionRouterTest {
                 "agent-1", "conv-1", "u-1", "session-1", List.of(new UserMessage("hi")),
                 Map.of(), Map.of(), Map.of(), null, null, null, null, null, envelope());
         AgentExecutor defaultRouter = new DurableExecutionRouter(legacy, durable,
-                new DurableCutoverPolicy(false, Set.of("default")), TenantConfig.DISABLED);
+                new DurableCutoverPolicyHolder(new DurableCutoverPolicy(false, Set.of("default"))),
+                TenantConfig.DISABLED);
 
         defaultRouter.execute(defaultTenantCommand, envelope()).collectList().block();
 
@@ -87,13 +89,31 @@ class DurableExecutionRouterTest {
     @Test
     void cutoverDecisionIsExposedForProtocolAdapters() {
         DurableExecutionRouter concrete = new DurableExecutionRouter(legacy, durable,
-                new DurableCutoverPolicy(false, Set.of("t1")), new TenantConfig(true, "default"));
+                new DurableCutoverPolicyHolder(new DurableCutoverPolicy(false, Set.of("t1"))),
+                new TenantConfig(true, "default"));
 
         assertThat(concrete.isDurable(new InvocationContext(
                 "t1", TenantStatus.ACTIVE, "u-1", null, null, Map.of()))).isTrue();
         assertThat(concrete.isDurable(new InvocationContext(
                 "t2", TenantStatus.ACTIVE, "u-1", null, null, Map.of()))).isFalse();
         assertThat(concrete.isDurable(null)).isFalse();
+    }
+
+    @Test
+    void holderSwap_routesSubsequentCommandsWithoutRebuild() {
+        InvocationContext ctx = new InvocationContext(
+                "t2", TenantStatus.ACTIVE, "u-1", null, null, Map.of());
+        DurableExecutionRouter concrete = new DurableExecutionRouter(legacy, durable, holder,
+                new TenantConfig(true, "default"));
+        assertThat(concrete.isDurable(ctx)).isFalse();
+
+        holder.set(new DurableCutoverPolicy(false, Set.of("t2")));
+
+        assertThat(concrete.isDurable(ctx)).isTrue();
+        assertThat(((AgentExecutor) concrete).execute(command("t2"), envelope()).collectList().block().get(0))
+                .isInstanceOf(CustomEvent.class);
+        verify(durable, times(1)).execute(any(), any());
+        verify(legacy, never()).execute(any(), any());
     }
 
     @Test

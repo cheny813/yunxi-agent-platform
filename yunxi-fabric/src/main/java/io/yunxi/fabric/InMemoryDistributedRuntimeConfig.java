@@ -49,8 +49,18 @@ public class InMemoryDistributedRuntimeConfig implements DistributedRuntimeConfi
      */
     @Override
     public SandboxExecutionGuard sandboxExecutionGuard() {
+        return sandboxExecutionGuard(1);
+    }
+
+    /**
+     * 进程内计数守卫：同一隔离键允许 {@code maxPermits} 个并发持有者。
+     * 许可表按隔离键共享（提升为实例字段），保证跨 Agent 构建的守卫共享同一计数。
+     */
+    @Override
+    public SandboxExecutionGuard sandboxExecutionGuard(int maxPermits) {
+        int permits = Math.max(1, maxPermits);
         return key -> {
-            Semaphore sem = slots.computeIfAbsent(key, k -> new Semaphore(1));
+            Semaphore sem = slots.computeIfAbsent(key, k -> new Semaphore(permits));
             sem.acquire();
             return new SandboxLease() {
                 @Override

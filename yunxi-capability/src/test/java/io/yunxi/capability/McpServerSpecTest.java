@@ -32,4 +32,19 @@ class McpServerSpecTest {
         assertTrue(spec.enabled());
         assertNull(spec.url());
     }
+
+    @Test
+    void optionalToolNamePrefixIsCarriedAsProjectionMetadata() {
+        McpServerSpec spec = McpServerSpec.sse("memory", "http://localhost:40502/mcp/sse")
+                .withToolNamePrefix("mem_");
+
+        assertEquals("mem_", spec.toolNamePrefix());
+        assertEquals("http://localhost:40502/mcp/sse", spec.url());
+    }
+
+    @Test
+    void factoriesDefaultToEmptyToolNamePrefix() {
+        assertEquals("", McpServerSpec.sse("web", "http://x").toolNamePrefix());
+        assertEquals("", McpServerSpec.stdio("git", "npx", List.of(), Map.of()).toolNamePrefix());
+    }
 }

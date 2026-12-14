@@ -7,12 +7,15 @@
   "scripts": {
     "dev": "vite",
     "build": "vue-tsc --noEmit && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "check:theme": "node scripts/check-theme-contract.mjs",
+    "check:theme:ui": "python scripts/check_admin_theme.py"
   },
   "dependencies": {
     "element-plus": "^2.9.0",
     "vue": "^3.5.13",
-    "vue-router": "^4.5.0"
+    "vue-router": "^4.5.0",
+    "yaml": "^2.9.1"
   },
   "devDependencies": {
     "@vitejs/plugin-vue": "^5.2.1",

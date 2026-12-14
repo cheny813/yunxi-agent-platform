@@ -3,10 +3,11 @@ import { computed, watch } from 'vue'
 import { useAdminAudit } from '../composables/useAdminAudit'
 import { useTenants } from '../composables/useTenants'
 import TenantSelect from '../components/TenantSelect.vue'
+import PaginationBar from '../components/PaginationBar.vue'
 import { formatDateTime } from '../utils/format'
 import type { AdminAuditEvent } from '../api/types'
 
-const { items, pending, error, tenantId, action, operator, reload } = useAdminAudit()
+const { items, page, pageSize, hasNext, pending, error, tenantId, action, operator, reload, goTo, resetToFirst } = useAdminAudit()
 const { sorted: tenants } = useTenants()
 
 const outcomeTagType = (outcome: AdminAuditEvent['outcome']): 'success' | 'danger' | 'warning' =>
@@ -22,6 +23,9 @@ watch(
   },
   { immediate: true },
 )
+
+// 筛选条件变化后回第 1 页重查。
+watch([action, operator], () => resetToFirst())
 </script>
 
 <template>
@@ -55,6 +59,14 @@ watch(
         </template>
       </el-table-column>
     </el-table>
+    <PaginationBar
+      v-if="!needsTenant"
+      :page="page"
+      :page-size="pageSize"
+      :has-next="hasNext"
+      :pending="pending"
+      @change="goTo"
+    />
   </div>
 </template>
 

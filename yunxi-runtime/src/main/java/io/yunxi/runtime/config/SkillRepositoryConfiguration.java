@@ -25,7 +25,8 @@ import org.springframework.context.annotation.Primary;
  * <ul>
  *   <li>JDBC（{@link TenantRoutingSkillRepository} 包裹 {@link JdbcAgentSkillRepository}）：
  *       用户 / MUSE 可写、版本化技能后端，复用调度 MySQL。按请求期租户路由到框架 namespace scope，
- *       无租户上下文落默认 scope。经 {@code yunxi.skill.jdbc.*} 配置，默认关闭；框架基础表
+ *       无租户上下文落默认 scope。经 {@code yunxi.skill.jdbc.*} 配置；部署默认启用，可用
+ *       {@code YUNXI_SKILL_JDBC_ENABLED=false} 关闭。框架基础表
  *       （store/session/snapshot）与技能表由框架 dialect 在 build() 阶段幂等建表并校验
  *       （DDL 真相在框架内，不在本仓手抄）；{@code skill-store.sql} 仅作部署期参考文档。
  *       该 bean 为 {@code @Primary} AgentSkillRepository，使 MUSE 的 SkillRefiner 写回落到当前租户的
@@ -35,7 +36,7 @@ import org.springframework.context.annotation.Primary;
  *       仓库地址由 {@code yunxi.skill.git.url} 注入。构造期仅建临时目录，首次读时按需 clone / pull，不阻塞启动。</li>
  * </ul>
  *
- * 两者均默认关闭（{@code enabled=false}），关闭时不加载外部技能仓库。严格复用框架原生扩展，不新建 yunxi 平行抽象。
+ * JDBC 仓库默认启用，Git 仓库默认关闭；开关关闭时不加载对应外部技能仓库。严格复用框架原生扩展，不新建 yunxi 平行抽象。
  */
 @Configuration
 @EnableConfigurationProperties({
@@ -98,7 +99,7 @@ public class SkillRepositoryConfiguration {
     @ConfigurationProperties("yunxi.skill.jdbc")
     public static class JdbcProperties {
 
-        /** 是否启用 JDBC 技能仓库，默认关闭。 */
+        /** 是否启用 JDBC 技能仓库；部署配置默认开启。 */
         private boolean enabled = false;
         /** 技能库 JDBC 连接 URL。 */
         private String url;

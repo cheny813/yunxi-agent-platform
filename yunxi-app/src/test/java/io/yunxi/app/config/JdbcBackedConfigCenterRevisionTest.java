@@ -15,8 +15,6 @@ import io.yunxi.definition.ApplicationCredential;
 import io.yunxi.definition.CallerPolicy;
 import io.yunxi.definition.IdentityLink;
 import io.yunxi.definition.RegisteredApplication;
-import io.yunxi.definition.RuntimeAgentDefinition;
-import io.yunxi.definition.RuntimeAgentVersion;
 import io.yunxi.definition.Tenant;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -95,9 +93,6 @@ class JdbcBackedConfigCenterRevisionTest {
                 new Case("getAgentSpec", "agent", () -> ignore(() -> center.getAgentSpec("missing"))),
                 new Case("listAgentSpecs", "agent", center::listAgentSpecs),
                 new Case("containsAgentSpec", "agent", () -> center.containsAgentSpec("missing")),
-                new Case("findRuntimeAgent", "agent", () -> center.findRuntimeAgent("missing")),
-                new Case("listRuntimeAgents", "agent", center::listRuntimeAgents),
-                new Case("listRuntimeAgentVersions", "agent", () -> center.listRuntimeAgentVersions("missing")),
                 new Case("getTenantAllocation", "tenant", center::getTenantAllocation),
                 new Case("getTenant", "tenant", () -> center.getTenant("missing")),
                 new Case("listTenants", "tenant", center::listTenants),
@@ -115,7 +110,7 @@ class JdbcBackedConfigCenterRevisionTest {
             c.action().run();
             verify(valueOps).get(PREFIX + c.group());
         }
-        assertThat(cases).hasSize(18);
+        assertThat(cases).hasSize(15);
     }
 
     @Test
@@ -125,16 +120,6 @@ class JdbcBackedConfigCenterRevisionTest {
                         new ConfigFragment("f-1", "model", Map.of()))),
                 new Case("registerAgentSpec", "agent", () -> center.registerAgentSpec(spec("spec-1"))),
                 new Case("removeAgentSpec", "agent", () -> center.removeAgentSpec("spec-1")),
-                new Case("registerRuntimeAgent", "agent", () -> center.registerRuntimeAgent(
-                        new RuntimeAgentDefinition("runtime.t.a", spec("runtime.t.a"),
-                                RuntimeAgentDefinition.Status.DRAFT,
-                                RuntimeAgentDefinition.Source.ONLINE_CREATED, "admin", "t", 1,
-                                "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z", null))),
-                new Case("registerRuntimeAgentVersion", "agent", () -> center.registerRuntimeAgentVersion(
-                        new RuntimeAgentVersion("runtime.t.a", 1, spec("runtime.t.a"),
-                                RuntimeAgentDefinition.Status.DRAFT, "admin",
-                                "2026-01-01T00:00:00Z", "note", null))),
-                new Case("removeRuntimeAgent", "agent", () -> center.removeRuntimeAgent("runtime.t.a")),
                 new Case("registerTenantAllocation", "tenant", () -> center.registerTenantAllocation(
                         new TenantAgentAllocation(Map.of(), Set.of()))),
                 new Case("registerTenant", "tenant", () -> center.registerTenant(Tenant.active("t1", "n"))),
@@ -157,10 +142,10 @@ class JdbcBackedConfigCenterRevisionTest {
             c.action().run();
             verify(valueOps).increment(PREFIX + c.group());
         }
-        assertThat(cases).hasSize(16);
+        assertThat(cases).hasSize(13);
     }
 
-    /** 读方法覆盖了全部 18 个数据读；isSharedAcrossInstances 是静态能力声明，不读存储数据，不纳入。 */
+    /** 读方法覆盖了全部数据读；isSharedAcrossInstances 是静态能力声明，不读存储数据，不纳入。 */
     private record Case(String name, String group, Runnable action) {
     }
 

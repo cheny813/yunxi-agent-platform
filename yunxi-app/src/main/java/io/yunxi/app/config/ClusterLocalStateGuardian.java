@@ -29,7 +29,7 @@ public class ClusterLocalStateGuardian implements ApplicationRunner {
     private final String clusterMode;
     /** 微信 state-store 实现：redis 才跨实例共享。 */
     private final String weixinStateStore;
-    /** 技能仓库是否启用 JDBC 共享后端（默认关闭时各实例写本地 SKILL.md 副本）。 */
+    /** 技能仓库是否启用 JDBC 共享后端（关闭时各实例写本地 SKILL.md 副本）。 */
     private final boolean skillJdbcEnabled;
 
     /** 注入部署形态、微信 state-store 实现与技能 JDBC 开关构造护栏。 */

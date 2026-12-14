@@ -2,6 +2,7 @@ package io.yunxi.app;
 
 import io.agentscope.core.agui.registry.AguiAgentRegistry;
 import io.agentscope.core.middleware.MiddlewareBase;
+import io.agentscope.core.skill.repository.ClasspathSkillRepository;
 import io.yunxi.app.admin.ApplicationCredentialAdminController;
 import io.yunxi.capability.ConfigurableModelRoutingPolicy;
 import io.yunxi.capability.ModelProperties;
@@ -41,6 +42,8 @@ import io.yunxi.app.config.ModelCatalogSeeder;
 import io.yunxi.app.config.ModelCatalogSnapshot;
 import io.yunxi.app.config.ModelCatalogTenantModelResolver;
 import io.yunxi.app.config.ResilienceProperties;
+import io.yunxi.app.config.ResilienceThresholdsManager;
+import io.yunxi.app.config.ModelRoutingSnapshot;
 import io.yunxi.runtime.tenant.HeaderIdentityResolver;
 import io.yunxi.runtime.tenant.JwtIdentityResolver;
 import io.yunxi.runtime.tenant.TenantIdentityResolver;
@@ -88,7 +91,8 @@ import io.yunxi.runtime.DistributedRuntimeConfig;
 import io.yunxi.runtime.ExecutionFacade;
 import io.agentscope.core.model.ModelRegistry;
 import io.yunxi.runtime.ModelFactory;
-import io.yunxi.runtime.RuntimeAgentCatalog;
+import io.yunxi.runtime.AgentSpecPublishGate;
+import io.yunxi.runtime.CustomAgentCatalog;
 import io.yunxi.runtime.MuseToolRegistrar;
 import io.yunxi.runtime.ProtocolUserIdResolver;
 import io.agentscope.harness.agent.gateway.HarnessGateway;
@@ -163,14 +167,23 @@ public class RuntimeConfiguration {
             throw new IllegalStateException(
                     "未配置 POSTGRES_JDBC_URL：ConfigCenter 无法连接 PostgreSQL 权威库");
         }
+        return new com.zaxxer.hikari.HikariDataSource(configCenterHikariConfig(postgresProps));
+    }
+
+    /**
+     * 连接池参数装配：最大连接数与最小空闲数均经 {@code yunxi.config.postgres.*} 属性配置
+     * （默认 max=4 / minIdle=1）；空闲池自动收缩到 minIdle，避免多 Spring 上下文场景的连接常驻叠加。
+     */
+    com.zaxxer.hikari.HikariConfig configCenterHikariConfig(ConfigCenterPostgresProperties postgresProps) {
         com.zaxxer.hikari.HikariConfig hikari = new com.zaxxer.hikari.HikariConfig();
         hikari.setJdbcUrl(postgresProps.getJdbcUrl());
         hikari.setUsername(postgresProps.getJdbcUser());
         hikari.setPassword(postgresProps.getJdbcPassword());
         hikari.setDriverClassName("org.postgresql.Driver");
         hikari.setPoolName("yunxi-config-center-pool");
-        hikari.setMaximumPoolSize(4);
-        return new com.zaxxer.hikari.HikariDataSource(hikari);
+        hikari.setMaximumPoolSize(postgresProps.getMaximumPoolSize());
+        hikari.setMinimumIdle(postgresProps.getMinimumIdle());
+        return hikari;
     }
 
     /**
@@ -198,6 +211,12 @@ public class RuntimeConfiguration {
                 postgresProps.getTablePrefix() + "config",
                 bus != null ? "启用" : "无事件总线（裸上下文装配）");
         return center;
+    }
+
+    /** 内置技能的框架只读仓库：与 Agent 构建使用同一 classpath 资源，供管理端列出内置技能。 */
+    @Bean
+    public ClasspathSkillRepository builtinSkillRepository() throws java.io.IOException {
+        return new ClasspathSkillRepository("builtin-skills");
     }
 
     /**
@@ -267,17 +286,34 @@ public class RuntimeConfiguration {
      * 模型路由：全部外部化到 application.yml 的 yunxi.models（catalog / routing / defaults），
      * 代码中不出现具体模型名；精排器不可用时回退规则式。
      */
+    /** 模型路由 defaults 快照：片段 model_routing 热生效（缺失回落 yml 绑定值），失效广播驱动重载。 */
+    @Bean
+    public ModelRoutingSnapshot modelRoutingSnapshot(
+            ConfigCenter configCenter,
+            ModelProperties modelProperties,
+            ObjectProvider<CrossInstanceEventBus> eventBusProvider) {
+        return new ModelRoutingSnapshot(
+                configCenter, eventBusProvider.getIfAvailable(), modelProperties::getDefaults);
+    }
+
+    /**
+     * 模型路由：全部外部化到 application.yml 的 yunxi.models（catalog / routing / defaults），
+     * 代码中不出现具体模型名；精排器不可用时回退规则式。
+     */
     @Bean
     public ModelRoutingPolicy modelRoutingPolicy(
             ModelProperties modelProperties,
             ObjectProvider<FineRankingScorer> fineRankingScorer,
-            ModelCatalogTenantModelResolver tenantModelResolver) {
+            ModelCatalogTenantModelResolver tenantModelResolver,
+            ModelRoutingSnapshot defaultsSnapshot) {
         // 模型路由全部外部化到 application.yml 的 yunxi.models（catalog / routing / defaults），
         // 代码中不再出现具体模型名；未来新增模型或切换默认模型只需改配置。
         // 租户绑定解析在 route() 内完成：绑定优先，未绑定/空租户回落静态路由（零行为变化）。
+        // defaults 经管理端快照读当前值（片段 model_routing 热生效，缺失回落 yml 绑定值）；
+        // catalog / routing 是启动期结构（bean 装配依赖），仍走 yml，不走热改。
         return new ConfigurableModelRoutingPolicy(
                 modelProperties, fineRankingScorer.getIfAvailable(RuleBasedFineRankingScorer::new),
-                tenantModelResolver);
+                tenantModelResolver, defaultsSnapshot::defaults);
     }
 
     /**
@@ -324,6 +360,15 @@ public class RuntimeConfiguration {
         // DeepSeek 等扩展，对应扩展在 classpath 上且环境变量提供 API Key 时自动建出真实 Model）。
         // yunxi 不维护第二份 Provider 实现，仅把模型 id 透传给框架注册表解析。
         return modelId -> ModelRegistry.resolve(modelId);
+    }
+
+    /**
+     * 模型 Provider 白名单：启动期经框架 ModelProvider SPI（ServiceLoader，classpath 固定）发现的
+     * providerId + openai-compatible 标记，运行期不可变；管理端只可引用其中 id，HTTP 传类名/反射串被拒。
+     */
+    @Bean
+    public io.yunxi.app.config.ModelProviderWhitelist modelProviderWhitelist() {
+        return io.yunxi.app.config.ModelProviderWhitelist.fromServiceLoader();
     }
 
     /**
@@ -481,8 +526,8 @@ public class RuntimeConfiguration {
     public List<MiddlewareBase> protocolAgnosticMiddlewares(
             AuditSink auditSink, MetricRegistry metricRegistry, ModelRoutingPolicy modelRoutingPolicy,
             SessionToolGroupRegistry sessionToolGroupRegistry, TenantQuotaMiddleware tenantQuotaMiddleware,
-            ResilienceProperties resilienceProperties,
             io.yunxi.runtime.middleware.ResilienceState resilienceState,
+            io.yunxi.runtime.middleware.ResilienceThresholdsHolder resilienceThresholdsHolder,
             TenantAccessGuard tenantAccessGuard,
             org.springframework.beans.factory.ObjectProvider<OpenTelemetry> traceIngestOpenTelemetry,
             ObjectProvider<io.yunxi.runtime.jev.JevGovernanceMiddleware> jevGovernanceMiddleware) {
@@ -490,12 +535,6 @@ public class RuntimeConfiguration {
         // 所有协议（web / A2A / AG-UI / Chat Completions / IM 渠道）统一经此链；运行时装配点按 order 挂载。
         // 跨会话长期记忆已下沉为 AgentScope-Java 框架原生的 MEMORY.md（由框架组件扫描注册），
         // 不再由 yunxi 自建中间件接兂，故此处只装配 yunxi 拥有的横切中间件。
-        ResilienceThresholds resilienceThresholds = new ResilienceThresholds(
-                resilienceProperties.getSlidingWindowSize(),
-                resilienceProperties.getFailureRateThreshold(),
-                resilienceProperties.getLimitForPeriod(),
-                resilienceProperties.getLimitRefreshSeconds(),
-                resilienceProperties.getWaitOpenSeconds());
         // 轨迹采集桥开启时注入应用自有 SDK（span 落入轨迹存储）；关闭时无 bean，走全局默认 no-op。
         OpenTelemetry ingestOtel = traceIngestOpenTelemetry.getIfAvailable();
         List<MiddlewareBase> middlewares = new ArrayList<>(List.of(
@@ -511,13 +550,36 @@ public class RuntimeConfiguration {
                 // 调用者策略门已下沉到框架 Toolkit 层 CallerPolicyInterceptor（AgentConfigurer 装配），
                 // 此处不再挂 onActing 中间件——避免判定双实现。
                 // 集群是唯一形态：限流/熔断状态由 RedisResilienceState 单一真相支撑，无进程内兜底。
-                new ResilienceMiddleware(metricRegistry, auditSink, modelRoutingPolicy, resilienceThresholds,
-                        resilienceState),
+                // 阈值经持有者运行期读当前值：片段装载器热调整即对后续调用生效。
+                new ResilienceMiddleware(metricRegistry, auditSink, modelRoutingPolicy,
+                        resilienceThresholdsHolder, resilienceState),
                 new SessionToolGroupActivationMiddleware(sessionToolGroupRegistry),
                 new IntentSignalMiddleware()));
         // 裸上下文（手工 AnnotationConfigApplicationContext）未扫描治理配置时跳过，保持既有测试/嵌入场景可装配。
         jevGovernanceMiddleware.ifAvailable(middlewares::add);
         return middlewares;
+    }
+
+    /** 韧性阈值持有者：装配默认取 yunxi.resilience.*，片段装载器运行期换值热生效。 */
+    @Bean
+    public io.yunxi.runtime.middleware.ResilienceThresholdsHolder resilienceThresholdsHolder(
+            ResilienceProperties resilienceProperties) {
+        return new io.yunxi.runtime.middleware.ResilienceThresholdsHolder(new ResilienceThresholds(
+                resilienceProperties.getSlidingWindowSize(),
+                resilienceProperties.getFailureRateThreshold(),
+                resilienceProperties.getLimitForPeriod(),
+                resilienceProperties.getLimitRefreshSeconds(),
+                resilienceProperties.getWaitOpenSeconds()));
+    }
+
+    /** 韧性阈值片段装载器：片段存在即唯一真相（缺失回落 yml 默认），订阅失效广播热生效。 */
+    @Bean
+    public ResilienceThresholdsManager resilienceThresholdsManager(
+            io.yunxi.runtime.middleware.ResilienceThresholdsHolder holder,
+            ConfigCenter configCenter,
+            ResilienceProperties resilienceProperties,
+            ObjectProvider<CrossInstanceEventBus> eventBusProvider) {
+        return new ResilienceThresholdsManager(holder, configCenter, resilienceProperties, eventBusProvider);
     }
 
     /**
@@ -636,23 +698,30 @@ public class RuntimeConfiguration {
     }
 
     /**
-     * 在线创建 Agent 管线：模板派生 → 发布门禁 → 版本化 → 回滚。非共享存储或缺审计时构造即失败
-     * （管线安全不变量，见 {@link RuntimeAgentCatalog}）；MCP 已注册服务名经 {@link McpDirectory}
-     * 动态求值（发布门禁取当时值，服务注销后仍引用该服务的在线定义在下次发布 / 回滚时被拒绝）。
+     * 共享发布安全门禁：自定义 Agent 的保存 / 发布 / 回滚统一经此校验安全不变量；
+     * MCP 已注册服务名经 {@link McpDirectory} 动态求值（门禁取当时值，服务注销后仍引用
+     * 该服务的定义在校验时被点名拒绝）。
      */
     @Bean
-    public RuntimeAgentCatalog runtimeAgentCatalog(
-            ConfigCenter configCenter,
+    public AgentSpecPublishGate agentSpecPublishGate(
             AgentSpecValidator agentSpecValidator,
             McpDirectory mcpDirectory,
-            AuditSink auditSink) {
-        return new RuntimeAgentCatalog(
-                configCenter,
+            ConfigCenter configCenter) {
+        return new AgentSpecPublishGate(
                 agentSpecValidator,
                 () -> mcpDirectory.all().stream()
                         .map(io.yunxi.capability.McpServerSpec::name)
                         .collect(java.util.stream.Collectors.toSet()),
-                auditSink);
+                agentId -> configCenter.findCustomAgent(agentId)
+                        .filter(head -> head.status() == io.yunxi.definition.CustomAgentDefinition.Status.PUBLISHED)
+                        .map(io.yunxi.definition.CustomAgentDefinition::spec));
+    }
+
+    /** 自定义 Agent 目录：与发布安全门禁共用 AgentSpec 校验口径。 */
+    @Bean
+    public CustomAgentCatalog customAgentCatalog(
+            ConfigCenter configCenter, AgentSpecPublishGate agentSpecPublishGate) {
+        return new CustomAgentCatalog(configCenter, agentSpecPublishGate);
     }
 
     /** 会话级工具组注册表（供工具组激活中间件读取）。 */
@@ -784,7 +853,8 @@ public class RuntimeConfiguration {
         // 定义存在性谓词兜底框架网关无 unregister：已删 Agent 仍留在网关注册表时，
         // 执行期按配置中心真相源拒绝，阻断 web / Chat Completions 对已删 Agent 的调用。
         return new DefaultExecutionFacade(harnessGateway,
-                id -> configCenter.containsAgentSpec(id) || configCenter.findRuntimeAgent(id).isPresent());
+                id -> configCenter.containsAgentSpec(id)
+                        || configCenter.findCustomAgent(id).isPresent());
     }
 
     /**
@@ -822,7 +892,8 @@ public class RuntimeConfiguration {
     @Bean
     public TenantIdentityResolver tenantIdentityResolver(
             IdentityProperties properties,
-            @org.springframework.beans.factory.annotation.Value("${yunxi.cluster.mode:standalone}") String clusterMode) {
+            @org.springframework.beans.factory.annotation.Value("${yunxi.cluster.mode:standalone}") String clusterMode,
+            @org.springframework.beans.factory.annotation.Value("${spring.profiles.active:}") String activeProfiles) {
         String mode = properties.getMode() == null ? "dev" : properties.getMode().trim().toLowerCase();
         // 集群形态 + dev 身份的组合在启动期直接拒绝：多实例生产部署下每实例自行信任裸头，
         // 可被内网任意调用方伪造身份跨实例越权——身份配错没有合法场景，fail-closed。
@@ -831,6 +902,14 @@ public class RuntimeConfiguration {
                     "yunxi.identity.mode=dev 不允许与 yunxi.cluster.mode=cluster 同时使用："
                             + "多实例部署下裸头身份可被伪造跨实例越权，"
                             + "请切换为 yunxi.identity.mode=jwt 或改回 standalone 形态");
+        }
+        // 生产 profile 同样拒绝裸头身份：单机部署也可能公网可达，默认 dev 不能静默成为生产身份来源。
+        if ("dev".equals(mode) && isProductionProfile(activeProfiles)) {
+            throw new IllegalStateException(
+                    "yunxi.identity.mode=dev 不允许在 prod/production profile 使用："
+                            + "裸头身份可被伪造跨租户越权，"
+                            + "请设置 YUNXI_IDENTITY_MODE=jwt 并配置 JWT issuer/audience/JWKS，"
+                            + "或改用非生产 profile（仅供本地开发）");
         }
         switch (mode) {
             case "dev":
@@ -877,6 +956,22 @@ public class RuntimeConfiguration {
                 throw new IllegalStateException(
                         "未知 yunxi.identity.mode=" + properties.getMode() + "（可选：dev / jwt）");
         }
+    }
+
+    /**
+     * 判断激活 profile 是否属于生产：逗号分隔、大小写不敏感，命中 {@code prod} 或 {@code production} 即为生产。
+     */
+    static boolean isProductionProfile(String activeProfiles) {
+        if (activeProfiles == null || activeProfiles.isBlank()) {
+            return false;
+        }
+        for (String profile : activeProfiles.split(",")) {
+            String normalized = profile.trim().toLowerCase(java.util.Locale.ROOT);
+            if ("prod".equals(normalized) || "production".equals(normalized)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** 租户生命周期编排（四协议准入闸门 {@code admit} 的单一实现）。 */

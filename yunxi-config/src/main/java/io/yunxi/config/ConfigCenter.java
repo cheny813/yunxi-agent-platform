@@ -2,14 +2,14 @@ package io.yunxi.config;
 
 import io.yunxi.definition.AdminCredential;
 import io.yunxi.definition.AgentPermissionRuleset;
+import io.yunxi.definition.AgentRule;
 import io.yunxi.definition.AgentSpec;
 import io.yunxi.definition.ApplicationCredential;
 import io.yunxi.definition.CallerPolicy;
-import io.yunxi.definition.CapabilityFragment;
+import io.yunxi.definition.CustomAgentDefinition;
+import io.yunxi.definition.CustomAgentVersion;
 import io.yunxi.definition.IdentityLink;
 import io.yunxi.definition.RegisteredApplication;
-import io.yunxi.definition.RuntimeAgentDefinition;
-import io.yunxi.definition.RuntimeAgentVersion;
 import io.yunxi.definition.Tenant;
 import io.yunxi.definition.TenantQuotaConfig;
 import io.yunxi.definition.UserQuotaConfig;
@@ -261,37 +261,34 @@ public interface ConfigCenter {
     /** 按 agentId 移除长期权限规则集（若存在），该 Agent 回到无账本规则。 */
     void removePermissionRuleset(String agentId);
 
-    /**
-     * 注册（或覆盖）一条在线创建的 Agent 定义 head 行（同 agentId 重复写入最新胜出），
-     * 是在线定义的单一写入入口（共享真相源）。共享后端实现持久化到独立 kind（与发布包
-     * {@code agent_spec} 快照物理隔离，保证多实例一致）；非共享实现只在本实例生效。
-     */
-    void registerRuntimeAgent(RuntimeAgentDefinition definition);
 
-    /** 按在线 agentId 读取定义 head 行；不存在时返回 {@link Optional#empty()}。 */
-    Optional<RuntimeAgentDefinition> findRuntimeAgent(String agentId);
+    /** 注册（或覆盖）一条租户级工作区规则，是规则配置的单一写入入口（共享真相源）。 */
+    void registerAgentRule(AgentRule rule);
 
-    /** 列出当前注册的全部在线定义 head 行（不可变快照）。 */
-    List<RuntimeAgentDefinition> listRuntimeAgents();
+    /** 按租户 + 名称读取规则；不存在返回 {@link Optional#empty()}。 */
+    Optional<AgentRule> findAgentRule(String tenantId, String name);
 
-    /** 按在线 agentId 移除定义 head 行与全部版本历史（若存在）。 */
-    void removeRuntimeAgent(String agentId);
+    /** 列出指定租户下的全部规则（按名称排序，不可变快照）。 */
+    List<AgentRule> listAgentRules(String tenantId);
 
-    /** 追加一条在线定义版本历史行（只追加，不覆盖：同版本号重复写入抛 {@link IllegalArgumentException}）。 */
-    void registerRuntimeAgentVersion(RuntimeAgentVersion version);
+    /** 按租户 + 名称移除规则（若存在）。 */
+    void removeAgentRule(String tenantId, String name);
 
-    /** 列出指定在线 agentId 的全部版本历史行（按版本号升序，不可变快照）。 */
-    List<RuntimeAgentVersion> listRuntimeAgentVersions(String agentId);
+    /** 注册（或覆盖）一条自定义 Agent head 行，是自由编辑定义的单一写入入口。 */
+    void registerCustomAgent(CustomAgentDefinition definition);
 
-    /**
-     * 写入一条能力片段（同租户 + 片段标识 + 版本内容不可变，重复写入不同内容抛异常）。
-     * 共享后端持久化到独立 kind，并通过 Agent 族广播与版本栅栏同步其它实例。
-     */
-    void registerCapabilityFragment(CapabilityFragment fragment);
+    /** 按 agentId 读取自定义 Agent head 行；不存在返回 {@link Optional#empty()}。 */
+    Optional<CustomAgentDefinition> findCustomAgent(String agentId);
 
-    /** 按租户 + 片段标识 + 版本读取能力片段；不存在返回 {@link Optional#empty()}。 */
-    Optional<CapabilityFragment> findCapabilityFragment(String tenantId, String fragmentId, int version);
+    /** 列出指定租户下的全部自定义 Agent head 行（不可变快照）。 */
+    List<CustomAgentDefinition> listCustomAgents(String tenantId);
 
-    /** 列出指定租户下的全部能力片段版本（按片段标识与版本号排序，不可变快照）。 */
-    List<CapabilityFragment> listCapabilityFragments(String tenantId);
+    /** 按 agentId 移除自定义 Agent head 行与全部版本历史（若存在）。 */
+    void removeCustomAgent(String agentId);
+
+    /** 追加一条自定义 Agent 版本历史行（只追加，同版本不同内容抛 IllegalArgumentException）。 */
+    void registerCustomAgentVersion(CustomAgentVersion version);
+
+    /** 列出指定自定义 Agent 的全部版本历史行（按版本号升序，不可变快照）。 */
+    List<CustomAgentVersion> listCustomAgentVersions(String agentId);
 }

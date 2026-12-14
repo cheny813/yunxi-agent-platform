@@ -87,16 +87,20 @@ skill_propose(name="新技能名", description="技能描述", triggers=["触发
 | **开发者直接创建** | 人 | 运行时目录（当前） | 本地试用、单机起步；预置技能走 `builtin-skills/`（平台仓库） |
 | **Agent 提案** | Agent | 运行时目录（当前） | 运行时发现的工作模式，自动生成 |
 
-### 版本管理与多仓库分层（已接线，默认关闭）
+### 版本管理与多仓库分层（JDBC 默认启用）
 
-两类「创建方式」默认落在 gitignored 的运行时目录；需要版本化时，平台已按框架原生「多仓库分层」接线，按技能归属分流到各自真相源（均为开关控制、默认关闭，零回归）：
+平台已按框架原生「多仓库分层」接线，按技能归属分流到各自真相源。用户/MUSE 技能的可写后端默认启用；团队 Git 仓库默认关闭，由开关按需开启：
 
 - **内置技能（L2）**：源码在平台仓库 `builtin-skills/`（进 jar），`AgentConfigurer` 经 `ClasspathSkillRepository("builtin-skills")` 从 jar 零复制加载；`BuiltinSkillLoader` 仅把 `builtin-skills/{name}/tests/` 物化到 `.agentscope/workspace/skills` 供 MUSE 评估器执行。框架同名校验「L4 用户 > L3 workspace/MUSE > L2 内置」，内置作底座，MUSE 演进天然覆盖内置。
 - **团队/策展技能（L2，只读）**：`yunxi.skill.git.enabled=true` 后由 `SkillRepositoryConfiguration` 装配框架原生 `GitSkillRepository`（`yunxi.skill.git.url` / `branch` / `localPath` / `autoSync`，读时按需 clone/pull）。**注意它是只读分发，不是可写后端**——写回会静默失败，切勿当可写仓库用。
-- **用户/MUSE 技能（L2 末位，可写 + 版本化 + 按租户隔离）**：`yunxi.skill.jdbc.enabled=true` 后装配 `TenantRoutingSkillRepository`（框架原生 `JdbcAgentSkillRepository` 的租户路由组合器）：按请求期租户把读写路由到框架原生 namespace scope（每租户一个独立后端实例），无租户上下文落默认 scope；复用 MySQL，须先以 `deploy/infra/init/skill-store.sql` 建表。该 bean 为 `@Primary`，MUSE 的 `SkillRefiner` 写回落到当前租户 scope，演进历史可回溯。
-- **运行时目录（L3）**：MUSE/用户技能默认仍写 `.agentscope/workspace/skills`（gitignored）；开启 JDBC 后写回落到版本化后端。
+- **用户/MUSE 技能（L2 末位，可写 + 版本化 + 按租户隔离）**：默认装配 `TenantRoutingSkillRepository`（框架原生 `JdbcAgentSkillRepository` 的租户路由组合器）：按请求期租户把读写路由到框架原生 namespace scope（每租户一个独立后端实例），无租户上下文落默认 scope；连接参数复用平台 PostgreSQL。该 bean 为 `@Primary`，MUSE 的 `SkillRefiner` 写回落到当前租户 scope，演进历史可回溯。设 `YUNXI_SKILL_JDBC_ENABLED=false` 可关闭该后端。
+- **运行时目录（L3）**：JDBC 后端关闭时，MUSE/用户技能写 `.agentscope/workspace/skills`（gitignored）；默认配置下写回落到版本化后端。
 
-> 未开启上述开关时，团队/用户技能仍只在运行时目录，跨部署不保留——需要保留请先开启 JDBC 后端（或临时以外部 git 仓管理团队技能子目录）。
+> 团队/策展 Git 仓库未开启时，团队技能仍只在运行时目录；用户/MUSE 技能默认由 JDBC 后端跨部署保留。关闭 JDBC 后端时技能只存在本地，重启或迁移后不保留。
+
+### 管理端技能维护
+
+管理控制台「工作区配置」页与 `GET/POST /v1/admin/skills`、`PUT/DELETE /v1/admin/skills/{name}` 共用同一租户技能仓库：内置技能以只读条目展示，租户技能的新增、编辑与删除全部委托框架原生 `AgentSkillRepository` 的租户路由实现，平台不另存技能正文。仅当 `yunxi.skill.jdbc.enabled=true` 时装配这些端点，未启用时返回 404；租户须已登记，写操作落 `skill.*` 管理审计。
 
 ---
 

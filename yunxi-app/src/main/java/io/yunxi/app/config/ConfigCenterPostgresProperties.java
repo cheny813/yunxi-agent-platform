@@ -24,6 +24,12 @@ public class ConfigCenterPostgresProperties {
     /** 数据库密码。 */
     private String jdbcPassword = "";
 
+    /** 连接池最大连接数（默认 4）。 */
+    private int maximumPoolSize = 4;
+
+    /** 连接池最小空闲连接数（默认 1，空闲池自动收缩，降低多上下文场景的常驻连接）。 */
+    private int minimumIdle = 1;
+
     /** 返回 ConfigCenter 表名前缀。 */
     public String getTablePrefix() {
         return tablePrefix;
@@ -62,5 +68,25 @@ public class ConfigCenterPostgresProperties {
     /** 设置数据库密码。 */
     public void setJdbcPassword(String jdbcPassword) {
         this.jdbcPassword = jdbcPassword;
+    }
+
+    /** 返回连接池最大连接数。 */
+    public int getMaximumPoolSize() {
+        return maximumPoolSize;
+    }
+
+    /** 设置连接池最大连接数。 */
+    public void setMaximumPoolSize(int maximumPoolSize) {
+        this.maximumPoolSize = maximumPoolSize;
+    }
+
+    /** 返回连接池最小空闲连接数。 */
+    public int getMinimumIdle() {
+        return minimumIdle;
+    }
+
+    /** 设置连接池最小空闲连接数。 */
+    public void setMinimumIdle(int minimumIdle) {
+        this.minimumIdle = minimumIdle;
     }
 }

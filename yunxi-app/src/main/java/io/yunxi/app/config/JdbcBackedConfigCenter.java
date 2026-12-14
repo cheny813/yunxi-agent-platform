@@ -6,16 +6,16 @@ import io.yunxi.config.ConfigRevisionGate;
 import io.yunxi.config.TenantAgentAllocation;
 import io.yunxi.definition.AdminCredential;
 import io.yunxi.definition.AgentPermissionRuleset;
+import io.yunxi.definition.AgentRule;
 import io.yunxi.definition.AgentSpec;
 import io.yunxi.definition.CallerPolicy;
-import io.yunxi.definition.CapabilityFragment;
+import io.yunxi.definition.CustomAgentDefinition;
+import io.yunxi.definition.CustomAgentVersion;
 import io.yunxi.definition.IdentityLink;
 import io.yunxi.definition.ApplicationCredential;
 import io.yunxi.definition.ModelBinding;
 import io.yunxi.definition.ModelCatalogEntry;
 import io.yunxi.definition.RegisteredApplication;
-import io.yunxi.definition.RuntimeAgentDefinition;
-import io.yunxi.definition.RuntimeAgentVersion;
 import io.yunxi.definition.Tenant;
 import io.yunxi.definition.TenantQuotaConfig;
 import io.yunxi.definition.UserQuotaConfig;
@@ -87,14 +87,14 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
     private static final String KIND_MODEL_BINDING = "model_binding";
     /** kind：Agent 长期权限规则集（HITL 裁决沉淀，构建期合并进权限上下文）。 */
     private static final String KIND_PERMISSION_RULE = "permission_rule";
-    /** 在线创建 Agent 定义 head 行的 kind 值。 */
-    private static final String KIND_RUNTIME_AGENT = "runtime_agent";
-    /** 在线定义版本历史行的 kind 值（只追加）。 */
-    private static final String KIND_RUNTIME_AGENT_VERSION = "runtime_agent_version";
     /** 配置片段行的 kind 值。 */
     private static final String KIND_FRAGMENT = "fragment";
-    /** 能力片段行的 kind 值（版本化、租户隔离、不可变）。 */
-    private static final String KIND_CAPABILITY_FRAGMENT = "capability_fragment";
+    /** 租户级工作区规则行的 kind 值。 */
+    private static final String KIND_AGENT_RULE = "agent_rule";
+    /** 自定义 Agent head 行的 kind 值。 */
+    private static final String KIND_CUSTOM_AGENT = "custom_agent";
+    /** 自定义 Agent 版本历史行的 kind 值（只追加）。 */
+    private static final String KIND_CUSTOM_AGENT_VERSION = "custom_agent_version";
     /** 全局单行分配记录固定使用的 itemId。 */
     private static final String ALLOCATION_ID = "__global__";
 
@@ -104,7 +104,7 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
     private final CrossInstanceEventBus eventBus;
     /** 通用 kind-revision 栅栏：读前比对、写后递增；无 Redis 的 standalone 装配为 no-op。 */
     private final ConfigRevisionGate revisionGate;
-    /** 本实例已加载的 Agent 族版本号（发布包 spec / 在线定义 / 片段）。 */
+    /** 本实例已加载的 Agent 族版本号（发布包 spec）。 */
     private volatile long agentRevision = 0L;
     /** 本实例已加载的租户配置族版本号（租户 / 应用 / 凭证 / 身份 / 策略 / 分配）。 */
     private volatile long tenantRevision = 0L;
@@ -132,8 +132,7 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
             new java.util.concurrent.atomic.AtomicLong(0L);
     /** 日志追平节流窗口（纳秒）：100ms 内最多查一次 DB 变更日志。 */
     private static final long LOG_CHECK_INTERVAL_NANOS = 100_000_000L;
-    /** 在线定义 head 镜像：key=agentId。 */
-    private volatile Map<String, RuntimeAgentDefinition> runtimeAgents = Map.of();
+    /** Agent 长期权限规则集镜像：key=agentId。 */
     private volatile Map<String, AgentPermissionRuleset> permissionRulesets = Map.of();
     /** 租户配额覆盖镜像：key=tenantId。 */
     private volatile Map<String, TenantQuotaConfig> tenantQuotaConfigs = Map.of();
@@ -145,8 +144,12 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
     private volatile Map<String, ModelBinding> modelBindings = Map.of();
     /** 配置片段镜像：key=fragmentId。 */
     private volatile Map<String, ConfigFragment> fragments = Map.of();
-    /** 能力片段镜像：key=tenantId:fragmentId:vN。 */
-    private volatile Map<String, CapabilityFragment> capabilityFragments = Map.of();
+    /** 租户工作区规则镜像：key=tenantId:name。 */
+    private volatile Map<String, AgentRule> agentRules = Map.of();
+    /** 自定义 Agent head 镜像：key=agentId。 */
+    private volatile Map<String, CustomAgentDefinition> customAgents = Map.of();
+    /** 自定义 Agent 版本镜像：key=agentId:vN。 */
+    private volatile Map<String, CustomAgentVersion> customAgentVersions = Map.of();
     /** 失效事件订阅句柄列表，供 close 时释放。 */
     private volatile List<reactor.core.Disposable> invalidationHandles = List.of();
 
@@ -209,8 +212,6 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
     /** 启动期全量加载镜像（读穿透缓存的冷启动填充）。 */
     public void loadImage() {
         agentSpecs = loadAll(KIND_AGENT_SPEC, AgentSpec.class, s -> s.identity().agentId());
-        runtimeAgents = loadAll(KIND_RUNTIME_AGENT, RuntimeAgentDefinition.class,
-                RuntimeAgentDefinition::agentId);
         permissionRulesets = loadAll(KIND_PERMISSION_RULE,
                 AgentPermissionRuleset.class,
                 AgentPermissionRuleset::itemId);
@@ -223,12 +224,15 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
         modelBindings = loadAll(KIND_MODEL_BINDING, ModelBinding.class,
                 ModelBinding::itemId);
         fragments = loadAll(KIND_FRAGMENT, ConfigFragment.class, ConfigFragment::id);
-        capabilityFragments = loadAll(KIND_CAPABILITY_FRAGMENT, CapabilityFragment.class,
-                CapabilityFragment::itemId);
+        agentRules = loadAll(KIND_AGENT_RULE, AgentRule.class, AgentRule::itemId);
+        customAgents = loadAll(KIND_CUSTOM_AGENT, CustomAgentDefinition.class,
+                CustomAgentDefinition::agentId);
+        customAgentVersions = loadAll(KIND_CUSTOM_AGENT_VERSION, CustomAgentVersion.class,
+                CustomAgentVersion::itemId);
         tenantImage = loadTenantImage();
-        log.info("[ConfigCenter] 已从 PostgreSQL 加载配置镜像：AgentSpec={} 租户={} 片段={} 身份绑定={} 在线定义={}",
+        log.info("[ConfigCenter] 已从 PostgreSQL 加载配置镜像：AgentSpec={} 租户={} 片段={} 身份绑定={}",
                 agentSpecs.size(), tenantImage.tenants().size(), fragments.size(),
-                tenantImage.identityLinks().size(), runtimeAgents.size());
+                tenantImage.identityLinks().size());
         // 冷启动已全量加载，游标从当前日志末尾开始，避免启动即重复回放历史信号。
         // 日志表尚未部署（如旧库）时降级为 0，写路径仍会 fail-fast 暴露缺失表。
         try (SqlSession session = sqlSessionFactory.openSession(true)) {
@@ -483,14 +487,15 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
                 || KIND_APPLICATION_CREDENTIAL.equals(kind) || KIND_IDENTITY_LINK.equals(kind)
                 || KIND_CALLER_POLICY.equals(kind) || KIND_ALLOCATION.equals(kind)
                 || KIND_TENANT_QUOTA.equals(kind) || KIND_USER_QUOTA.equals(kind)
-                || KIND_MODEL_CATALOG.equals(kind) || KIND_MODEL_BINDING.equals(kind);
+                || KIND_MODEL_CATALOG.equals(kind) || KIND_MODEL_BINDING.equals(kind)
+                || KIND_AGENT_RULE.equals(kind);
     }
 
-    /** Agent 族 kind 判定（与 reloadAgentAndFragmentImage 覆盖的 3 类一致）。 */
+    /** Agent 族 kind 判定（与 reloadAgentAndFragmentImage 覆盖的类别一致）。 */
     private static boolean isAgentKind(String kind) {
-        return KIND_AGENT_SPEC.equals(kind) || KIND_RUNTIME_AGENT.equals(kind)
-                || KIND_RUNTIME_AGENT_VERSION.equals(kind) || KIND_FRAGMENT.equals(kind)
-                || KIND_CAPABILITY_FRAGMENT.equals(kind);
+        return KIND_AGENT_SPEC.equals(kind) || KIND_FRAGMENT.equals(kind)
+                || KIND_CUSTOM_AGENT.equals(kind)
+                || KIND_CUSTOM_AGENT_VERSION.equals(kind);
     }
 
     /** 写入口：数据已落库且本实例镜像已更新后，递增对应 kind 的版本号。 */
@@ -1011,136 +1016,114 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
         bumpRevision(ConfigRevisionGate.GROUP_AGENT);
     }
 
-    /** 注册（覆盖）在线创建 Agent 定义 head 行：落库 + 更新镜像 + 广播 + 递增 Agent 族版本（最新胜出）。 */
+    /** 注册（覆盖）工作区规则：落库 + 更新镜像 + 广播 + 递增租户配置族版本。 */
     @Override
-    public void registerRuntimeAgent(RuntimeAgentDefinition definition) {
-        upsert(KIND_RUNTIME_AGENT, definition.agentId(), definition);
-        runtimeAgents = plus(runtimeAgents, definition.agentId(), definition);
-        broadcast(CrossInstanceEventType.AGENT_DEF_CHANGED);
-        bumpRevision(ConfigRevisionGate.GROUP_AGENT);
-    }
-
-    /** 按在线 agentId 读取定义 head 行（热路径只读内存镜像）；未知返回 empty。 */
-    @Override
-    public Optional<RuntimeAgentDefinition> findRuntimeAgent(String agentId) {
-        ensureAgentFresh();
-        return Optional.ofNullable(runtimeAgents.get(agentId));
-    }
-
-    /** 返回全部在线定义 head 行（不可变快照）。 */
-    @Override
-    public List<RuntimeAgentDefinition> listRuntimeAgents() {
-        ensureAgentFresh();
-        return List.copyOf(runtimeAgents.values());
-    }
-
-    /** 按在线 agentId 移除 head 行与全部版本历史：逐条删库 + 更新镜像 + 广播 + 递增 Agent 族版本。 */
-    @Override
-    public void removeRuntimeAgent(String agentId) {
-        for (RuntimeAgentVersion version : listRuntimeAgentVersions(agentId)) {
-            delete(KIND_RUNTIME_AGENT_VERSION, version.itemId());
+    public void registerAgentRule(AgentRule rule) {
+        upsert(KIND_AGENT_RULE, rule.itemId(), rule);
+        synchronized (tenantImageLock) {
+            agentRules = plus(agentRules, rule.itemId(), rule);
         }
-        delete(KIND_RUNTIME_AGENT, agentId);
-        runtimeAgents = minus(runtimeAgents, agentId);
+        broadcast(CrossInstanceEventType.TENANT_CONFIG_CHANGED);
+        bumpRevision(ConfigRevisionGate.GROUP_TENANT);
+    }
+
+    /** 按租户 + 名称读取规则（热路径只读内存镜像）；未登记返回 empty。 */
+    @Override
+    public Optional<AgentRule> findAgentRule(String tenantId, String name) {
+        ensureTenantFresh();
+        return Optional.ofNullable(agentRules.get(tenantId + ":" + name));
+    }
+
+    /** 返回指定租户下的全部规则（按名称排序）。 */
+    @Override
+    public List<AgentRule> listAgentRules(String tenantId) {
+        ensureTenantFresh();
+        return agentRules.values().stream()
+                .filter(rule -> rule.tenantId().equals(tenantId))
+                .sorted(java.util.Comparator.comparing(AgentRule::name))
+                .toList();
+    }
+
+    /** 移除规则：删库 + 更新镜像 + 广播 + 递增租户配置族版本。 */
+    @Override
+    public void removeAgentRule(String tenantId, String name) {
+        String itemId = tenantId + ":" + name;
+        delete(KIND_AGENT_RULE, itemId);
+        synchronized (tenantImageLock) {
+            agentRules = minus(agentRules, itemId);
+        }
+        broadcast(CrossInstanceEventType.TENANT_CONFIG_CHANGED);
+        bumpRevision(ConfigRevisionGate.GROUP_TENANT);
+    }
+
+    /** 注册（覆盖）自定义 Agent head：落库 + 更新镜像 + 广播 + 递增 Agent 族版本。 */
+    @Override
+    public void registerCustomAgent(CustomAgentDefinition definition) {
+        upsert(KIND_CUSTOM_AGENT, definition.agentId(), definition);
+        customAgents = plus(customAgents, definition.agentId(), definition);
         broadcast(CrossInstanceEventType.AGENT_DEF_CHANGED);
-        broadcast(CrossInstanceEventType.AGENT_REMOVED, Map.of("agentId", agentId));
         bumpRevision(ConfigRevisionGate.GROUP_AGENT);
     }
 
-    /**
-     * 追加在线定义版本历史行（历史只追加，不覆盖）。
-     *
-     * <p>同 itemId 且 spec/operator/status 完全一致时视为重试幂等成功——发布流程分两步写
-     * （版本行 → head），若 head 写入前故障，重试必须能继续而不是被"版本行已存在"永久卡死。
-     * 内容不同则拒绝，防止并发发布互相覆盖历史。</p>
-     */
+    /** 按 agentId 读取自定义 Agent head（热路径只读内存镜像）；未知返回 empty。 */
     @Override
-    public void registerRuntimeAgentVersion(RuntimeAgentVersion version) {
-        String existing = readOne(KIND_RUNTIME_AGENT_VERSION, version.itemId());
+    public Optional<CustomAgentDefinition> findCustomAgent(String agentId) {
+        ensureAgentFresh();
+        return Optional.ofNullable(customAgents.get(agentId));
+    }
+
+    /** 列出指定租户下的全部自定义 Agent head（按 agentId 排序）。 */
+    @Override
+    public List<CustomAgentDefinition> listCustomAgents(String tenantId) {
+        ensureAgentFresh();
+        return customAgents.values().stream()
+                .filter(definition -> definition.tenantId().equals(tenantId))
+                .sorted(java.util.Comparator.comparing(CustomAgentDefinition::agentId))
+                .toList();
+    }
+
+    /** 移除自定义 Agent head 与全部版本历史。 */
+    @Override
+    public void removeCustomAgent(String agentId) {
+        for (CustomAgentVersion version : listCustomAgentVersions(agentId)) {
+            delete(KIND_CUSTOM_AGENT_VERSION, version.itemId());
+        }
+        delete(KIND_CUSTOM_AGENT, agentId);
+        customAgents = minus(customAgents, agentId);
+        customAgentVersions = customAgentVersions.entrySet().stream()
+                .filter(entry -> !entry.getKey().startsWith(agentId + ":v"))
+                .collect(java.util.stream.Collectors.toUnmodifiableMap(
+                        java.util.Map.Entry::getKey, java.util.Map.Entry::getValue));
+        broadcast(CrossInstanceEventType.AGENT_DEF_CHANGED);
+        broadcast(CrossInstanceEventType.AGENT_REMOVED, java.util.Map.of("agentId", agentId));
+        bumpRevision(ConfigRevisionGate.GROUP_AGENT);
+    }
+
+    /** 追加自定义 Agent 版本历史行；同键同内容幂等，内容不同拒绝。 */
+    @Override
+    public void registerCustomAgentVersion(CustomAgentVersion version) {
+        String existing = readOne(KIND_CUSTOM_AGENT_VERSION, version.itemId());
         if (existing != null) {
-            RuntimeAgentVersion prior = parse(existing, RuntimeAgentVersion.class);
-            if (version.spec().equals(prior.spec())
-                    && java.util.Objects.equals(version.note(), prior.note())
-                    && version.status() == prior.status()) {
-                return; // 幂等重试
-            }
-            throw new IllegalArgumentException("版本历史行已存在且内容不同（只追加，不覆盖）: " + version.itemId());
-        }
-        upsert(KIND_RUNTIME_AGENT_VERSION, version.itemId(), version);
-        bumpRevision(ConfigRevisionGate.GROUP_AGENT);
-    }
-
-    /** 返回指定在线 agentId 的全部版本历史行（按版本号升序）。历史行走库直查（低频管理操作，不进镜像）。 */
-    @Override
-    public List<RuntimeAgentVersion> listRuntimeAgentVersions(String agentId) {
-        ensureAgentFresh();
-        List<RuntimeAgentVersion> versions = new ArrayList<>();
-        try (SqlSession session = sqlSessionFactory.openSession(true)) {
-            for (String json : session.getMapper(ConfigCenterMapper.class)
-                    .loadAll(table, KIND_RUNTIME_AGENT_VERSION)) {
-                RuntimeAgentVersion version = parse(json, RuntimeAgentVersion.class);
-                if (version.agentId().equals(agentId)) {
-                    versions.add(version);
-                }
-            }
-        } catch (RuntimeException e) {
-            throw new IllegalStateException(
-                    "读取在线定义版本历史失败 agentId=" + agentId + ": " + e.getMessage(), e);
-        }
-        versions.sort(java.util.Comparator.comparingInt(RuntimeAgentVersion::version));
-        return List.copyOf(versions);
-    }
-
-    /** 写入不可变能力片段：数据库层原子条件插入仲裁，同内容幂等、同版本不同内容拒绝。 */
-    @Override
-    public void registerCapabilityFragment(CapabilityFragment fragment) {
-        String json = write(fragment);
-        String ts = java.time.Instant.now().toString();
-        boolean inserted;
-        try (SqlSession session = sqlSessionFactory.openSession(false)) {
-            ConfigCenterMapper mapper = session.getMapper(ConfigCenterMapper.class);
-            inserted = mapper.insertIfAbsent(
-                    table, KIND_CAPABILITY_FRAGMENT, fragment.itemId(), json, ts) > 0;
-            if (inserted) {
-                mapper.appendChange(table, KIND_CAPABILITY_FRAGMENT, fragment.itemId(), "UPSERT", ts);
-            }
-            session.commit();
-        } catch (RuntimeException e) {
-            throw new IllegalStateException("原子写入能力片段失败 id=" + fragment.itemId() + ": "
-                    + e.getMessage(), e);
-        }
-        if (!inserted) {
-            String existing = readOne(KIND_CAPABILITY_FRAGMENT, fragment.itemId());
-            CapabilityFragment prior = existing == null ? null : parse(existing, CapabilityFragment.class);
-            if (prior != null && prior.equals(fragment)) {
+            CustomAgentVersion prior = parse(existing, CustomAgentVersion.class);
+            if (prior.equals(version)) {
                 return;
             }
-            throw new IllegalArgumentException("capability_fragment 版本内容不可变（同版本内容不同）: "
-                    + fragment.itemId());
+            throw new IllegalArgumentException("自定义 Agent 版本内容不可变（同版本内容不同）: " + version.itemId());
         }
-        capabilityFragments = plus(capabilityFragments, fragment.itemId(), fragment);
+        upsert(KIND_CUSTOM_AGENT_VERSION, version.itemId(), version);
+        customAgentVersions = plus(customAgentVersions, version.itemId(), version);
         broadcast(CrossInstanceEventType.AGENT_DEF_CHANGED);
         bumpRevision(ConfigRevisionGate.GROUP_AGENT);
     }
 
-    /** 按租户 + 片段标识 + 版本读取能力片段（热路径只读内存镜像）。 */
+    /** 列出指定自定义 Agent 的全部版本行（按版本号升序）。 */
     @Override
-    public Optional<CapabilityFragment> findCapabilityFragment(String tenantId, String fragmentId, int version) {
+    public List<CustomAgentVersion> listCustomAgentVersions(String agentId) {
         ensureAgentFresh();
-        String tenant = tenantId == null ? "" : tenantId;
-        String id = fragmentId == null ? "" : fragmentId;
-        return Optional.ofNullable(capabilityFragments.get(tenant + ":" + id + ":v" + version));
-    }
-
-    /** 返回指定租户下的全部能力片段版本（按片段标识与版本号排序）。 */
-    @Override
-    public List<CapabilityFragment> listCapabilityFragments(String tenantId) {
-        ensureAgentFresh();
-        return capabilityFragments.values().stream()
-                .filter(fragment -> fragment.tenantId().equals(tenantId))
-                .sorted(java.util.Comparator.comparing(CapabilityFragment::fragmentId)
-                        .thenComparingInt(CapabilityFragment::version))
-                .collect(java.util.stream.Collectors.toUnmodifiableList());
+        return customAgentVersions.values().stream()
+                .filter(version -> version.agentId().equals(agentId))
+                .sorted(java.util.Comparator.comparingInt(CustomAgentVersion::version))
+                .toList();
     }
 
     /**
@@ -1166,17 +1149,17 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
         return () -> handles.forEach(reactor.core.Disposable::dispose);
     }
 
-    /** 失效回调：从 PostgreSQL 重载 Agent 定义、在线定义 head 与配置片段镜像。 */
+    /** 失效回调：从 PostgreSQL 重载 Agent 定义与配置片段镜像。 */
     private void reloadAgentAndFragmentImage() {
         agentSpecs = loadAll(KIND_AGENT_SPEC, AgentSpec.class, s -> s.identity().agentId());
-        runtimeAgents = loadAll(KIND_RUNTIME_AGENT, RuntimeAgentDefinition.class,
-                RuntimeAgentDefinition::agentId);
         permissionRulesets = loadAll(KIND_PERMISSION_RULE,
                 AgentPermissionRuleset.class,
                 AgentPermissionRuleset::itemId);
         fragments = loadAll(KIND_FRAGMENT, ConfigFragment.class, ConfigFragment::id);
-        capabilityFragments = loadAll(KIND_CAPABILITY_FRAGMENT, CapabilityFragment.class,
-                CapabilityFragment::itemId);
+        customAgents = loadAll(KIND_CUSTOM_AGENT, CustomAgentDefinition.class,
+                CustomAgentDefinition::agentId);
+        customAgentVersions = loadAll(KIND_CUSTOM_AGENT_VERSION, CustomAgentVersion.class,
+                CustomAgentVersion::itemId);
     }
 
     /** 失效回调：从 PostgreSQL 重载租户族并整体替换快照（原子可见、与写互斥）。 */
@@ -1190,12 +1173,15 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
                 ModelCatalogEntry.class, ModelCatalogEntry::itemId);
         Map<String, ModelBinding> freshModelBindings = loadAll(KIND_MODEL_BINDING,
                 ModelBinding.class, ModelBinding::itemId);
+        Map<String, AgentRule> freshAgentRules = loadAll(KIND_AGENT_RULE,
+                AgentRule.class, AgentRule::itemId);
         synchronized (tenantImageLock) {
             tenantImage = fresh;
             tenantQuotaConfigs = freshTenantQuota;
             userQuotaConfigs = freshUserQuota;
             modelCatalog = freshModelCatalog;
             modelBindings = freshModelBindings;
+            agentRules = freshAgentRules;
         }
     }
 

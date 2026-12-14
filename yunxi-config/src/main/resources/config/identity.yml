@@ -10,7 +10,7 @@
 # ============================================================
 yunxi:
   identity:
-    # dev | jwt（默认 dev 仅供本地开发；生产/SaaS 必须设 jwt）
+    # dev | jwt（默认 dev 仅供本地开发；生产/SaaS 或 prod/production profile 必须设 jwt，否则拒绝启动）
     mode: ${YUNXI_IDENTITY_MODE:dev}
 
     # jwt 模式（mode=jwt 时必填，缺一 fail-fast）

@@ -115,7 +115,7 @@ public DataSource prodDataSource() { }
 
 ### 数据库配置
 
-> **yunxi 平台运行时默认连接 MySQL**（ConfigCenter 默认 `backend=mysql`，库 `yunxi_agent_platform`，见本节末「ConfigCenter 后端配置」）；会话状态、跨实例锁等运行时数据仍走 Redis（见下节，`redis.yml` 以 `spring.data.redis` 前缀配置）；审计按部署形态装配：standalone 用内存实现（`InMemoryAuditSink`），cluster 用 Redis 实现（`RedisAuditSink`）；轨迹统一走 JDBC 落库（`JdbcTraceStore`，平台共享数据库的 `yunxi_trace` 表，表名经 `yunxi.trace.table` 配置、白名单校验，保留期 `yunxi.trace.retention-days` 默认 30 天、`<=0` 禁用清理），standalone 与 cluster 同一实现，不按模式切换。审计已在生产链路写入；轨迹由应用自有 OpenTelemetry SDK 与 `TraceStoreSpanProcessor` 采集桥写入（默认开启），管理端经 `/v1/admin/traces` 查询。`deploy/infra` 编排中的 MySQL 容器同时服务于平台 ConfigCenter（库 `yunxi_agent_platform`）与**可选的** `mcp-nutrition` MCP 服务（独立 Java 进程，库 `yunxi_nutrition`，表结构由 `deploy/infra/init/nutrition-schema.sql` 初始化）。
+> **yunxi 平台运行时默认连接 PostgreSQL**（ConfigCenter 唯一后端 `postgres`，库 `yunxi_agent_platform`，见下方「ConfigCenter 后端配置」）；会话状态、跨实例锁等运行时数据仍走 Redis（见下节，`redis.yml` 以 `spring.data.redis` 前缀配置）；审计按部署形态装配：standalone 用内存实现（`InMemoryAuditSink`），cluster 用 Redis 实现（`RedisAuditSink`）；轨迹统一走 JDBC 落库（`JdbcTraceStore`，平台共享数据库的 `yunxi_trace` 表，表名经 `yunxi.trace.table` 配置、白名单校验，保留期 `yunxi.trace.retention-days` 默认 30 天、`<=0` 禁用清理），standalone 与 cluster 同一实现，不按模式切换。审计已在生产链路写入；轨迹由应用自有 OpenTelemetry SDK 与 `TraceStoreSpanProcessor` 采集桥写入（默认开启），管理端经 `/v1/admin/traces` 查询。`deploy/infra` 编排中的 MySQL 容器同时服务于平台 ConfigCenter（库 `yunxi_agent_platform`）与**可选的** `mcp-nutrition` MCP 服务（独立 Java 进程，库 `yunxi_nutrition`，表结构由 `deploy/infra/init/nutrition-schema.sql` 初始化）。
 
 **连接池原理（MySQL 适用场景）**：
 ```
@@ -813,6 +813,67 @@ agent:
 
 > 该配置是定义平面（`AgentSpec.ToolkitConfig`）的纯数据，框架语义翻译留在装配点。
 
+### 沙箱资源上限、并发与记忆隔离粒度
+
+在 Agent 定义 YAML 的 `sandbox` 段可声明容器资源与执行边界。管理控制台「工作区配置 → Agent」页对下列字段提供引导式表单（保存仍走同一 `AgentSpec` 校验器）：
+
+```yaml
+# agent-definitions/<name>.yml（顶层即 AgentSpec 字段，无 agent: 包裹）
+sandbox:
+  backend: docker                 # 仅声明后主路径 execute 才放行；缺省代码执行被拒绝
+  image: ubuntu:22.04
+  memorySizeBytes: 536870912      # 内存硬上限（字节，>0）；仅作容器容量提示，留空不限制
+  cpuCount: 2                     # CPU 核数硬上限（>0）；留空不限制
+  maxConcurrentSandboxes: 4       # 跨实例共享的并发许可数（>=1）；留空按 1 串行
+  isolationScope: SESSION         # 长期记忆命名空间粒度：SESSION/USER/AGENT/GLOBAL，缺省 SESSION
+```
+
+- `memorySizeBytes` / `cpuCount` 是传给容器执行器的**容量上限提示**，不影响未声明时的默认行为；非法（<=0）值由定义校验器拒绝。
+- `maxConcurrentSandboxes` 是**跨实例生效**的并发许可数：集群下由 Redis 计数守卫按 agentId + 隔离范围分键原子计数，留空或缺省按 1 串行，避免 `USER`/`AGENT`/`GLOBAL` 粒度下多个调用者竞争同一持久化 state slot 造成覆盖。
+- `isolationScope` 决定长期记忆与沙箱 state 的命名空间粒度；选 `USER`/`AGENT`/`GLOBAL` 即跨调用共享，应配合并发上限评估。框架已用存储层 CAS 与会话闸门保证单写者，无需额外配置锁。
+
+### 子 Agent 编排
+
+`subagents.subagents` 声明该 Agent 可委派的通用子 Agent，管理控制台同页提供结构化编辑（`steps` 优先、`maxIters` 为写入同一框架字段的兼容别名，二者只写一次）：
+
+```yaml
+subagents:
+  subagents:
+    - name: researcher
+      description: 负责资料检索与汇总
+      prompt: 你是资料检索助手……
+      model: flash            # 可选，缺省继承父 Agent 模型
+      tools: [read_file]      # 可选，缺省沿用父 Agent 工具箱
+      skills: []              # 可选
+      steps: 7                # 推理步数上限，可选
+      mode: SUBAGENT          # 可选：PRIMARY / SUBAGENT / ALL（框架 SubagentDeclaration.Mode）
+```
+
+保存走既有 `AgentSpec` 校验器；框架 `SubagentDeclaration` 是装配期翻译产物，不反向同步回定义文件。
+
+#### 引用已有 Agent（refAgentId）
+
+除内联声明外，一行也可改为**引用已发布的自定义 Agent**，能力（提示词 / 模型 / 工具 / 技能 / 步数）只有一份真相——被引用 Agent 自己的 PUBLISHED 定义，父定义不复制任何能力数据：
+
+```yaml
+subagents:
+  subagents:
+    - name: helper                      # 委派名，父 Agent 对话中据此委派
+      description: 引用子助手            # 必填（留空时装配期回退被引用 Agent 的原描述）
+      refAgentId: custom.recipe.child  # 同租户已 PUBLISHED 的自定义 Agent
+```
+
+语义与护栏：
+
+- **互斥**：`refAgentId` 与内联能力字段（`prompt`/`model`/`tools`/`skills`/`maxIters`/`steps`）不可混填，校验器直接拒绝；引用模式下这些字段由被引用 Agent 决定，此处填写也不生效；
+- **发布门禁**：`refAgentId` 必须是同租户 `custom.<tenantId>.<localName>` 且状态为 `PUBLISHED`；跨租户、未发布/不存在、自引用一律 400 拒绝；
+- **循环引用**：发布期沿已发布定义做环检测，`A→B→A` 在保存/发布/回滚入口即被拒绝；
+- **权限交集**：子 Agent 运行期权限 = 被引用 Agent 权限 ∩ 父 Agent 有效拒绝集，引用无法绕过父级工具边界；
+- **会话隔离**：每次委派按 `父 sessionId + 委派名` 派生子会话，多个父 Agent 复用同一被引用 Agent 互不串状态；
+- **热跟随**：被引用 Agent 更新并重新发布后，下一次委派即用新定义；被引用 Agent 回滚/下架后委派该子 Agent 的调用显式报错，不静默降级。
+
+管理控制台「子 Agent 编排」表单以「内联声明 / 引用已有 Agent」单选切换两种形态，引用模式只展示已发布自定义 Agent 下拉与可选覆盖描述。
+
 ---
 
 ## MCP 动态注册配置（Nacos 协调底座）
@@ -840,6 +901,7 @@ yunxi:
           transport: sse
           url: http://localhost:40602/mcp/sse
           enabled: false
+          toolNamePrefix: mem_           # 可选；模型可见工具名前缀，留空则使用远端工具名
 ```
 
 ### 行为说明
@@ -847,7 +909,8 @@ yunxi:
 - 注册/注销采用「内存权威目录 + Nacos 全量快照」机制：所有写操作先更新内存目录，再以 CAS 发布完整快照回 Nacos，避免并发读-改-写导致的覆盖丢失；
 - `static-servers` 只在 Nacos 快照为空时作首次引导，此后 Nacos 快照是唯一真相源，改它不生效；配置监听器解析失败时保留旧目录、不静默清空；
 - 目标 MCP 服务进程不可达时记构建期告警（对应 Agent 登记待换装），由恢复探测调度器重建，不阻塞 HTTP 请求——这与 Nacos 目录底座不可达（fail-fast）是两类不同失败；
-- 动态注册的服务器与首次引导种子共享同一套 `Toolkit` 注册逻辑，工具同样按服务器名分组、由 Agent 在对话中自主调用。
+- 动态注册的服务器与首次引导种子共享同一套 `Toolkit` 注册逻辑，工具同样按服务器名分组、由 Agent 在对话中自主调用；
+- 注册项 `toolNamePrefix` 经框架原生 MCP 注册选项给该服务器的模型可见工具名加命名空间前缀，空值沿用远端工具名，用于同名工具隔离。
 
 ---
 
@@ -890,19 +953,54 @@ yunxi:
 
 ## ConfigCenter 后端配置（Agent 定义 / 租户状态的真相源）
 
-`ConfigCenter` 承载平台级数据的唯一真相源：Agent 定义、租户→Agent 分配、租户/应用状态、身份绑定、在线 Agent 定义。后端**仅支持 MySQL**（`yunxi.config.backend=mysql`），配置为其它值启动期 fail-fast，见 `config/database.yml`：
+`ConfigCenter` 承载平台级数据的唯一真相源：Agent 定义、租户→Agent 分配、租户/应用状态、身份绑定、自定义 Agent 定义。后端**仅支持 PostgreSQL**（`yunxi.config.backend=postgres`），配置为其它值启动期 fail-fast，见 `config/database.yml`：
 
 | 取值 | 后端 | 适用 | 一致性 |
 |------|------|------|--------|
-| `mysql`（唯一合法值） | MySQL 单表 `yunxi_config` + 内存镜像 | 全部部署（单实例 / 集群 / SaaS） | 写落库、启动全量加载，写时经 Redis pub/sub 广播失效、各实例从库重读（最终一致） |
+| `postgres`（唯一合法值） | PostgreSQL 单表 + 内存镜像 | 全部部署（单实例 / 集群 / SaaS） | 写落库、启动全量加载，写时经跨实例事件总线广播失效、各实例从库重读（最终一致） |
 
 **关键约束**：
-- **默认即 `mysql`**：Docker compose 默认启动 MySQL 8.0，连接参数默认值与之一致（`jdbc:mysql://localhost:3306/yunxi_agent_platform`、`root/root`）。覆盖时设 `MYSQL_JDBC_URL` / `MYSQL_USER` / `MYSQL_PASSWORD`。
-- Nacos / 内存后端已移除；`yunxi.config.backend` 设为其它值会在装配期抛异常。单实例调试也走 MySQL（可用 compose 起的本地实例）。
-- MySQL 连接参数复用调度库同源环境变量 `MYSQL_JDBC_URL` / `MYSQL_USER` / `MYSQL_PASSWORD`（同一 MySQL 实例，ConfigCenter 表 `yunxi_config` 与调度表 `QRTZ_` 以表前缀共存）。
+- **默认即 `postgres`**：连接参数占位符与调度库同源（`POSTGRES_JDBC_URL` / `POSTGRES_USER` / `POSTGRES_PASSWORD`，默认 `jdbc:postgresql://localhost:5432/yunxi_agent_platform`），Docker compose 默认启动 PostgreSQL，与之一致。
+- Nacos / 内存 / MySQL 后端已移除；`yunxi.config.backend` 设为其它值会在装配期抛异常。单实例调试也走 PostgreSQL（可用 compose 起的本地实例）。
+- PostgreSQL 连接参数复用调度库同源环境变量（同一 PostgreSQL 实例，ConfigCenter 表与调度表 `QRTZ_` 以表前缀共存）。
 - 表名前缀可用 `YUNXI_CONFIG_TABLE_PREFIX` 调整（默认 `yunxi_`）。
-- 运行时热路径（每请求的租户准入 `admit()`、Agent 查找）只读内存镜像、不查库；写操作经 `INSERT ... ON DUPLICATE KEY UPDATE` 原子覆盖，由数据库唯一键仲裁并发写，不新造分布式锁。
+- 运行时热路径（每请求的租户准入 `admit()`、Agent 查找）只读内存镜像、不查库；写操作经数据库唯一键仲裁的原子覆盖（upsert），不新造分布式锁。
 - 数据访问层已 MyBatis 化：`ConfigCenterMapper.xml` 是 SQL 真相；表结构由 `deploy/infra/init/config-center-schema.sql` 创建，Java 侧不再建表。
+
+### 数据库连接池热调整与智能体诊断
+
+平台各 Hikari 连接池（ConfigCenter 主池、可选技能库池）的参数支持管理端热调整，不需重启：
+
+- **装配默认**：`yunxi.config.postgres.maximum-pool-size`（默认 4）/ `yunxi.config.postgres.minimum-idle`（默认 1）；技能库池经 `yunxi.skill.jdbc.maximum-pool-size` 配置。测试平面建议收紧（多缓存 Spring 上下文会按上下文常驻连接）。
+- **管理端点**（管理员职责，变更落管理审计 `database.pool.change`）：
+  - `GET /v1/admin/database/stats` — 各池生效参数 / 活跃 / 空闲 / 等待线程数 + 数据库侧 `max_connections` 与 `pg_stat_activity` 连接分布（只读 SQL）；
+  - `GET /v1/admin/database/pools` — 池参数配置值与运行时生效值；
+  - `PUT /v1/admin/database/pools/{poolName}` — 热更新 `{maximumPoolSize, minimumIdle}`（须 `1..128` 且 `minimumIdle ≤ maximumPoolSize`），写入 ConfigCenter 片段（id=`db-pool-config`）后经跨实例广播全实例即时生效（HikariCP 运行期 setter，不断连接）；未知池名或非法参数 400，坏配置不落库。
+- **智能体辅助诊断**：`yunxi.database.admin.enabled=true`（默认 `false`）后，Agent toolkit 注册只读工具 `db_pool_stats`（`database` 工具组，返回与 stats 端点同源的状态），运维可在聊天里让智能体读取实时状态并给出调参建议；工具只读，写路径只有管理端点（人确认执行）。
+- **管理页面**：Web 控制台「数据库连接池」页（`/admin/database`）消费上述端点，运行态每 10 秒自动刷新。
+
+### 韧性阈值热调整（管理端）
+
+限流与熔断阈值（`yunxi.resilience.*`，见 `config/resilience.yml`）支持管理端热调整，无需重启：
+
+- **真相源**：配置中心片段（id=`resilience_thresholds`）存在时片段是唯一真相；缺失时回落 `resilience.yml` 装配默认。运行时中间件逐调用读取当前值（原子引用），写入后经跨实例失效广播驱动全部实例热生效。
+- **管理端点**（管理员职责，变更落管理审计 `resilience.change`）：
+  - `GET /v1/admin/resilience` — 生效值 / 片段配置值 / 来源（fragment / fallback）；
+  - `PUT /v1/admin/resilience` — 全量调整 `{slidingWindowSize, failureRateThreshold, limitForPeriod, limitRefreshSeconds, waitOpenSeconds}`，五个字段必填且范围校验（失败率 1–100，其余 ≥1，开启等待 ≥0），非法 400 不落库。
+- **管理页面**：Web 控制台「韧性阈值」页（`/admin/resilience`）。
+
+### 模型路由默认值管理（管理端）
+
+模型路由 defaults（llm / decision / embedding 三分类的默认逻辑名）支持管理端热调整：
+
+- **真相源**：配置中心片段（id=`model_routing`，内容 `{defaults: {llm|decision|embedding: 逻辑名}}`）存在时片段是唯一真相（片段给出的分类覆盖 yml，其余沿用 yml）；缺失时回落 `application.yml` 的 `yunxi.models.defaults`。运行时经 `ModelRoutingSnapshot` 读取（自动选型候选池耗尽时的最终兜底消费该值），写入后经跨实例失效广播热生效。
+- **校验**：值必须存在于模型目录（ConfigCenter 条目）且 type 与分类一致；分类仅允许 llm / decision / embedding；非法 400 不落库。
+- **边界**：`yunxi.models.auto.fine-ranking`（enabled / impl / model-id）是启动期 bean 结构选择（精排器构造期持有判定客户端 / 模型实例），管理端只读展示（`auto.readOnly=true`），调整须改配置并重启。
+- **管理端点**（管理员职责，变更落管理审计 `model.routing.change`）：
+  - `GET /v1/admin/model-routing` — 生效 defaults / 片段配置值 / 来源 / auto 段（只读）/ 目录清单；
+  - `PUT /v1/admin/model-routing` — 调整 `{defaults: {...}}`（只写给出的分类）。
+- **管理页面**：Web 控制台「模型路由默认值」页（`/admin/model-routing`）。
+
 
 ### JEV 内容安全与评测配置
 
@@ -919,6 +1017,8 @@ yunxi:
 | `severity-block-threshold` | `2.0` | REVIEW 升级 BLOCK 的严重度阈值（0–3） |
 | `hazards` | `[]` | 自定义 hazard 列表（空 = 内置 jailbreak/harm/self_harm/privacy） |
 
+策略支持管理端热调整（管理员职责）：`GET/PUT /v1/admin/jev-policy`（PUT 请求体即片段内容，缺省键回落保守默认，经 `JevPolicy.from` 校验非法 400 不落库，变更落管理审计 `jev.policy.change`）。判定消费方逐调用重读片段，写入后无需重启即热生效；Web 控制台「JEV 内容安全策略」页（`/admin/jev-policy`）提供同能力。
+
 判定内核按 `yunxi.jev.judge-mode` 双模式接入（`config/jev.yml` 单点配置）；`remote-systemone` 模式装配的共享 SystemOne 判定客户端（`systemOneJevClient` bean）同时服务三类决策链路（JEV 判定内核 / 意图 LLM 分类 impl=jev / 自动选型精排 impl=systemone），端点、部署与密钥单点配置，不在各链路重复声明：
 
 | 键 | 默认 | 说明 |
@@ -929,7 +1029,7 @@ yunxi:
 | `yunxi.jev.systemone.model` | `decision-model`（可用 `JEV_SYSTEMONE_MODEL` 覆盖） | 判定服务部署名 |
 | `yunxi.jev.systemone.api-key` | `${DASHSCOPE_API_KEY:}` | 判定服务密钥；`remote-systemone` 模式下缺失即启动失败（判定护栏密钥缺失无合法降级场景） |
 
-注意：商业决策模型 `decision-model` 是 SystemOne 判定服务，不暴露 chat/completions。三类决策链路的通道选择：JEV 判定内核恒走 SystemOne 契约（remote-systemone 时直连商业模型）；意图 LLM 分类（`yunxi.intent.classifier.impl`，默认 `jev`）与自动选型精排（`yunxi.models.auto.fine-ranking.impl`，默认 `systemone`）默认走 SystemOne 商业模型通道，`local` / `chat` 为 chat 契约的本地模型通道（换模型须选支持 chat 契约的模型）。判定与评测结果写 MySQL `yunxi_jev_decision`（DDL 见 `deploy/infra/init/jev-decision-schema.sql`，只存脱敏摘要）。真实判定服务连通性验证（门控）：`mvn test -Dtest=JevRemoteSystemOneRealModelTest,JevDecisionChannelsRealModelTest -Dyunxi.jev.it=true`（需 `DASHSCOPE_API_KEY`）。详见《Yunxi Agent 平台实战》专题 B。
+注意：商业决策模型 `decision-model` 是 SystemOne 判定服务，不暴露 chat/completions。三类决策链路的通道选择：JEV 判定内核恒走 SystemOne 契约（remote-systemone 时直连商业模型）；意图 LLM 分类（`yunxi.intent.classifier.impl`，默认 `jev`）与自动选型精排（`yunxi.models.auto.fine-ranking.impl`，默认 `systemone`）默认走 SystemOne 商业模型通道，`local` / `chat` 为 chat 契约的本地模型通道（换模型须选支持 chat 契约的模型）。判定与评测结果写 PostgreSQL `yunxi_jev_decision`（DDL 见 `deploy/infra/init/jev-decision-schema.sql`，只存脱敏摘要）。真实判定服务连通性验证（门控）：`mvn test -Dtest=JevRemoteSystemOneRealModelTest,JevDecisionChannelsRealModelTest -Dyunxi.jev.it=true`（需 `DASHSCOPE_API_KEY`）。详见《Yunxi Agent 平台实战》专题 B。
 
 ### 语义与状态
 
@@ -1138,13 +1238,24 @@ yunxi:
 
 ---
 
+## 工作区规则与部署配置（管理端）
+
+管理控制台「工作区配置」页维护租户级规则、租户技能与自定义 Agent，接口见 [09. API 参考](./09-api-reference.md)。
+
+- **工作区规则**：真相源为配置中心 `agent_rule` kind；仅 `ALWAYS` 且启用的规则在请求期注入系统提示词，不缓存正文，下一次请求即生效。
+- **租户技能**：真相源为框架原生租户技能仓库；内置技能只读展示，`yunxi.skill.jdbc.enabled=true` 时可写。
+- **自定义 Agent**：独立 `custom.<tenantId>.<localName>` 命名空间，只有 `PUBLISHED` 进入装配，与发布包定义物理隔离。
+- **部署配置**：管理控制台「部署配置」页调用 `GET /v1/admin/bootstrap-config` 只读展示数据库连接、Redis 连接、身份模式与集群形态的当前生效值及来源；口令 / 密钥类字段掩码，不支持管理端热改，修改须落在环境变量或 `config/*.yml` 并重启。`GET /v1/admin/workspace-config/capabilities` 返回当前部署是否具备可写租户技能后端。
+
+---
+
 ## 调用方身份鉴权（yunxi.identity.mode）
 
 四协议入口的调用方身份由 `yunxi.identity.mode` 单点切换，配置见 `config/identity.yml`：
 
 | mode | 身份来源 | 适用 | 配置要求 |
 |------|----------|------|----------|
-| `dev`（默认） | 裸头 `X-Tenant-Id` / `X-Yunxi-User` | 本地开发 | 无；行为等同历史版本 |
+| `dev`（默认） | 裸头 `X-Tenant-Id` / `X-Yunxi-User` | 本地开发（非 `prod` / `production` profile） | 无；行为等同历史版本 |
 | `jwt` | `Authorization: Bearer <token>`（IdP 签发） | 生产/SaaS | `jwt-issuer` / `jwt-audience` / `jwt-jwks-url` 必须全配，否则拒绝启动 |
 
 **关键说明**：
@@ -1153,6 +1264,7 @@ yunxi:
 - **管理员口令存数据库**：真相源是配置中心 `admin_credential` kind 行（BCrypt 哈希，明文不落库）；`yunxi.security.user-password` 只作首启播种种子，库中已有凭证后该配置不再参与认证，管理端修改的口令重启后依然有效。库中无凭证且配置口令缺失时拒绝启动（fail-closed）。`yunxi.security.reset-admin-credential=true` 且配置口令齐备时，启动期覆盖库中凭证（口令找回通道）。
 - 凭据隔离：JWT 验签公钥从 IdP 的 JWKS URL 加载，不入库、不进源码。按 JWT 头部的 `kid` 动态选取公钥，IdP 密钥轮换后自动刷新（无需重启应用）。
 - 生产/SaaS 切勿用 `dev` 模式（裸头可伪造）；设 `YUNXI_IDENTITY_MODE=jwt` 并配齐 IdP 参数。
+- 启动期守卫：`dev` 模式在集群形态，或激活 profile 含 `prod` / `production`（大小写不敏感、逗号分隔）时直接拒绝启动并给出改法；裸头身份只允许本地开发形态。生产部署必须显式激活 `prod` 或 `production` profile，否则该守卫不触发。
 
 ---
 

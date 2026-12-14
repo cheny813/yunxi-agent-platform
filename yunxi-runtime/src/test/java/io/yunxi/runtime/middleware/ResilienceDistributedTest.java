@@ -56,7 +56,8 @@ class ResilienceDistributedTest {
                         io.yunxi.observability.MetricRegistry.class.getClassLoader(),
                         new Class<?>[]{io.yunxi.observability.MetricRegistry.class},
                         (proxy, method, args) -> null);
-        return new ResilienceMiddleware(metrics, null, null, ResilienceThresholds.defaults(), state);
+        return new ResilienceMiddleware(metrics, null, null,
+                new ResilienceThresholdsHolder(ResilienceThresholds.defaults()), state);
     }
 
     /** Agent 桩：仅需 getName() 构造限流键。 */

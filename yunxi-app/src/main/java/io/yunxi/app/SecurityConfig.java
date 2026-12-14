@@ -7,6 +7,7 @@ import io.yunxi.runtime.ProtocolUserIdResolver;
 import io.yunxi.runtime.tenant.TenantIdentityResolver;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpMethod;
 import org.springframework.boot.actuate.autoconfigure.security.servlet.EndpointRequest;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
@@ -113,6 +114,13 @@ public class SecurityConfig {
                         // 管理面：JWT 模式仅白名单管理员（ROLE_PLATFORM_ADMIN）可达；
                         // Basic 平台用户经 userDetailsService 授予同角色，dev 行为不变。
                         .requestMatchers("/v1/admin/**").hasRole("PLATFORM_ADMIN")
+                        // MCP 管理写端点与 /v1/admin/** 同级；列表只读仍允许已认证的应用凭证查询。
+                        .requestMatchers(HttpMethod.POST, "/api/mcp/servers", "/api/mcp/servers/*/refresh")
+                        .hasRole("PLATFORM_ADMIN")
+                        .requestMatchers(HttpMethod.PUT, "/api/mcp/servers/*/enabled")
+                        .hasRole("PLATFORM_ADMIN")
+                        .requestMatchers(HttpMethod.DELETE, "/api/mcp/servers")
+                        .hasRole("PLATFORM_ADMIN")
                         .anyRequest().authenticated())
                 // Basic 认证但不用默认 Entry Point：默认实现会在 401 上回写 WWW-Authenticate: Basic 质询头，
                 // 浏览器收到即弹原生登录框——与管理控制台自带的登录框形成两个登录入口。

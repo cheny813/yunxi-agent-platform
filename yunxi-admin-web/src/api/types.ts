@@ -122,47 +122,6 @@ export interface IdentityLinkImportResult {
   unchanged: number
 }
 
-/** 在线创建 Agent 的定义头（与发布包物理隔离，agentId 强制 runtime.<tenantId>.<localName>（点分命名空间））。 */
-export interface RuntimeAgentDefinition {
-  agentId: string
-  spec: AgentSpecSummary
-  status: 'DRAFT' | 'PUBLISHED' | 'ARCHIVED'
-  source: 'ONLINE_CREATED'
-  createdBy: string
-  tenantId: string
-  version: number
-  createdAt?: string
-  updatedAt?: string
-}
-
-/** AgentSpec 在列表/详情中需要的部分（纯展示，不构造完整定义）。 */
-export interface AgentSpecSummary {
-  identity: { agentId: string; name: string; description: string }
-}
-
-export interface RuntimeAgentVersion {
-  agentId: string
-  version: number
-  spec: AgentSpecSummary
-  status: 'DRAFT' | 'PUBLISHED' | 'ARCHIVED'
-  createdBy: string
-  createdAt?: string
-  note?: string
-}
-
-export interface RuntimeAgentDeriveRequest {
-  templateAgentId: string
-  tenantId: string
-  localName: string
-  displayName?: string
-  description?: string
-  skills?: string[]
-  /** 已审核能力片段的版本引用；编译器按引用从配置中心读取不可变片段。 */
-  fragmentRefs?: Array<{ fragmentId: string; version: number }>
-  /** 创建者由后端强制必填（审计追溯），前端不提供空值。 */
-  createdBy: string
-}
-
 /** 调度触发的执行终态记录（后端 ScheduledRunRecord，只读查询）。 */
 export interface ScheduledRunRecord {
   agentId: string
@@ -270,4 +229,256 @@ export interface ModelProbeResult {
   ok: boolean
   latencyMs: number
   error: string
+}
+
+/** 租户技能视图（框架 AgentSkillRepository 的只读投影）。 */
+export interface WorkspaceCapabilities {
+  skillsWritable: boolean
+}
+
+export interface SkillView {
+  name: string
+  description: string
+  source: string
+  content: string
+  readOnly: boolean
+}
+
+export interface SkillRequest {
+  tenantId: string
+  name: string
+  description: string
+  content: string
+}
+
+/** MCP 目录视图：headers/env 已由服务端掩码。 */
+export interface McpServerView {
+  name: string
+  transport: string
+  url?: string | null
+  command?: string | null
+  args?: string[]
+  headers: Record<string, string>
+  env: Record<string, string>
+  timeout?: number | null
+  enabled: boolean
+  description?: string | null
+  group?: string | null
+  toolNamePrefix?: string | null
+  status?: string | null
+}
+
+/** 工具目录条目：name 为注册名；title 为框架透传的展示名（MCP 工具来自服务器声明，可为 null）。 */
+export interface ToolCatalogItem {
+  name: string
+  title?: string | null
+}
+
+export interface ToolCatalogView {
+  tools: ToolCatalogItem[]
+  agentCount: number
+}
+
+export interface McpServerRegisterRequest {
+  name: string
+  transport: string
+  url?: string
+  command?: string
+  args?: string[]
+  headers?: Record<string, string>
+  env?: Record<string, string>
+  timeout?: number
+  description?: string
+  group?: string
+  toolNamePrefix?: string
+}
+
+/** 工作区规则视图。ON_DEMAND / MANUAL 仅登记，不自动注入。 */
+export interface AgentRuleView {
+  tenantId: string
+  name: string
+  type: 'ALWAYS' | 'ON_DEMAND' | 'MANUAL'
+  description: string
+  enabled: boolean
+  content: string
+  updatedAt: string
+}
+
+export interface AgentRuleRequest {
+  tenantId: string
+  name: string
+  type: string
+  description: string
+  enabled: boolean
+  content: string
+}
+
+/** 自定义 Agent head（spec 以 YAML 文本在编辑态呈现）。 */
+export interface CustomAgentView {
+  agentId: string
+  spec: Record<string, unknown> | null
+  status: 'DRAFT' | 'PUBLISHED'
+  tenantId: string
+  version: number
+  createdBy: string
+  createdAt: string
+  updatedAt: string
+  /** 原始 YAML 文本（含注释与排版）；旧数据为 null，编辑回填时回退 spec 序列化。 */
+  rawYaml?: string | null
+}
+
+export interface CustomAgentVersionView {
+  agentId: string
+  version: number
+  spec: Record<string, unknown>
+  status: string
+  operator: string
+  createdAt: string
+  note: string
+}
+
+// ---- 数据库连接池管理 ----
+
+/** 连接池运行态指标（HikariCP MXBean）。 */
+export interface PoolRuntimeStats {
+  poolName: string
+  maximumPoolSize: number
+  minimumIdle: number
+  activeConnections: number
+  idleConnections: number
+  totalConnections: number
+  threadsAwaitingConnection: number
+}
+
+/** 连接池参数现状：片段配置值 + 运行时生效值。 */
+export interface PoolTuningView {
+  poolName: string
+  configuredMaximumPoolSize: number | null
+  configuredMinimumIdle: number | null
+  effectiveMaximumPoolSize: number
+  effectiveMinimumIdle: number
+}
+
+/** 池参数调整请求体。 */
+export interface PoolTuningRequest {
+  maximumPoolSize: number
+  minimumIdle: number
+}
+
+/** 池运行态与数据库侧统计；非 PostgreSQL 时 database 为 'unavailable'。 */
+export interface DatabaseStats {
+  pools: PoolRuntimeStats[]
+  database: Record<string, unknown> | 'unavailable'
+}
+
+export interface PoolConfigView {
+  pools: PoolTuningView[]
+}
+
+// ---- resilience 阈值管理 ----
+
+export interface ResilienceThresholds {
+  slidingWindowSize: number
+  failureRateThreshold: number
+  limitForPeriod: number
+  limitRefreshSeconds: number
+  waitOpenSeconds: number
+}
+
+export interface ResilienceConfigView {
+  effective: ResilienceThresholds
+  configured?: ResilienceThresholds
+  source: 'fragment' | 'fallback'
+}
+
+// ---- JEV 内容安全策略管理 ----
+
+export interface JevHazardSpec {
+  id: string
+  question: string
+  action: 'BLOCK' | 'REVIEW' | 'SUPPORT'
+}
+
+export interface JevPolicy {
+  enabled: boolean
+  checkInput: boolean
+  checkOutput: boolean
+  checkTrace: boolean
+  blockEnabled: boolean
+  reviewThreshold: number
+  actionThreshold: number
+  severityBlockThreshold: number
+  hazards: JevHazardSpec[]
+}
+
+export interface JevPolicyConfigView {
+  configured?: Record<string, unknown>
+  source: 'fragment' | 'default'
+  effective: JevPolicy
+}
+
+// ---- 模型路由 defaults 管理 ----
+
+export interface FineRankingInfo {
+  enabled: boolean
+  impl: string
+  modelId: string
+  readOnly: boolean
+}
+
+export interface ModelCatalogItem {
+  logicalName: string
+  type: string
+}
+
+export interface ModelRoutingConfigView {
+  defaults: Record<string, string>
+  configured?: Record<string, string>
+  source: 'fragment' | 'fallback'
+  auto: FineRankingInfo
+  catalog: ModelCatalogItem[]
+}
+
+// ---- 部署配置（bootstrap-only，只读） ----
+
+export interface BootstrapConfigItem {
+  key: string
+  label: string
+  value: string
+  /** 来源：environment（环境变量注入）/ default（片段默认值）。 */
+  source: string
+  masked: boolean
+}
+
+export interface BootstrapConfigGroup {
+  title: string
+  items: BootstrapConfigItem[]
+}
+
+export interface BootstrapConfigView {
+  groups: BootstrapConfigGroup[]
+  note: string
+}
+
+// ---- 灰度切流（durable cutover） ----
+
+/** 切流策略：allTenants 或显式租户集合，决定哪些租户走 Durable 执行内核。 */
+export interface DurableCutoverPolicy {
+  allTenants: boolean
+  tenantIds: string[]
+}
+
+/** 切流现状：生效策略、片段配置值与来源。 */
+export interface DurableCutoverConfigView {
+  effective: DurableCutoverPolicy
+  configured?: DurableCutoverPolicy
+  source: 'fragment' | 'fallback'
+}
+
+// ---- 模型 Provider 白名单（只读） ----
+
+/** 启动期固定的可注册 providerId 集合；目录条目只能引用白名单内的 id。 */
+export interface ModelProviderWhitelistView {
+  allowedProviderIds: string[]
+  spiProviderIds: string[]
 }

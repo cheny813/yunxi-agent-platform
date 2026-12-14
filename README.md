@@ -115,10 +115,19 @@ MCP 服务来自独立的 [`yunxi-mcp-servers`](https://gitcode.com/chenyao813/y
 > - 经 `start-yunxi.ps1` 启动时，脚本已做 `DASHSCOPE_API_KEY → OPENAI_API_KEY` 映射，无需额外操作；
 > - **手动 `mvn spring-boot:run` 或裸跑 Maven 测试时，必须自行设置 `OPENAI_API_KEY`**（见下方代码块），否则启动时 `AgentProvisioner` 创建模型即抛异常，导致上下文加载失败、agent 注册失败——不只是"对话时失败"。测试环境可用占位值（仅验证装配，不发起真实调用）。
 
-启动时有两种填法，二选一：
+启动时密钥按以下优先级取第一个命中的：
 
-- **脚本参数传入（推荐）**：`.\start-yunxi.ps1 -DashscopeKey "sk-你的真实Key"`。脚本仅在当前进程内注入，不落地、不持久化。
-- **直接运行脚本（内置 dev key）**：`.\start-yunxi.ps1`。脚本内置一个仅供本地体验的 dev key，**不读取**系统/用户作用域中预置的 `DASHSCOPE_API_KEY` 旧值（避免残留旧值劫持请求）；真实调用请用上面的 `-DashscopeKey` 参数。
+- **脚本参数传入**：`.\start-yunxi.ps1 -DashscopeKey "sk-你的真实Key"`。脚本仅在当前进程内注入，不落地、不持久化。
+- **本地密钥文件（推荐日常使用）**：在仓库根创建 `local-dev-secrets.ps1`（已被 `.gitignore` 忽略，不进任何提交与发布包），写入一行：
+
+  ```powershell
+  $DevDashscopeKey = '<your-dashscope-api-key>'
+  ```
+
+  `start-yunxi.ps1`（启动后端）与 `scripts/run-tests.ps1`（跑 Maven 测试）都以该文件为密钥单一来源，只在本进程内注入环境变量、不持久化。
+- 以上均缺失时脚本**直接拒绝启动**并给出明确的创建指引（判定护栏密钥缺失无合法降级场景，缺 key 后端必然启动失败）。脚本始终以进程级变量覆盖密钥，不读取系统/用户作用域中预置的旧值，避免残留旧值劫持请求。
+
+> 该文件只存在于你本机。不要把真实 Key 提交进任何仓库或写进随包发布的文件；泄露请立即在 DashScope 控制台吊销并更换。
 
 > 若**不用脚本**、手动 `mvn spring-boot:run`，则需自行设置环境变量：
 

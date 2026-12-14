@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS yunxi_config (
 );
 
 COMMENT ON TABLE yunxi_config IS '配置中心单一真相源：Agent 定义、租户、分配、配置片段按 kind 分族存储';
-COMMENT ON COLUMN yunxi_config.kind IS '配置类型：agent_spec / tenant / tenant_allocation / fragment / identity_link / caller_policy / runtime_agent / tenant_quota / user_quota / admin_credential / permission_rule';
+COMMENT ON COLUMN yunxi_config.kind IS '配置类型：agent_spec / custom_agent / custom_agent_version / tenant / registered_application / application_credential / tenant_allocation / identity_link / caller_policy / permission_rule / tenant_quota / user_quota / model_catalog / model_binding / fragment / agent_rule / admin_credential';
 COMMENT ON COLUMN yunxi_config.item_id IS '配置条目 ID（Agent ID / 租户 ID / __global__ / 片段 ID）';
 COMMENT ON COLUMN yunxi_config.payload IS '配置内容 JSON（对应各类型的数据结构）';
 COMMENT ON COLUMN yunxi_config.updated_at IS '最后更新时间戳（版本比较/失效判定用）';

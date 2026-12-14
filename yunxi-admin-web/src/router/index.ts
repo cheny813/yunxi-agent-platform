@@ -3,7 +3,7 @@ import ApplicationsView from '../views/ApplicationsView.vue'
 
 /**
  * 管理控制台路由。
- * 重型视图（凭证 / 租户 / 身份 / 在线 Agent）按需加载，避免首屏加载全部 Element Plus 组件，
+ * 重型视图（凭证 / 租户 / 身份）按需加载，避免首屏加载全部 Element Plus 组件，
  * 新增管理能力时只需在此追加一条 RouteRecordRaw。
  */
 const routes: RouteRecordRaw[] = [
@@ -30,9 +30,9 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '渠道身份绑定' },
   },
   {
-    path: '/runtime-agents',
-    component: () => import('../views/RuntimeAgentsView.vue'),
-    meta: { title: '在线 Agent 管理' },
+    path: '/workspace-config',
+    component: () => import('../views/WorkspaceConfigView.vue'),
+    meta: { title: '工作区配置' },
   },
   {
     path: '/model-catalog',
@@ -43,6 +43,36 @@ const routes: RouteRecordRaw[] = [
     path: '/model-bindings',
     component: () => import('../views/ModelBindingsView.vue'),
     meta: { title: '租户模型绑定' },
+  },
+  {
+    path: '/model-routing',
+    component: () => import('../views/ModelRoutingView.vue'),
+    meta: { title: '模型路由默认值' },
+  },
+  {
+    path: '/resilience',
+    component: () => import('../views/ResilienceView.vue'),
+    meta: { title: '韧性阈值' },
+  },
+  {
+    path: '/durable-cutover',
+    component: () => import('../views/DurableCutoverView.vue'),
+    meta: { title: '灰度切流' },
+  },
+  {
+    path: '/jev-policy',
+    component: () => import('../views/JevPolicyView.vue'),
+    meta: { title: 'JEV 内容安全策略' },
+  },
+  {
+    path: '/database',
+    component: () => import('../views/DatabaseView.vue'),
+    meta: { title: '数据库连接池' },
+  },
+  {
+    path: '/deployment-config',
+    component: () => import('../views/DeploymentConfigView.vue'),
+    meta: { title: '部署配置' },
   },
   {
     path: '/audit',

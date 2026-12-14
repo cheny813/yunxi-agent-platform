@@ -112,6 +112,8 @@ build/
 .env.local
 .env.*.local
 .env.aistio
+# 本地开发密钥（dev key 等真实凭证，仅本机，绝不入库；start-yunxi.ps1 与 run-tests.ps1 读取）
+/local-dev-secrets.ps1
 # 前端与 BFF 均不提交环境文件；凭证只通过 BFF 进程环境或密钥管理注入
 启动项目.bat
 

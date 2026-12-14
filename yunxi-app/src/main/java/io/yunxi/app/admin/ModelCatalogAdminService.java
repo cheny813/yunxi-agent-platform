@@ -54,11 +54,15 @@ public class ModelCatalogAdminService {
     private final ConfigCenter configCenter;
     /** 管理审计出口。 */
     private final AdminAuditSink auditSink;
+    /** 启动期固定的 Provider 白名单：拒绝 HTTP 传入的类名/未知 providerId。 */
+    private final io.yunxi.app.config.ModelProviderWhitelist providerWhitelist;
 
-    /** 注入共享配置中心与管理审计出口构造服务。 */
-    public ModelCatalogAdminService(ConfigCenter configCenter, AdminAuditSink auditSink) {
+    /** 注入共享配置中心、管理审计出口与 Provider 白名单构造服务。 */
+    public ModelCatalogAdminService(ConfigCenter configCenter, AdminAuditSink auditSink,
+            io.yunxi.app.config.ModelProviderWhitelist providerWhitelist) {
         this.configCenter = configCenter;
         this.auditSink = auditSink;
+        this.providerWhitelist = providerWhitelist;
     }
 
     /** 管理端读取投影：不含明文 apiKey，掩码经 {@link ModelCatalogEntry#maskedApiKey()}。 */
@@ -195,6 +199,9 @@ public class ModelCatalogAdminService {
 
     /** 保存期校验全量：违反任何一条即抛 IllegalArgumentException（映射 400）。 */
     private void validate(ModelCatalogEntry entry) {
+        // Provider 白名单闸门：启动期 SPI 发现的 providerId + openai-compatible 标记才可用，
+        // 任何 HTTP 传入的类名 / 反射串 / 未知 providerId 在此被拒（映射 400），不进入后续解析。
+        providerWhitelist.requireAllowed(entry.provider());
         if (entry.logicalName() == null || !LOGICAL_NAME_PATTERN.matcher(entry.logicalName()).matches()) {
             throw new IllegalArgumentException("逻辑名仅允许字母/数字/点/下划线/连字符（禁用框架保留字符）: "
                     + entry.logicalName());

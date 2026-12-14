@@ -265,7 +265,7 @@ class SkillReadAmplificationProbeTest {
     @Test
     void reportProductionAmplificationFormula() {
         int baselineLayers = 2; // builtin classpath + 每 agent workspace 仓库（L4 始终）
-        int fullLayers = 4; // 再加团队 Git + 用户 JDBC（均默认关闭）
+        int fullLayers = 4; // 再加团队 Git（默认关闭）+ 用户 JDBC（部署默认启用）
         int builtinRows = 19;
 
         for (int qps : new int[] {10, 50, 200}) {

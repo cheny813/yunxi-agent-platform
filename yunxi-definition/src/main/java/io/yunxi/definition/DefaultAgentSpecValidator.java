@@ -86,8 +86,18 @@ public class DefaultAgentSpecValidator implements AgentSpecValidator {
             if (sb.snapshot() != null && !"noop".equals(sb.snapshot().type())) {
                 errors.add("sandbox.snapshot.type must be 'noop' in v1");
             }
+            if (sb.maxConcurrentSandboxes() != null && sb.maxConcurrentSandboxes() < 1) {
+                errors.add("sandbox.maxConcurrentSandboxes must be >= 1 when declared");
+            }
+            if (sb.memorySizeBytes() != null && sb.memorySizeBytes() <= 0) {
+                errors.add("sandbox.memorySizeBytes must be > 0 when declared");
+            }
+            if (sb.cpuCount() != null && sb.cpuCount() <= 0) {
+                errors.add("sandbox.cpuCount must be > 0 when declared");
+            }
         }
         validateGenerate(spec.generate(), errors);
+        validateSubagents(spec.subagents(), errors);
 
         return errors.isEmpty() ? AgentSpec.ValidationResult.ok() : AgentSpec.ValidationResult.fail(errors);
     }
@@ -170,6 +180,39 @@ public class DefaultAgentSpecValidator implements AgentSpecValidator {
         if (!overlap.isEmpty()) {
             errors.add("permission." + leftName + " and permission." + rightName
                     + " must not share tools: " + String.join(", ", overlap));
+        }
+    }
+
+    /**
+     * 子 Agent 声明门禁：引用模式（refAgentId）与内联能力字段互斥，二者恰居其一。
+     *
+     * <p>框架对引用行使用 subagentFactory，声明里的 model/tools/skills/steps 会被忽略；若允许混填，
+     * 作者会看到「填了不生效」的假象。引用模式的能力数据只允许存在于被引用 Agent 自己的定义里。</p>
+     */
+    private static void validateSubagents(AgentSpec.SubagentsConfig subagents, List<String> errors) {
+        if (subagents == null || subagents.subagents() == null) {
+            return;
+        }
+        for (AgentSpec.SubagentSpec row : subagents.subagents()) {
+            if (row == null) {
+                errors.add("subagents.subagents must not contain null entries");
+                continue;
+            }
+            if (isBlank(row.name())) {
+                errors.add("subagents.subagents.name is required");
+            }
+            boolean reference = !isBlank(row.refAgentId());
+            boolean inline = !isBlank(row.prompt())
+                    || !isBlank(row.model())
+                    || (row.tools() != null && !row.tools().isEmpty())
+                    || (row.skills() != null && !row.skills().isEmpty())
+                    || row.maxIters() != null
+                    || row.steps() != null;
+            if (reference && inline) {
+                errors.add("subagents.subagents.refAgentId=" + row.refAgentId()
+                        + " must not be combined with inline capability fields "
+                        + "(prompt/model/tools/skills/maxIters/steps): 引用模式的能力数据只存在于被引用 Agent 自己的定义里");
+            }
         }
     }
 

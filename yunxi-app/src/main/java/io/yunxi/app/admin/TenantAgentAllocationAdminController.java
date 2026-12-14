@@ -35,13 +35,13 @@ public class TenantAgentAllocationAdminController {
         this.configCenter = configCenter;
     }
 
-    /** 列出某租户被授权取用的 Agent 身份（含已发布在线定义，与授权同口径）。 */
+    /** 列出某租户被授权取用的 Agent 身份（含已发布自定义定义，与授权同口径）。 */
     @GetMapping("/{tenantId}/agents")
     public ResponseEntity<List<AgentSpec.Identity>> listAgents(@PathVariable String tenantId) {
-        // 分配解析含已发布的在线创建定义（与授权同一来源）；展示按身份统一投影。
+        // 分配解析含已发布的自定义定义（与授权同一来源）；展示按身份统一投影。
         List<AgentSpec.Identity> items = allocation.resolveAllowed(tenantId).stream()
-                .map(id -> configCenter.findRuntimeAgent(id)
-                        .filter(d -> d.status() == io.yunxi.definition.RuntimeAgentDefinition.Status.PUBLISHED)
+                .map(id -> configCenter.findCustomAgent(id)
+                        .filter(d -> d.status() == io.yunxi.definition.CustomAgentDefinition.Status.PUBLISHED)
                         .map(d -> d.spec().identity())
                         .orElseGet(() -> configCenter.containsAgentSpec(id)
                                 ? configCenter.getAgentSpec(id).identity() : null))

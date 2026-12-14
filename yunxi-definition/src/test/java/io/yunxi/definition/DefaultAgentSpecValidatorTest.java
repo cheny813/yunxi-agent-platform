@@ -50,6 +50,38 @@ class DefaultAgentSpecValidatorTest {
         assertTrue(validator.validate(spec).valid(), "合法 spec 应校验通过");
     }
 
+    private static AgentSpec specWithSubagent(AgentSpec.SubagentSpec subagent) {
+        return new AgentSpec(
+                new AgentSpec.Identity("parent", "Parent", "d"),
+                null, null, null, whitelist("memory"), null,
+                new AgentSpec.SubagentsConfig(List.of(subagent)), null);
+    }
+
+    @Test
+    void referenceSubagent_passes() {
+        AgentSpec spec = specWithSubagent(new AgentSpec.SubagentSpec(
+                "helper", "覆盖描述", null, null, null, null, null, null, null, "custom.acme.helper"));
+        assertTrue(validator.validate(spec).valid(), "仅含 refAgentId 的引用声明应通过结构校验");
+    }
+
+    @Test
+    void referenceCombinedWithInlineFields_rejected() {
+        AgentSpec spec = specWithSubagent(new AgentSpec.SubagentSpec(
+                "helper", "d", "system prompt", null, null, null, null, null, null, "custom.acme.helper"));
+        AgentSpec.ValidationResult result = validator.validate(spec);
+        assertFalse(result.valid(), "引用与内联 prompt 混用必须被拒");
+        assertTrue(result.errors().stream().anyMatch(e -> e.contains("refAgentId")), result.errors().toString());
+    }
+
+    @Test
+    void referenceWithModelAndTools_rejected() {
+        AgentSpec spec = specWithSubagent(new AgentSpec.SubagentSpec(
+                "helper", "d", null, "model-x", List.of("read_file"), null, null, null, null, "custom.acme.helper"));
+        AgentSpec.ValidationResult result = validator.validate(spec);
+        assertFalse(result.valid(), "引用与内联 model/tools 混用必须被拒");
+        assertTrue(result.errors().stream().anyMatch(e -> e.contains("refAgentId")), result.errors().toString());
+    }
+
     @Test
     void nullSpec_fails() {
         AgentSpec.ValidationResult result = validator.validate(null);
@@ -188,6 +220,33 @@ class DefaultAgentSpecValidatorTest {
                 new AgentSpec.SandboxConfig("podman", null, null, null, null, null,
                         null, null, null, "SESSION", null));
         assertFalse(validator.validate(spec).valid(), "非法沙箱后端（podman）须被拒绝");
+    }
+
+    @Test
+    void nonPositiveSandboxConcurrencyOrResources_rejected() {
+        AgentSpec badConcurrency = new AgentSpec(
+                new AgentSpec.Identity("agent-x", "X", "d"),
+                null, null, null, whitelist("memory"), null,
+                new AgentSpec.SubagentsConfig(List.of()),
+                new AgentSpec.SandboxConfig("docker", null, null, null, null, null,
+                        null, null, null, "SESSION", null, 0));
+        assertFalse(validator.validate(badConcurrency).valid(), "maxConcurrentSandboxes=0 须被拒绝");
+
+        AgentSpec badMemory = new AgentSpec(
+                new AgentSpec.Identity("agent-x", "X", "d"),
+                null, null, null, whitelist("memory"), null,
+                new AgentSpec.SubagentsConfig(List.of()),
+                new AgentSpec.SandboxConfig("docker", null, null, null, -1L, null,
+                        null, null, null, "SESSION", null, null));
+        assertFalse(validator.validate(badMemory).valid(), "memorySizeBytes 负数须被拒绝");
+
+        AgentSpec valid = new AgentSpec(
+                new AgentSpec.Identity("agent-x", "X", "d"),
+                null, null, null, whitelist("memory"), null,
+                new AgentSpec.SubagentsConfig(List.of()),
+                new AgentSpec.SandboxConfig("docker", null, null, null, 1024L, 2L,
+                        null, null, null, "SESSION", null, 4));
+        assertTrue(validator.validate(valid).valid(), "合法并发与资源上限须通过：" + validator.validate(valid).errors());
     }
 
     @Test

@@ -411,28 +411,41 @@ public record AgentSpec(
     /**
      * 单个子 Agent 声明（产品平面语义）。
      *
-     * <p>仅描述子 Agent 的「身份、职责提示、可选模型与工具 / 技能边界」；其余运行细节（最大迭代、步数、
-     * 执行模式）缺省时由框架使用默认值，yunxi 不重复定义。model 缺省时由框架继承父 Agent 模型。</p>
+     * <p>两种互斥来源：内联声明（携带 prompt/model/tools/skills/steps，能力数据留在本 spec）与引用声明
+     * （仅携带 refAgentId，能力数据在被引用 Agent 自己的 PUBLISHED spec 里）。引用模式不复制被引用 Agent
+     * 的能力字段，从定义层消灭双份真相。</p>
+     *
+     * <p>其余运行细节（最大迭代、步数、执行模式）缺省时由框架使用默认值，yunxi 不重复定义。
+     * model 缺省时由框架继承父 Agent 模型。</p>
      */
     public record SubagentSpec(
             /** 子 Agent 唯一名，父 Agent 经此名在对话中委派任务。 */
             String name,
-            /** 子 Agent 职责描述，用于框架生成与展示。 */
+            /** 子 Agent 职责描述，用于框架生成与展示；引用模式下可作为对父 Agent 可见的覆盖描述。 */
             String description,
-            /** 子 Agent 的系统提示 / 主体指令，翻译为框架 inlineAgentsBody。 */
+            /** 内联模式的系统提示 / 主体指令，翻译为框架 inlineAgentsBody；引用模式必须为 null。 */
             String prompt,
-            /** 可选：子 Agent 专用模型；缺省继承父 Agent 模型。 */
+            /** 可选：内联模式子 Agent 专用模型；引用模式必须为 null。 */
             String model,
-            /** 可选：子 Agent 可见工具名白名单；缺省沿用父 Agent 工具箱。 */
+            /** 可选：内联模式子 Agent 可见工具名白名单；引用模式必须为 null。 */
             List<String> tools,
-            /** 可选：子 Agent 可加载的技能名；缺省不额外约束。 */
+            /** 可选：内联模式子 Agent 可加载的技能名；引用模式必须为 null。 */
             List<String> skills,
             /** 可选：最大迭代轮数；缺省框架默认。 */
             Integer maxIters,
             /** 可选：执行步数上限；缺省框架默认。 */
             Integer steps,
-            /** 可选：执行模式（如 INLINE / BACKGROUND），对应框架 SubagentDeclaration.Mode；缺省框架默认。 */
-            String mode) {}
+            /** 可选：执行模式（PRIMARY / SUBAGENT / ALL），对应框架 SubagentDeclaration.Mode；缺省框架默认。 */
+            String mode,
+            /** 引用模式：被引用 Agent 的 canonical agentId；与内联能力字段互斥，二者恰居其一。 */
+            String refAgentId) {
+
+        /** 内联声明构造（未引用外部 Agent），兼容既有定义与调用点。 */
+        public SubagentSpec(String name, String description, String prompt, String model,
+                List<String> tools, List<String> skills, Integer maxIters, Integer steps, String mode) {
+            this(name, description, prompt, model, tools, skills, maxIters, steps, mode, null);
+        }
+    }
 
     /** 由 {@link AgentSpecValidator} 返回的轻量校验结果。 */
     public record ValidationResult(

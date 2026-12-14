@@ -166,11 +166,13 @@ mvn clean install -DskipTests
 > 首启播种进数据库；库中已有凭证后该配置不再参与认证）及 UTF-8 编码变量，**不读取**系统/用户作用域中
 > 残留的旧值（避免旧口令导致前后端口令不一致 401）。
 > 因此下面除 `DASHSCOPE_API_KEY` 外的变量，仅在你**不用脚本、手动 `mvn spring-boot:run`** 时才需要自己设置。
-> 密钥也可通过脚本参数 `-DashscopeKey "sk-..."` 传入（进程内、不落地）。
+> 密钥可经脚本参数 `-DashscopeKey "sk-..."` 传入（进程内、不落地），或在仓库根创建 `local-dev-secrets.ps1`
+> （gitignored，不入库）写入 `$DevDashscopeKey = '<your-dashscope-api-key>'`——`start-yunxi.ps1` 与
+> `scripts/run-tests.ps1` 都以该文件为密钥单一来源；两者均缺失时脚本拒绝启动并给出创建指引。
 
 ```powershell
-# 模型密钥：缺失时后端仍可启动，但对话会失败（脚本内置 dev key 仅供本地体验，
-# 真实调用请传自己的 Key：.\start-yunxi.ps1 -DashscopeKey "sk-你的真实Key"）
+# 模型密钥：仅在手动 spring-boot:run 时需要自己设置（用启动脚本时见上面的两种脚本级填法；
+# 缺失时脚本拒绝启动——判定护栏密钥无合法降级场景，缺 key 后端必然启动失败）
 $env:DASHSCOPE_API_KEY = "sk-你的真实Key"
 
 # 以下变量仅在手动 spring-boot:run 时需要（脚本会自行注入）：
@@ -218,6 +220,8 @@ yunxi Agent Platform 已整合为单体服务（yunxi-app，端口 40001）。**
 .\start-yunxi.ps1 -Port 8080                  # 自定义后端端口
 .\start-yunxi.ps1 -DashscopeKey "sk-你的Key"  # 临时传入模型密钥（进程内，不落地）
 ```
+
+> 不想每次传参：在仓库根创建 `local-dev-secrets.ps1`（gitignored，不入库），写入 `$DevDashscopeKey = '<your-dashscope-api-key>'`，此后 `.\start-yunxi.ps1` 与 `scripts/run-tests.ps1` 都自动读取它。
 
 脚本行为要点：
 - 启动前**强制释放目标端口**（含前端 5173，`-Web` 时），避免旧实例占用导致 vite 静默跳到相邻端口；
@@ -340,7 +344,7 @@ A: 在管理控制台注册应用、创建凭证，然后把 `appId` / `keyId` /
 
 **Q: 后端起来了，但对话报模型错误 / `EXECUTION_ERROR`？**
 
-A: 密钥问题。`start-yunxi.ps1` 内置 dev key 仅供本地体验；真实调用用 `-DashscopeKey "sk-..."` 传入。裸跑 Maven 时需自行设置 `DASHSCOPE_API_KEY` / `OPENAI_BASE_URL` / `OPENAI_API_KEY`（见「配置环境」）。
+A: 密钥问题。在仓库根创建 `local-dev-secrets.ps1`（gitignored，不入库）写入 `$DevDashscopeKey = '<your-dashscope-api-key>'`——`start-yunxi.ps1` 与 `scripts/run-tests.ps1` 都读取它；或用 `-DashscopeKey "sk-..."` 临时传入。裸跑 Maven 时需自行设置 `DASHSCOPE_API_KEY` / `OPENAI_BASE_URL` / `OPENAI_API_KEY`（见「配置环境」）。
 
 **Q: 数据库连接失败？**
 

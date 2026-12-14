@@ -45,17 +45,17 @@ public class ResilienceMiddleware implements MiddlewareBase {
     private final AuditSink auditSink;
     /** 模型路由策略：熔断打开时咨询兜底模型，真实切换由运行时装配完成。 */
     private final ModelRoutingPolicy routingPolicy;
-    /** 外部化阈值：限流/熔断参数的单一真相源，未配置时取默认值。 */
-    private final ResilienceThresholds thresholds;
+    /** 外部化阈值持有者：限流/熔断参数的单一真相源，管理端热调整经运行期换值生效。 */
+    private final ResilienceThresholdsHolder thresholds;
     /** 集群韧性状态：限流计数与熔断状态的唯一真相，构造期必需注入。 */
     private final ResilienceState state;
 
-    /** 基于度量入口、审计汇点、路由策略、外部化阈值与集群状态构造中间件。 */
+    /** 基于度量入口、审计汇点、路由策略、阈值持有者与集群状态构造中间件。 */
     public ResilienceMiddleware(
             MetricRegistry metricRegistry,
             AuditSink auditSink,
             ModelRoutingPolicy routingPolicy,
-            ResilienceThresholds thresholds,
+            ResilienceThresholdsHolder thresholds,
             ResilienceState state) {
         this.metricRegistry = metricRegistry;
         this.auditSink = auditSink;
@@ -81,7 +81,7 @@ public class ResilienceMiddleware implements MiddlewareBase {
             Function<ModelCallInput, Flux<AgentEvent>> next) {
         Model model = input.model();
         String key = "model:" + agent.getName() + ":" + (model == null ? "unknown" : model.getModelName());
-        if (!state.acquirePermission(key, thresholds.limitForPeriod(), thresholds.limitRefreshSeconds())) {
+        if (!state.acquirePermission(key, thresholds.get().limitForPeriod(), thresholds.get().limitRefreshSeconds())) {
             metricRegistry.incrementCounter("model.call.rate_limited");
             return Flux.error(new RuntimeException("resilience rejected model call: " + key));
         }
@@ -105,7 +105,7 @@ public class ResilienceMiddleware implements MiddlewareBase {
             ActingInput input,
             Function<ActingInput, Flux<AgentEvent>> next) {
         String key = "acting:" + agent.getName();
-        if (!state.acquirePermission(key, thresholds.limitForPeriod(), thresholds.limitRefreshSeconds())) {
+        if (!state.acquirePermission(key, thresholds.get().limitForPeriod(), thresholds.get().limitRefreshSeconds())) {
             metricRegistry.incrementCounter("tool.call.rate_limited");
             return Flux.error(new RuntimeException("resilience rejected tool execution: " + key));
         }
@@ -119,10 +119,11 @@ public class ResilienceMiddleware implements MiddlewareBase {
                 .doOnError(error -> recordOutcome(key, false));
     }
 
-    /** 把一次调用结果写入共享熔断状态机；阈值参数由外部化配置单一来源提供。 */
+    /** 把一次调用结果写入共享熔断状态机；阈值参数由阈值持有者当前值提供（热调整即生效）。 */
     private void recordOutcome(String key, boolean success) {
+        ResilienceThresholds current = thresholds.get();
         state.recordOutcome(key, success,
-                thresholds.failureRateThreshold(), thresholds.slidingWindowSize(), thresholds.waitOpenSeconds());
+                current.failureRateThreshold(), current.slidingWindowSize(), current.waitOpenSeconds());
     }
 
     /**

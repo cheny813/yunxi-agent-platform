@@ -133,7 +133,7 @@ class AgentConfigurerTest {
     /**
      * 纯单元测试不经 Spring 容器，{@code @Autowired ObjectProvider} 字段为 null；
      * 注入空 provider mock（{@code getIfAvailable()} 返回 null），对应全部可选能力
-     * （Git/JDBC 技能仓库、租户计量、事件总线）默认关闭的生产行为。
+     * （Git/JDBC 技能仓库、租户计量、事件总线）未提供 bean 时跳过接线的行为。
      */
     private static AgentConfigurer stubObjectProviders(AgentConfigurer configurer) {
         for (String field : new String[] {"gitSkillRepositoryProvider", "jdbcSkillRepositoryProvider",
@@ -503,6 +503,24 @@ class AgentConfigurerTest {
     // ---- 缺口 A：技能选择（SkillConfig → SkillFilter）判定矩阵 ----
     // 默认 configurer 的 museToolRegistrars 为空（MUSE 未启用）；WHITELIST + MUSE 启用的降级分支见
     // yunxi-intelligence 模块测试（该分支需注入非空 MuseToolRegistrar，而 yunxi-runtime 不依赖 intelligence）。
+
+    @Test
+    void configure_contributorReceivesToolkitForToolContribution() {
+        AgentSpec spec = sampleSpec();
+        DistributedStore store = buildStore();
+        stubCollaborators(spec, configCenter, routingPolicy, modelFactory,
+                distributedRuntimeConfig, specValidator, store);
+        AgentBuildContributor contributor = mock(AgentBuildContributor.class);
+
+        AgentConfigurer configurer = stubObjectProviders(new AgentConfigurer(
+                configCenter, mcpDirectory, routingPolicy, modelFactory, distributedRuntimeConfig,
+                specValidator, List.of(), List.of(), List.of(), List.of(contributor),
+                new SessionToolGroupRegistry(), new PermissionTemplateResolver(), new MemoryProperties(),
+                ".agentscope/workspace/skills", new TenantConfig(false, "default")));
+        configurer.configure(spec);
+
+        verify(contributor, times(1)).contributeTools(any(), any());
+    }
 
     private AgentConfigurer newConfigurer() {
         return configurer(configCenter, mcpDirectory, routingPolicy, modelFactory,

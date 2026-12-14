@@ -5,7 +5,6 @@ import io.yunxi.config.TenantAgentAllocation;
 import io.yunxi.definition.AgentSpec;
 import io.yunxi.definition.AgentSpec.Identity;
 import io.yunxi.definition.AgentSpec.PermissionConfig;
-import io.yunxi.definition.RuntimeAgentDefinition;
 import io.yunxi.definition.Tenant;
 import io.yunxi.definition.TenantStatus;
 import io.yunxi.runtime.tenant.TenantLifecycleService;

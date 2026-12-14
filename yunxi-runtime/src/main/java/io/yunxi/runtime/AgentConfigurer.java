@@ -1,6 +1,8 @@
 package io.yunxi.runtime;
 
 import java.io.IOException;
+import io.agentscope.core.agent.Agent;
+import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.state.AgentStateStore;
 import io.agentscope.core.state.ConflictPolicy;
 import io.agentscope.core.skill.SkillFilter;
@@ -59,6 +61,9 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.function.BiFunction;
+import java.util.function.Function;
 import java.time.Duration;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
@@ -158,7 +163,7 @@ public class AgentConfigurer {
     /**
      * 用户 / MUSE 版本化技能后端：经 {@code yunxi.skill.jdbc.enabled} 接线
      * {@link TenantRoutingSkillRepository}，按请求期租户路由到框架 JDBC 原生技能的 namespace scope
-     *（复用调度 MySQL，表结构需预建）。默认关闭（无 bean）。该 bean 为 {@code @Primary AgentSkillRepository}，
+     *（复用平台 PostgreSQL）。开关关闭时无 bean。该 bean 为 {@code @Primary AgentSkillRepository}，
      * 故 MUSE 的 SkillRefiner 写回落到当前租户 scope（Git 只读不参与写）。
      */
     @Autowired
@@ -392,6 +397,12 @@ public class AgentConfigurer {
                 spec.identity().name(),
                 toolkit.getActiveGroups());
 
+        // 构建期贡献点的工具贡献：产品平面按 spec 判定注册平台工具，运行时不感知具体集成实现；
+        // 须在动态工具发现中间件创建之前完成，注册的工具对 tool_search 同样可见。
+        for (AgentBuildContributor contributor : buildContributors) {
+            contributor.contributeTools(spec, toolkit);
+        }
+
         // beta2 动态工具发现：opt-in，完全交由框架原生中间件实现。构造期即向 toolkit 注册
         // tool_search 工具，必须在 inner.build() 快照工具箱之前完成；默认关闭时工具面零变化。
         MiddlewareBase toolSearchMiddleware = null;
@@ -562,7 +573,7 @@ public class AgentConfigurer {
         // 用户 / MUSE 版本化技能后端：租户路由的可写 JDBC 仓库落在 Layer 2
         // 末位；依 mergeRepositories「同名校验后者胜出」覆盖内置 / 团队仓库（L4 用户 > L3 workspace/MUSE >
         // L2 内置/团队/JDBC 末位优先）。该 bean 为 @Primary AgentSkillRepository，MUSE 的 SkillRefiner
-        // 写回落到当前租户 scope。默认关闭，须先以 deploy/infra/init/skill-store.sql 预建表结构。
+        // 写回落到当前租户 scope；表结构由框架方言在构建阶段维护，开关关闭时不加载该后端。
         TenantRoutingSkillRepository jdbcRepo = jdbcSkillRepositoryProvider.getIfAvailable();
         if (jdbcRepo != null) {
             builder.skillRepository(jdbcRepo);
@@ -582,7 +593,9 @@ public class AgentConfigurer {
             WorkspaceSpec workspaceSpec = resolveSandboxWorkspaceSpec(sb);
             SandboxSnapshotSpec snapshotSpec = resolveSandboxSnapshotSpec(sb);
             IsolationScope isolationScope = resolveSandboxIsolationScope(sb);
-            SandboxExecutionGuard executionGuard = distributedRuntimeConfig.sandboxExecutionGuard();
+            // maxConcurrentSandboxes 缺省按 1（串行化）；显式声明经带参 seam 装配跨实例计数守卫。
+            int maxPermits = sb.maxConcurrentSandboxes() == null ? 1 : sb.maxConcurrentSandboxes();
+            SandboxExecutionGuard executionGuard = distributedRuntimeConfig.sandboxExecutionGuard(maxPermits);
             builder.filesystem(new OptionsDrivenSandboxFilesystemSpec(
                     clientOptions, workspaceSpec, snapshotSpec, isolationScope, executionGuard));
         } else if (sharedWorkspace != null) {
@@ -659,15 +672,54 @@ public class AgentConfigurer {
      * @param spec 平台 Agent 定义
      * @param builder HarnessAgent 构建器
      */
-    private static void configureSubagents(AgentSpec spec, HarnessAgent.Builder builder) {
+    private void configureSubagents(AgentSpec spec, HarnessAgent.Builder builder) {
         AgentSpec.SubagentsConfig cfg = spec.subagents();
         if (cfg == null || cfg.subagents() == null || cfg.subagents().isEmpty()) {
             return;
         }
-        List<SubagentDeclaration> declarations = cfg.subagents().stream()
-                .map(AgentConfigurer::toSubagentDeclaration)
-                .toList();
-        builder.subagents(declarations);
+        List<String> parentDeny = List.copyOf(computeEffectiveToolkitDeny(spec.toolkit()));
+        List<SubagentDeclaration> inlineDeclarations = new java.util.ArrayList<>();
+        for (AgentSpec.SubagentSpec row : cfg.subagents()) {
+            if (row == null) {
+                continue;
+            }
+            if (row.refAgentId() != null && !row.refAgentId().isBlank()) {
+                configureReferencedSubagent(row, parentDeny, builder);
+            } else {
+                inlineDeclarations.add(toSubagentDeclaration(row));
+            }
+        }
+        if (!inlineDeclarations.isEmpty()) {
+            builder.subagents(inlineDeclarations);
+        }
+    }
+
+    /**
+     * 引用行接线：声明只携带身份（name/description，无 inline/url），能力由 ReferencedSubagentFactory
+     * 按 agentId 回读 PUBLISHED spec 并经同一 prepareBuilder 装配。父 deny 经工厂收窄子权限，
+     * 父 RuntimeContext 派生隔离 sessionId。声明 mode 固定 SUBAGENT，避免 PRIMARY-only 被 DefaultAgentManager 拒绝。
+     */
+    private void configureReferencedSubagent(AgentSpec.SubagentSpec row, List<String> parentDeny,
+            HarnessAgent.Builder builder) {
+        String delegateName = row.name();
+        String description = row.description() == null || row.description().isBlank()
+                ? "引用子 Agent " + row.refAgentId() : row.description();
+        SubagentDeclaration declaration = SubagentDeclaration.builder()
+                .name(delegateName)
+                .description(description)
+                .mode(SubagentDeclaration.Mode.SUBAGENT)
+                .build();
+        Function<String, Optional<AgentSpec>> resolver = agentId ->
+                configCenter.findCustomAgent(agentId)
+                        .filter(head -> head.status() == io.yunxi.definition.CustomAgentDefinition.Status.PUBLISHED)
+                        .map(io.yunxi.definition.CustomAgentDefinition::spec);
+        BiFunction<AgentSpec, RuntimeContext, Agent> agentFactory = (referencedSpec, parentRc) -> {
+            HarnessAgent.Builder child = prepareBuilder(referencedSpec).builder();
+            child.defaultSessionId(ReferencedSubagentFactory.deriveChildSessionId(delegateName, parentRc));
+            return child.build();
+        };
+        builder.subagentFactory(declaration,
+                new ReferencedSubagentFactory(row.refAgentId(), delegateName, resolver, agentFactory, parentDeny));
     }
 
     /**
@@ -693,11 +745,11 @@ public class AgentConfigurer {
         if (source.skills() != null) {
             declaration.skills(source.skills());
         }
-        if (source.maxIters() != null) {
-            declaration.steps(source.maxIters());
-        }
-        if (source.steps() != null) {
-            declaration.steps(source.steps());
+        // 框架 beta2 只有一个 steps 字段，maxIters() 是其 deprecated 别名（二者写同一字段）。
+        // 定义平面保留两个名字仅为兼容历史 YAML，此处按「steps 优先、maxIters 兜底」归一后只写一次。
+        Integer reasoningSteps = source.steps() != null ? source.steps() : source.maxIters();
+        if (reasoningSteps != null) {
+            declaration.steps(reasoningSteps);
         }
         // 执行模式缺省为 SUBAGENT（框架默认子 Agent 行为）；声明了则按声明映射。
         SubagentDeclaration.Mode mode = source.mode() == null
@@ -780,7 +832,12 @@ public class AgentConfigurer {
             // 不拖垮整个 Agent 布建；不可达服务器记入 failedMcpServers，供实例换装恢复。
             Set<String> before = new HashSet<>(toolkit.getToolNames());
             try {
-                toolkit.registration().mcpClient(wrapper).group(serverName).apply();
+                var registration = toolkit.registration().mcpClient(wrapper).group(serverName);
+                String prefix = serverSpec.get().toolNamePrefix();
+                if (prefix != null && !prefix.isBlank()) {
+                    registration.mcpToolNamePrefix(prefix);
+                }
+                registration.apply();
                 Set<String> after = new HashSet<>(toolkit.getToolNames());
                 after.removeAll(before);
                 if (after.isEmpty()) {

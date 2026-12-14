@@ -105,4 +105,25 @@ class ConfigCenterBackendWiringTest {
 
         assertEquals("未配置 POSTGRES_JDBC_URL：ConfigCenter 无法连接 PostgreSQL 权威库", error.getMessage());
     }
+
+    @Test
+    void poolSizingDefaultsAreLean() {
+        com.zaxxer.hikari.HikariConfig config =
+                new RuntimeConfiguration().configCenterHikariConfig(props("jdbc:postgresql://127.0.0.1:5432/yunxi_test_config"));
+
+        assertEquals("yunxi-config-center-pool", config.getPoolName());
+        assertEquals(4, config.getMaximumPoolSize());
+        assertEquals(1, config.getMinimumIdle());
+    }
+
+    @Test
+    void poolSizingHonorsProperties() {
+        ConfigCenterPostgresProperties p = props("jdbc:postgresql://127.0.0.1:5432/yunxi_test_config");
+        p.setMaximumPoolSize(2);
+
+        com.zaxxer.hikari.HikariConfig config = new RuntimeConfiguration().configCenterHikariConfig(p);
+
+        assertEquals(2, config.getMaximumPoolSize());
+        assertEquals(1, config.getMinimumIdle());
+    }
 }

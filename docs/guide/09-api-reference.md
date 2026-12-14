@@ -281,7 +281,7 @@ yunxi:
 
 ### 工具调用方式
 
-注册后的 MCP 工具与普通工具一样，由 Agent 在对话过程中根据任务自主调用（工具名以服务器名前缀区分），客户端无需直接调用 MCP 接口，通过 Chat API 即可触发。
+注册后的 MCP 工具与普通工具一样，由 Agent 在对话过程中根据任务自主调用（工具按服务器名分组），客户端无需直接调用 MCP 接口，通过 Chat API 即可触发。注册项可选 `toolNamePrefix`，该前缀经框架原生 MCP 注册选项加在模型可见工具名上；空前缀沿用远端工具名，用于同名工具与内置工具或其他 MCP 工具共存时避免互相覆盖。
 
 ### 动态注册（运行时 REST API）
 
@@ -326,6 +326,7 @@ GET /api/mcp/servers
 | `env` | string | 环境变量（JSON） |
 | `timeout` | string | 连接超时（毫秒） |
 | `enabled` | boolean | 是否注入 Toolkit |
+| `toolNamePrefix` | string | 可选工具名前缀；空串表示使用远端工具名 |
 | `status` | string | 健康状态：`UP` / `DOWN`（由目录探活得出，无本地降级态） |
 
 **注册（或更新）一个服务器**
@@ -347,6 +348,7 @@ POST /api/mcp/servers?name=nutrition
 | `timeout` | int | 可选 | 连接超时（毫秒，默认 60000） |
 | `description` | string | 可选 | 服务器描述 |
 | `group` | string | 可选 | 工具组名（默认与 `name` 相同） |
+| `toolNamePrefix` | string | 可选 | 模型可见工具名前缀；未设置或空串沿用远端名 |
 
 SSE 模式示例：
 
@@ -375,57 +377,58 @@ DELETE /api/mcp/servers?name={name}
 
 ---
 
-## 在线创建 Agent（管理端）
+## 工作区规则（管理端）
 
-管理员从发布包定义模板派生在线 Agent 的受控管线：派生（DRAFT）→ 发布（门禁校验 + 版本固化）→ 回滚 / 摘除。能力段（权限 / 工具箱 / MCP / 沙箱 / 技能 / 子代理等）全部原样继承模板且**不接受任何 override**（结构上不可扩权）；可覆盖的只有展示名与职责描述，技能仅允许在模板白名单内裁剪。全部接口位于 `/v1/admin/runtime-agents`，受平台统一认证保护；全部操作发 `runtime_agent.*` 审计事件。
-
-安全不变量（派生与发布门禁各跑一次，违反即拒绝且不产生写入）：
-
-1. 权限模板（`permission`）必须显式声明；
-2. 工具白名单与黑名单不得交叉；
-3. MCP 订阅只引用已注册服务器（服务在派生后被注销的，下次发布 / 回滚被拒绝）；
-4. `execute` 放行须绑定真实沙箱；
-5. 管线启动须共享存储 + 审计齐备（缺一拒绝启动）。
-
-**从模板派生草稿**
+租户级工作区规则以配置中心 `agent_rule` kind 为唯一真相源，管理端维护入口为：
 
 ```http
-POST /v1/admin/runtime-agents/derive
-Content-Type: application/json
-
-{
-  "templateAgentId": "example-assistant",
-  "tenantId": "tenant-a",
-  "localName": "order-helper",
-  "displayName": "订单助手",
-  "description": "面向租户 A 的订单查询助手",
-  "skills": ["s1"],
-  "createdBy": "admin-1"
-}
+GET    /v1/admin/rules?tenantId=<tenant>
+POST   /v1/admin/rules
+PUT    /v1/admin/rules/{name}
+DELETE /v1/admin/rules/{name}?tenantId=<tenant>
 ```
 
-| 字段 | 必填 | 说明 |
-|------|------|------|
-| `templateAgentId` | 是 | 发布包模板 agentId（不得引用在线定义） |
-| `tenantId` | 是 | 所属租户 |
-| `localName` | 是 | 在线命名空间内的名字，最终 agentId 为 `runtime.<tenantId>.<localName>`（点分命名空间，tenantId 仅允许字母/数字/下划线/连字符，localName 额外允许点） |
-| `displayName` / `description` | 否 | 展示名 / 职责描述覆盖（缺省继承模板） |
-| `skills` | 否 | 技能白名单裁剪（仅模板为白名单模式时允许，且必须是模板子集） |
-| `createdBy` | 是 | 创建者统一身份（审计追溯） |
+请求体字段为 `tenantId` / `name` / `type` / `description` / `enabled` / `content`；`type` 取 `ALWAYS` / `ON_DEMAND` / `MANUAL`。租户须已登记，同名创建返回 409。只有 `ALWAYS` 且 `enabled=true` 的规则会在每次请求生成系统提示词时按名称排序追加为「工作区规则」段；`ON_DEMAND` / `MANUAL` 只登记不自动注入。运行时不缓存规则正文，禁用或删除后下一次请求即生效；写操作落 `rule.create` / `rule.update` / `rule.delete` 管理审计。
 
-**发布 / 回滚 / 摘除**
+## 租户技能管理（管理端）
+
+内置技能以只读条目展示，租户技能读写全部委托框架原生 `AgentSkillRepository` 的租户路由实现，平台不另存技能正文。仅当 `yunxi.skill.jdbc.enabled=true` 时装配以下入口：
 
 ```http
-POST /v1/admin/runtime-agents/{agentId}/publish        # DRAFT -> PUBLISHED，版本置 1，固化历史行
-POST /v1/admin/runtime-agents/{agentId}/rollback/{vN}  # 回滚到历史版本（历史只追加、不改写）
-DELETE /v1/admin/runtime-agents/{agentId}              # 摘除（head 与全部版本历史一并删除）
-GET  /v1/admin/runtime-agents                          # 全部在线定义
-GET  /v1/admin/runtime-agents/{agentId}/versions       # 版本历史（按版本号升序）
+GET    /v1/admin/skills?tenantId=<tenant>
+POST   /v1/admin/skills
+PUT    /v1/admin/skills/{name}
+DELETE /v1/admin/skills/{name}?tenantId=<tenant>
 ```
 
-发布 / 回滚请求体为可选 `{"operator": "...", "note": "..."}`。发布与本实例即时重建（单 Agent 精确重建）；其余实例经配置中心广播失效达成最终一致。
+请求体字段为 `tenantId` / `name` / `description` / `content`；租户须已登记，同名创建返回 409，内置技能不可修改。写操作落 `skill.create` / `skill.update` / `skill.delete` 管理审计。
 
-**读侧与灰度**：仅 `PUBLISHED` 状态的定义进入装配；DRAFT 不进装配，ARCHIVED / 摘除随下次全量装配移除。灰度分发复用既有租户 → Agent 分配：在线定义不进入分配即对该租户不可见，进入即放量。在线定义读取失败 fail-open（只装配发布包定义，不拖垮既有 Agent）。
+## 自定义 Agent（管理端）
+
+自定义 Agent 使用独立 `custom.<tenantId>.<localName>` 命名空间，与发布包定义物理隔离；只有 `PUBLISHED` 状态进入运行时装配。管理端支持完整 YAML 草稿与版本生命周期：
+
+管理控制台「工作区配置」页的新建/编辑对话框提供内置模板（通用只读 / 文档处理 / 代码执行 Docker 沙箱 / MCP 集成）与 MCP 订阅、允许工具、摘除工具多选控件，表单修改自动写回 YAML；工具候选来自 `GET /v1/admin/tool-catalog`（运行中 Agent 真实工具目录，含工具名与展示名），展示名按「内置映射 → 目录 title → 英文名」回退：MCP 工具在服务器 tool 声明中提供 title 即显示该名称，无需改动前端；目录不可用时仍可手输。
+
+```http
+POST   /v1/admin/custom-agents                         # 保存草稿，不改动运行时
+POST   /v1/admin/custom-agents/{agentId}/publish       # 发布并精确重建本实例目标 Agent
+POST   /v1/admin/custom-agents/{agentId}/rollback/{vN} # 回滚并精确重建
+GET    /v1/admin/custom-agents?tenantId=<tenant>
+GET    /v1/admin/custom-agents/{agentId}/definition
+GET    /v1/admin/custom-agents/{agentId}/versions
+DELETE /v1/admin/custom-agents/{agentId}               # 摘除定义与版本历史
+```
+
+保存请求体为 `tenantId` / `localName` / `yaml`；发布、回滚与摘除请求体可选 `operator` / `note`，操作者以认证主体为准。所有操作落 `custom_agent.*` 管理审计；发布与回滚经平台发布门禁校验，其他实例经配置中心广播最终一致。
+
+## 工作区与部署配置（管理端）
+
+```http
+GET /v1/admin/workspace-config/capabilities  # 当前部署是否启用可写租户技能后端
+GET /v1/admin/bootstrap-config               # 只读展示引导期配置
+```
+
+部署配置端点分组返回数据库连接、Redis 连接、身份模式与部署形态的当前生效值及来源，口令 / 密钥类字段只回显是否已设置或掩码，不返回明文。这类配置属引导期依赖，不支持管理端热改；修改须落在环境变量或 `config/*.yml` 并重启生效。
 
 ## 管理员账号（管理端）
 
@@ -460,6 +463,30 @@ POST /v1/admin/durable/{sessionId}/threads/{threadId}/turns/{turnId}/interaction
 
 - 待审查询返回定位键（sessionId/threadId/turnId）、等待条件与 pending 交互清单（`interactionId` / `kind` / `status` / `call`）；automatic 与已应答交互被过滤。提供 `sessionId` 时只枚举该会话（大会话量租户建议收窄查询）。
 - 裁决提交请求体 `{"requestId": "resp-1", "approved": true}`（confirmation 交互要求 boolean）。`requestId` 为幂等键，重试沿用原值；重复裁决、已应答或 Worker 托管的交互由框架拒绝（409/400/404 语义映射）。裁决值原样透传框架，拒绝与恢复语义由框架权限引擎保证；每次提交（含拒绝）落管理审计 `durable.interaction.respond`。
+
+### 灰度切流（管理端）
+
+人工决定哪些租户走 Durable 执行内核（Durable 未启用时端点返回 404）。唯一真相源是配置中心片段 `durable_cutover`，`config/*.yml` 的 `yunxi.durable.cutover-all` / `cutover-tenants` 仅作首启种子；写入后经失效广播驱动全部实例热生效，无需重启，并落管理审计 `durable.cutover.change`：
+
+```http
+GET  /v1/admin/durable/cutover                 # {"effective":{"allTenants":bool,"tenantIds":[]},"configured":{...},"source":"fragment|fallback"}
+PUT  /v1/admin/durable/cutover
+Content-Type: application/json
+
+{"allTenants": false, "tenantIds": ["tenant-a", "tenant-b"]}
+```
+
+`allTenants=true` 时全部租户走 Durable，`tenantIds` 应提交空数组；`allTenants=false` 时仅显式名单生效，名单为空或字段缺失返回 400。片段重载失败时沿用当前策略（fail-open），不静默全量切换。管理控制台「灰度切流」页调用同一端点，并只呈现真实指标 / 审计 / 轨迹供人工判定，不计算晋级评分、不自动切换。
+
+### 模型 Provider 白名单（只读）
+
+目录条目的 `provider` 只能引用启动期固定的白名单 id（框架 ServiceLoader 发现的 `ModelProvider` 实现 + `openai-compatible`）。HTTP 面提交工厂类名 / 反射加载 / 未登记 id 一律 400 拒绝，无法从管理端扩充工厂：
+
+```http
+GET /v1/admin/model-catalog/providers   # {"allowedProviderIds":[...],"spiProviderIds":[...]}
+```
+
+管理控制台「模型目录」页只读展示该白名单，OpenAI 兼容自定义端点通道保持不变。
 
 ## 错误码
 

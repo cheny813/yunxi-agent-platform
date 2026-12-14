@@ -33,8 +33,8 @@ import org.springframework.core.io.support.ResourcePatternResolver;
  *       热加载，形成无意义的重建风暴。</li>
  * </ul>
  * 只在配置中心<b>缺失</b>该 agentId 时导入；存在但不属于发布包管辖的 agentId 一律不动
- * （在线创建定义走独立存储类别与 {@code runtime:} 命名空间，发布包覆盖语义物理上触及不到，
- * 见 {@link RuntimeAgentCatalog}）；同名冲突以发布包为准（见 {@code docs/guide/07-development.md}）。
+ * （自定义 Agent 走独立存储类别与 {@code custom.} 命名空间，发布包覆盖语义物理上触及不到）；
+ * 同名冲突以发布包为准（见 {@code docs/guide/07-development.md}）。
  *
  * <p>加载后的定义存于 {@link ConfigCenter}（全平台统一 Agent 定义真相源，支持运行时热加载与多实例共享），
  * 由应用平面 {@code AgentProvisioner}（依赖本组件以确保先加载）在启动期桥接为运行时装配并注册进框架协议层 registry。</p>
@@ -150,21 +150,24 @@ public class AgentDefinitionLoader {
     /**
      * 返回配置中心已登记的全部 AgentSpec（定义平面运行时真相源）。
      *
-     * <p>两个来源合并：发布包定义（{@code agent_spec} 类别）与在线创建定义（{@code runtime_agent}
-     * 类别中 PUBLISHED 状态；DRAFT / ARCHIVED 不进入装配）。在线定义读取失败时 fail-open：
-     * 记 WARN 后只返回发布包部分——在线定义不可用不得拖垮发布包 Agent 的装配。</p>
+     * <p>两个来源合并：发布包定义（{@code agent_spec} 类别）与自定义 Agent（仅 PUBLISHED
+     * 状态进入装配）。自定义定义读取失败时 fail-open：记 WARN 后只返回发布包部分——
+     * 自定义定义不可用不得拖垮发布包 Agent 的装配。</p>
      */
     public Collection<AgentSpec> loadAllSpecs() {
         Collection<AgentSpec> published = configCenter.listAgentSpecs();
         List<AgentSpec> all = new ArrayList<>(published);
         try {
-            for (io.yunxi.definition.RuntimeAgentDefinition runtime : configCenter.listRuntimeAgents()) {
-                if (runtime.status() == io.yunxi.definition.RuntimeAgentDefinition.Status.PUBLISHED) {
-                    all.add(runtime.spec());
+            for (io.yunxi.definition.Tenant tenant : configCenter.listTenants()) {
+                for (io.yunxi.definition.CustomAgentDefinition custom
+                        : configCenter.listCustomAgents(tenant.tenantId())) {
+                    if (custom.status() == io.yunxi.definition.CustomAgentDefinition.Status.PUBLISHED) {
+                        all.add(custom.spec());
+                    }
                 }
             }
         } catch (RuntimeException e) {
-            log.warning("读取在线创建定义失败，fail-open 仅装配发布包定义: " + e.getMessage());
+            log.warning("读取自定义 Agent 定义失败，fail-open 仅装配发布包定义: " + e.getMessage());
         }
         return List.copyOf(all);
     }
@@ -172,7 +175,7 @@ public class AgentDefinitionLoader {
     /**
      * 按 agentId 精确读取单个 AgentSpec（定义平面运行时真相源）。
      * 供跨实例事件驱动的单 Agent 重建使用：只重布目标 Agent，不做全量 loadAllSpecs。
-     * 先查发布包定义（裸名），再查在线定义（{@code runtime:} 命名空间，仅 PUBLISHED）。
+     * 先查发布包定义（裸名），再查自定义定义（{@code custom.} 命名空间，仅 PUBLISHED）。
      *
      * @return 存在的定义；不存在返回 Optional.empty()
      */
@@ -183,9 +186,9 @@ public class AgentDefinitionLoader {
         if (configCenter.containsAgentSpec(agentId)) {
             return java.util.Optional.of(configCenter.getAgentSpec(agentId));
         }
-        return configCenter.findRuntimeAgent(agentId)
-                .filter(d -> d.status() == io.yunxi.definition.RuntimeAgentDefinition.Status.PUBLISHED)
-                .map(io.yunxi.definition.RuntimeAgentDefinition::spec);
+        return configCenter.findCustomAgent(agentId)
+                .filter(d -> d.status() == io.yunxi.definition.CustomAgentDefinition.Status.PUBLISHED)
+                .map(io.yunxi.definition.CustomAgentDefinition::spec);
     }
 
     /**

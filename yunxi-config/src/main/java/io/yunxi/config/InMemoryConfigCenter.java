@@ -1,9 +1,11 @@
 package io.yunxi.config;
 
 import io.yunxi.definition.AgentPermissionRuleset;
+import io.yunxi.definition.AgentRule;
 import io.yunxi.definition.AgentSpec;
 import io.yunxi.definition.CallerPolicy;
-import io.yunxi.definition.CapabilityFragment;
+import io.yunxi.definition.CustomAgentDefinition;
+import io.yunxi.definition.CustomAgentVersion;
 import io.yunxi.definition.IdentityLink;
 import io.yunxi.definition.ApplicationCredential;
 import io.yunxi.definition.RegisteredApplication;
@@ -50,14 +52,12 @@ public class InMemoryConfigCenter implements ConfigCenter {
     /** 租户模型绑定表：key=tenantId（即 binding.itemId()），value=绑定。 */
     private final Map<String, io.yunxi.definition.ModelBinding> modelBindings =
             new ConcurrentHashMap<>();
-    /** 在线定义 head 行表：key=在线 agentId，value=定义 head 行（与发布包 agentSpecs 物理隔离）。 */
-    private final Map<String, io.yunxi.definition.RuntimeAgentDefinition> runtimeAgents =
-            new ConcurrentHashMap<>();
-    /** 在线定义版本历史表：key=agentId:vN（即 version.itemId()），value=版本行（只追加、不覆盖）。 */
-    private final Map<String, io.yunxi.definition.RuntimeAgentVersion> runtimeAgentVersions =
-            new ConcurrentHashMap<>();
-    /** 能力片段表：key=tenantId:fragmentId:vN，value=不可变片段版本。 */
-    private final Map<String, CapabilityFragment> capabilityFragments = new ConcurrentHashMap<>();
+    /** 工作区规则表：key=tenantId:name（即 rule.itemId()），value=规则记录。 */
+    private final Map<String, AgentRule> agentRules = new ConcurrentHashMap<>();
+    /** 自定义 Agent head 表：key=agentId，value=定义 head 行。 */
+    private final Map<String, CustomAgentDefinition> customAgents = new ConcurrentHashMap<>();
+    /** 自定义 Agent 版本历史表：key=agentId:vN，value=不可变版本行。 */
+    private final Map<String, CustomAgentVersion> customAgentVersions = new ConcurrentHashMap<>();
     /** 配置片段结构校验器，写入片段表前调用。 */
     private final FragmentValidator validator;
     /** 全局唯一的租户 → Agent 分配快照；volatile 保证写入对读线程即时可见，初始为空分配。 */
@@ -387,73 +387,76 @@ public class InMemoryConfigCenter implements ConfigCenter {
         permissionRulesets.remove(agentId);
     }
 
-    /** 注册（覆盖）在线创建 Agent 定义 head 行（按 agentId 覆盖，最新胜出）。 */
+    /** 注册（覆盖）工作区规则（按复合键覆盖，最新胜出）。 */
     @Override
-    public void registerRuntimeAgent(io.yunxi.definition.RuntimeAgentDefinition definition) {
-        runtimeAgents.put(definition.agentId(), definition);
+    public void registerAgentRule(AgentRule rule) {
+        agentRules.put(rule.itemId(), rule);
     }
 
-    /** 按在线 agentId 读取定义 head 行；未知返回 empty。 */
+    /** 按租户 + 名称读取规则；未知返回 empty。 */
     @Override
-    public Optional<io.yunxi.definition.RuntimeAgentDefinition> findRuntimeAgent(String agentId) {
-        return Optional.ofNullable(runtimeAgents.get(agentId));
+    public Optional<AgentRule> findAgentRule(String tenantId, String name) {
+        return Optional.ofNullable(agentRules.get(tenantId + ":" + name));
     }
 
-    /** 返回全部在线定义 head 行（不可变快照）。 */
+    /** 返回指定租户下的全部规则（按名称排序）。 */
     @Override
-    public List<io.yunxi.definition.RuntimeAgentDefinition> listRuntimeAgents() {
-        return List.copyOf(runtimeAgents.values());
+    public List<AgentRule> listAgentRules(String tenantId) {
+        return agentRules.values().stream()
+                .filter(rule -> rule.tenantId().equals(tenantId))
+                .sorted(java.util.Comparator.comparing(AgentRule::name))
+                .toList();
     }
 
-    /** 按在线 agentId 移除 head 行与全部版本历史（若存在）。 */
+    /** 按租户 + 名称移除规则（若存在）。 */
     @Override
-    public void removeRuntimeAgent(String agentId) {
-        runtimeAgents.remove(agentId);
-        runtimeAgentVersions.keySet().removeIf(id -> id.startsWith(agentId + ":v"));
+    public void removeAgentRule(String tenantId, String name) {
+        agentRules.remove(tenantId + ":" + name);
     }
 
-    /** 追加在线定义版本历史行（同版本号重复写入抛 IllegalArgumentException，历史只追加）。 */
+    /** 注册（覆盖）自定义 Agent head 行（按 agentId 覆盖，最新胜出）。 */
     @Override
-    public void registerRuntimeAgentVersion(io.yunxi.definition.RuntimeAgentVersion version) {
-        if (runtimeAgentVersions.putIfAbsent(version.itemId(), version) != null) {
-            throw new IllegalArgumentException("版本历史行已存在（只追加，不覆盖）: " + version.itemId());
+    public void registerCustomAgent(CustomAgentDefinition definition) {
+        customAgents.put(definition.agentId(), definition);
+    }
+
+    /** 按 agentId 读取自定义 Agent head 行；未知返回 empty。 */
+    @Override
+    public Optional<CustomAgentDefinition> findCustomAgent(String agentId) {
+        return Optional.ofNullable(customAgents.get(agentId));
+    }
+
+    /** 返回指定租户下的全部自定义 Agent head 行（按 agentId 排序）。 */
+    @Override
+    public List<CustomAgentDefinition> listCustomAgents(String tenantId) {
+        return customAgents.values().stream()
+                .filter(definition -> definition.tenantId().equals(tenantId))
+                .sorted(java.util.Comparator.comparing(CustomAgentDefinition::agentId))
+                .toList();
+    }
+
+    /** 移除自定义 Agent head 行与全部版本历史。 */
+    @Override
+    public void removeCustomAgent(String agentId) {
+        customAgents.remove(agentId);
+        customAgentVersions.keySet().removeIf(id -> id.startsWith(agentId + ":v"));
+    }
+
+    /** 追加自定义 Agent 版本历史行；同键不同内容拒绝。 */
+    @Override
+    public void registerCustomAgentVersion(CustomAgentVersion version) {
+        CustomAgentVersion prior = customAgentVersions.putIfAbsent(version.itemId(), version);
+        if (prior != null && !prior.equals(version)) {
+            throw new IllegalArgumentException("自定义 Agent 版本内容不可变（同版本内容不同）: " + version.itemId());
         }
     }
 
-    /** 返回指定在线 agentId 的全部版本历史行（按版本号升序，不可变快照）。 */
+    /** 返回指定自定义 Agent 的全部版本行（按版本号升序）。 */
     @Override
-    public List<io.yunxi.definition.RuntimeAgentVersion> listRuntimeAgentVersions(String agentId) {
-        return runtimeAgentVersions.values().stream()
-                .filter(v -> v.agentId().equals(agentId))
-                .sorted(java.util.Comparator.comparingInt(io.yunxi.definition.RuntimeAgentVersion::version))
-                .collect(java.util.stream.Collectors.toUnmodifiableList());
-    }
-
-    /** 写入不可变能力片段版本；同键同内容幂等，同键不同内容拒绝。 */
-    @Override
-    public void registerCapabilityFragment(CapabilityFragment fragment) {
-        CapabilityFragment prior = capabilityFragments.putIfAbsent(fragment.itemId(), fragment);
-        if (prior != null && !prior.equals(fragment)) {
-            throw new IllegalArgumentException("capability_fragment 版本内容不可变（同版本内容不同）: "
-                    + fragment.itemId());
-        }
-    }
-
-    /** 按租户 + 片段标识 + 版本读取能力片段；未知返回 empty。 */
-    @Override
-    public Optional<CapabilityFragment> findCapabilityFragment(String tenantId, String fragmentId, int version) {
-        String tenant = tenantId == null ? "" : tenantId;
-        String id = fragmentId == null ? "" : fragmentId;
-        return Optional.ofNullable(capabilityFragments.get(tenant + ":" + id + ":v" + version));
-    }
-
-    /** 返回指定租户下的全部能力片段版本（按片段标识与版本号排序）。 */
-    @Override
-    public List<CapabilityFragment> listCapabilityFragments(String tenantId) {
-        return capabilityFragments.values().stream()
-                .filter(fragment -> fragment.tenantId().equals(tenantId))
-                .sorted(java.util.Comparator.comparing(CapabilityFragment::fragmentId)
-                        .thenComparingInt(CapabilityFragment::version))
-                .collect(java.util.stream.Collectors.toUnmodifiableList());
+    public List<CustomAgentVersion> listCustomAgentVersions(String agentId) {
+        return customAgentVersions.values().stream()
+                .filter(version -> version.agentId().equals(agentId))
+                .sorted(java.util.Comparator.comparingInt(CustomAgentVersion::version))
+                .toList();
     }
 }

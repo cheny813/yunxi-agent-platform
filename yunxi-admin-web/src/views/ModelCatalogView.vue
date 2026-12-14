@@ -2,11 +2,12 @@
 import { computed, onMounted, shallowRef } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { adminApi } from '../api/client'
-import type { ModelCatalogView, ModelProbeResult, ModelCatalogUpsertRequest } from '../api/types'
+import type { ModelCatalogView, ModelProbeResult, ModelCatalogUpsertRequest, ModelProviderWhitelistView } from '../api/types'
 
 /** 模型目录管理：目录 CRUD + 连通性测试（真实最小调用）+ 掩码展示（响应绝不含明文 key）。 */
 
 const entries = shallowRef<ModelCatalogView[]>([])
+const providers = shallowRef<ModelProviderWhitelistView | null>(null)
 const pending = shallowRef(false)
 const error = shallowRef<string | null>(null)
 
@@ -51,7 +52,12 @@ async function reload() {
   pending.value = true
   error.value = null
   try {
-    entries.value = await adminApi.modelCatalog.list()
+    const [catalog, whitelist] = await Promise.all([
+      adminApi.modelCatalog.list(),
+      adminApi.modelCatalog.providers(),
+    ])
+    entries.value = catalog
+    providers.value = whitelist
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : String(cause)
   } finally {
@@ -88,7 +94,7 @@ function openEdit(row: ModelCatalogView) {
 
 function validate(formValue: ModelCatalogUpsertRequest): string | null {
   if (!formValue.logicalName.trim()) return '逻辑名必填'
-  if (!/[A-Za-z0-9._-]+/.test(formValue.logicalName)) return '逻辑名仅允许字母/数字/点/下划线/连字符'
+  if (!/^[A-Za-z0-9._-]+$/.test(formValue.logicalName)) return '逻辑名仅允许字母/数字/点/下划线/连字符'
   if (!formValue.modelName.trim()) return '模型名必填'
   // openai-compatible 是自定义条目标记：运行期翻译为组合身份（显式端点+密钥随身份走）。
   // 环境变量来源条目按 provider:model 直传框架，须使用框架已注册的 provider（如 openai）。
@@ -181,6 +187,17 @@ async function onRemove(row: ModelCatalogView) {
     </p>
 
     <el-alert v-if="error" :title="error" type="error" show-icon class="alert" />
+
+    <div v-if="providers" class="provider-panel">
+      <span class="provider-title">可用 Provider（启动期白名单，只读）</span>
+      <div class="provider-tags">
+        <el-tag v-for="id in providers.allowedProviderIds" :key="id" size="small" effect="plain" class="provider-tag">
+          {{ id }}
+        </el-tag>
+        <span v-if="!providers.allowedProviderIds.length" class="muted">暂无可用 Provider</span>
+      </div>
+      <span class="provider-hint">目录条目的 Provider 只能引用上述 id；HTTP 提交类名 / 反射加载 / 未知 id 会被服务端拒绝。SPI 来源：{{ providers.spiProviderIds.join('、') || '无' }}。</span>
+    </div>
 
     <el-empty v-if="!hasEntries && !pending" description="尚无模型目录条目" />
 
@@ -300,6 +317,11 @@ async function onRemove(row: ModelCatalogView) {
 
 <style scoped>
 .muted { color: var(--yunxi-muted); }
+.provider-panel { margin-bottom: 16px; padding: 12px 14px; border: 1px solid var(--yunxi-line); border-radius: var(--yunxi-radius); background: var(--yunxi-surface); }
+.provider-title { display: block; font-size: 13px; font-weight: 600; margin-bottom: 8px; }
+.provider-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.provider-tag { font-family: ui-monospace, monospace; }
+.provider-hint { color: var(--yunxi-muted); font-size: 12px; }
 .probe-result { margin-bottom: 8px; }
 .probe-hint { color: var(--yunxi-muted); font-size: 12px; margin: 0 0 8px; }
 </style>

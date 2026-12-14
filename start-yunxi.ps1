@@ -64,12 +64,23 @@ function Stop-ProcessByPort {
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 Set-Location $scriptDir
 
-# 大模型密钥：本脚本是本地 dev 启动器，固定内置一个 dev key，并强制以进程级变量写入，
-# 不读取任何预置于系统/用户/会话作用域的旧值，避免机器上残留的旧值劫持发往模型服务的 key。
-# 如需临时切换模型 key，通过脚本参数 -DashscopeKey 显式传入（变量传递，不落地、不持久化），
-# 而非设置系统环境变量。生产部署不通过此脚本启动，应通过网关/环境变量显式设置真实 key。
-# 安全提示：真实密钥写入脚本后请勿提交含密钥的版本；泄露请立即在 DashScope 控制台吊销并更换。
-$DevDashscopeKey = 'sk-dccb07672a39e15d5'
+# 大模型密钥：本脚本随仓库发布，不得携带任何真实密钥。密钥来源（按优先级）：
+#   1. 脚本参数 -DashscopeKey 显式传入（变量传递，不落地、不持久化）；
+#   2. 仓库根 local-dev-secrets.ps1（gitignored，本地自行创建：
+#        $DevDashscopeKey = '<your-dashscope-api-key>'）；
+#   3. 以上均缺失时拒绝启动——判定端点（remote-systemone 模式）无合法降级，缺 key 后端必然启动失败。
+# 强制以进程级变量写入，不读取任何预置于系统/用户/会话作用域的旧值，
+# 避免机器上残留的旧值劫持发往模型服务的 key。
+# 安全提示：真实密钥只写在 gitignored 的本地文件中；泄露请立即在 DashScope 控制台吊销并更换。
+$localSecretsPath = Join-Path $scriptDir 'local-dev-secrets.ps1'
+$DevDashscopeKey = ''
+if (Test-Path $localSecretsPath) {
+    . $localSecretsPath
+}
+if (-not $DashscopeKey -and -not $DevDashscopeKey) {
+    Write-Error "缺少模型密钥：请以 -DashscopeKey 传入，或在仓库根创建 local-dev-secrets.ps1（gitignored）并写入 `$DevDashscopeKey = '<your-dashscope-api-key>'。真实密钥不得写入任何随仓库发布的文件；泄露请立即在 DashScope 控制台吊销并更换。"
+    exit 1
+}
 # 仅在本进程内写入，作为子进程（后端 JVM）的环境变量传递给模型服务；仅在本次启动进程内生效，不持久化。
 $env:DASHSCOPE_API_KEY = if ($DashscopeKey) { $DashscopeKey } else { $DevDashscopeKey }
 # OpenAI 兼容 provider：DashScope 新版模型（qwen4-max 等）只暴露兼容端点，

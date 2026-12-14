@@ -7,3 +7,10 @@ yunxi:
       # 构建期冻结为静态快照（框架原生 disableDynamicSkills），不再逐调用重载，
       # 适用于技能集稳定的部署形态。
       enabled: ${YUNXI_SKILL_DYNAMIC_ENABLED:true}
+    jdbc:
+      # 可写技能后端默认开启：经框架原生 JdbcAgentSkillRepository 提供租户隔离的版本化技能读写。
+      # 连接参数复用平台 PostgreSQL，不复制凭证；设为 false 时退回仅文件系统技能仓。
+      enabled: ${YUNXI_SKILL_JDBC_ENABLED:true}
+      url: ${POSTGRES_JDBC_URL:jdbc:postgresql://localhost:5432/yunxi_agent_platform}
+      username: ${POSTGRES_USER:postgres}
+      password: ${POSTGRES_PASSWORD:postgres}

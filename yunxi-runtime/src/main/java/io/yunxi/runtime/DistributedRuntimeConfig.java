@@ -30,4 +30,15 @@ public interface DistributedRuntimeConfig {
     default SandboxExecutionGuard sandboxExecutionGuard() {
         return SandboxExecutionGuard.noop();
     }
+
+    /**
+     * 沙箱执行并发守卫（带上限）：同一隔离键允许 {@code maxPermits} 个并发持有者，第 N+1 个阻塞。
+     *
+     * <p>缺省委托 {@link #sandboxExecutionGuard()}（互斥语义），由具体部署形态覆盖：standalone 用进程内
+     * 计数信号量，cluster 用 Redis 计数租约。{@code maxPermits} 来自 AgentSpec.sandbox.maxConcurrentSandboxes，
+     * 装配点未声明时按 1（串行化）传入。</p>
+     */
+    default SandboxExecutionGuard sandboxExecutionGuard(int maxPermits) {
+        return sandboxExecutionGuard();
+    }
 }

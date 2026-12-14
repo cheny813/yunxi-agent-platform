@@ -5,10 +5,11 @@ import { adminApi } from '../api/client'
 import { useTraces } from '../composables/useTraces'
 import { useTenants } from '../composables/useTenants'
 import TenantSelect from '../components/TenantSelect.vue'
+import PaginationBar from '../components/PaginationBar.vue'
 import { formatDateTime } from '../utils/format'
 import type { TraceRecord, TraceReplayEvent, TraceReplayResult } from '../api/types'
 
-const { items, pending, error, tenantId, userId, sessionId, reload, loadDetail } = useTraces()
+const { items, page, pageSize, hasNext, pending, error, tenantId, userId, sessionId, reload, goTo, resetToFirst, loadDetail } = useTraces()
 const { sorted: tenants } = useTenants()
 
 const detailOpen = shallowRef(false)
@@ -31,6 +32,9 @@ watch(
   },
   { immediate: true },
 )
+
+// 筛选条件变化后回第 1 页重查。
+watch([userId, sessionId], () => resetToFirst())
 
 async function openDetail(traceId: string) {
   detailPending.value = true
@@ -108,6 +112,14 @@ async function openReplay(traceId: string) {
         </template>
       </el-table-column>
     </el-table>
+    <PaginationBar
+      v-if="!needsTenant"
+      :page="page"
+      :page-size="pageSize"
+      :has-next="hasNext"
+      :pending="pending"
+      @change="goTo"
+    />
 
     <el-dialog draggable v-model="detailOpen" :title="`轨迹详情 · ${detail?.traceId ?? ''}`" width="760px">
       <el-descriptions v-if="detail" :column="2" border class="detail-desc">

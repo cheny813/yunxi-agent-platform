@@ -31,6 +31,8 @@ public class ConfigurableModelRoutingPolicy implements ModelRoutingPolicy {
     private final FineRankingScorer fineRankingScorer;
     /** 租户绑定解析器（可选）：非 null 时 route() 内绑定优先，未绑定回落静态路由（零行为变化）。 */
     private final TenantModelResolver tenantModelResolver;
+    /** defaults 提供者：管理端快照热更新时经此读当前值；缺省回落绑定配置。 */
+    private final java.util.function.Supplier<Map<String, String>> defaultsSupplier;
 
     /** 以默认规则式精排器构造策略。 */
     public ConfigurableModelRoutingPolicy(ModelProperties properties) {
@@ -45,9 +47,21 @@ public class ConfigurableModelRoutingPolicy implements ModelRoutingPolicy {
     /** 注入模型配置、精排器与租户绑定解析器，并在构造期做启动快速失败校验（defaults 类型一致 + Auto 候选池非空 + llm 远程拓扑）。 */
     public ConfigurableModelRoutingPolicy(ModelProperties properties, FineRankingScorer fineRankingScorer,
             TenantModelResolver tenantModelResolver) {
+        this(properties, fineRankingScorer, tenantModelResolver, properties::getDefaults);
+    }
+
+    /**
+     * 注入模型配置、精排器、租户绑定解析器与 defaults 提供者，并在构造期做启动快速失败校验
+     * （defaults 类型一致 + Auto 候选池非空 + llm 远程拓扑）。defaults 提供者供管理端快照热更新：
+     * {@link #resolveAuto} 的最终兜底读当前值而非构造期绑定。
+     */
+    public ConfigurableModelRoutingPolicy(ModelProperties properties, FineRankingScorer fineRankingScorer,
+            TenantModelResolver tenantModelResolver,
+            java.util.function.Supplier<Map<String, String>> defaultsSupplier) {
         this.properties = properties;
         this.fineRankingScorer = fineRankingScorer;
         this.tenantModelResolver = tenantModelResolver;
+        this.defaultsSupplier = java.util.Objects.requireNonNull(defaultsSupplier, "defaultsSupplier");
         validateDefaultsTypeConsistency();
         validateAutoCandidatePool();
         validateLlmRemoteTopology();
@@ -166,7 +180,7 @@ public class ConfigurableModelRoutingPolicy implements ModelRoutingPolicy {
             }
         }
         if (candidates.isEmpty()) {
-            return new RoutedModel(toFrameworkId(properties.getDefaults().get("llm")), List.of(), false);
+            return new RoutedModel(toFrameworkId(defaultsSupplier.get().get("llm")), List.of(), false);
         }
         candidates.sort(this::compareByCost);
         // 精排层（可选）：规则式之上用本地决策模型对候选二次排序；未启用或失败时沿用规则式结果。

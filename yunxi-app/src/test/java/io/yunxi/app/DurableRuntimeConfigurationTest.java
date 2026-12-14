@@ -34,6 +34,8 @@ class DurableRuntimeConfigurationTest {
                         () -> org.mockito.Mockito.mock(io.yunxi.runtime.AgentConfigurer.class))
                 .withBean(DefaultExecutionFacade.class,
                         () -> org.mockito.Mockito.mock(DefaultExecutionFacade.class))
+                // 切流片段持有者/装载器依赖配置平面；用内存实现，片段缺省时装载器回落 yml 种子。
+                .withBean(io.yunxi.config.ConfigCenter.class, io.yunxi.config.InMemoryConfigCenter::new)
                 .withBean(TenantConfig.class, () -> TenantConfig.DISABLED)
                 .withBean(io.yunxi.observability.MetricRegistry.class,
                         () -> new io.yunxi.observability.MetricRegistry() {
