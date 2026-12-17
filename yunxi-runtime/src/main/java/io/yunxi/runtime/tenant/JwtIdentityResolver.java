@@ -43,6 +43,10 @@ public final class JwtIdentityResolver implements TenantIdentityResolver {
     private static final String CLAIM_SUB = "sub";
     /** 调用方应用 claim 名。 */
     private static final String CLAIM_AZP = "azp";
+    /** 机构 scope claim 名。 */
+    private static final String CLAIM_ORG_ID = "org_id";
+    /** 站点 scope claim 名。 */
+    private static final String CLAIM_SITE_ID = "site_id";
 
     /** 验签公钥解析器，按 JWT kid 动态选 key。 */
     private final PublicKeyResolver keyResolver;
@@ -104,7 +108,10 @@ public final class JwtIdentityResolver implements TenantIdentityResolver {
                 return Optional.empty();
             }
             String appId = stringClaim(claims, CLAIM_AZP);
-            return Optional.of(new CallIdentity(tenantId, userId, appId == null ? "" : appId));
+            String orgId = stringClaim(claims, CLAIM_ORG_ID);
+            String siteId = stringClaim(claims, CLAIM_SITE_ID);
+            return Optional.of(new CallIdentity(tenantId, userId, appId == null ? "" : appId,
+                    orgId == null ? "" : orgId, siteId == null ? "" : siteId));
         } catch (Exception e) {
             log.debug("[身份] JWT 解析失败: {}", e.getMessage());
             return Optional.empty();

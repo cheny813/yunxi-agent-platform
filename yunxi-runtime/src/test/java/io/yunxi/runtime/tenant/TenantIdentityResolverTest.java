@@ -31,6 +31,30 @@ class TenantIdentityResolverTest {
     }
 
     @Test
+    void resolvesScopeHeaders_inDevMode() {
+        Optional<CallIdentity> identity = resolver.resolve(Map.of(
+                HeaderIdentityResolver.HEADER_TENANT_ID, "t1",
+                HeaderIdentityResolver.HEADER_USER_ID, "u-42",
+                HeaderIdentityResolver.HEADER_ORG_ID, "org-1",
+                HeaderIdentityResolver.HEADER_SITE_ID, "site-2"));
+
+        assertTrue(identity.isPresent());
+        assertEquals("org-1", identity.orElseThrow().orgId());
+        assertEquals("site-2", identity.orElseThrow().siteId());
+    }
+
+    @Test
+    void missingScopeHeaders_defaultEmpty() {
+        Optional<CallIdentity> identity = resolver.resolve(Map.of(
+                HeaderIdentityResolver.HEADER_TENANT_ID, "t1",
+                HeaderIdentityResolver.HEADER_USER_ID, "u-42"));
+
+        assertTrue(identity.isPresent());
+        assertEquals("", identity.orElseThrow().orgId());
+        assertEquals("", identity.orElseThrow().siteId());
+    }
+
+    @Test
     void missingTenantHeader_returnsEmpty() {
         Optional<CallIdentity> identity = resolver.resolve(Map.of(
                 HeaderIdentityResolver.HEADER_USER_ID, "u-42"));

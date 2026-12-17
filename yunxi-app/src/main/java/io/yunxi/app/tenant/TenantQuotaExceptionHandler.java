@@ -33,6 +33,9 @@ public class TenantQuotaExceptionHandler {
         body.put("tenant", e.getTenantId());
         body.put("type", e.getType().name());
         body.put("limit", e.getLimit());
+        if (e.getScopeId() != null && !e.getScopeId().isEmpty()) {
+            body.put("scopeId", e.getScopeId());
+        }
         return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).body(body);
     }
 }

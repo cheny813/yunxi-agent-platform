@@ -53,6 +53,13 @@ import io.yunxi.app.shard.AgentForwardingRouter;
 import io.yunxi.app.shard.AllOwnsShardResolver;
 import io.yunxi.ingress.ShardForwarder;
 import io.yunxi.app.tenant.TenantQuotaMiddleware;
+import io.yunxi.app.billing.UsageLedgerMiddleware;
+import io.yunxi.app.billing.UsageLedgerStore;
+import io.yunxi.app.identity.CallIdentityObservationMiddleware;
+import io.yunxi.app.identity.IdentityCatalogStore;
+import io.yunxi.app.billing.BillingStore;
+import io.yunxi.app.billing.PriceService;
+import io.yunxi.app.billing.BillService;
 import io.yunxi.runtime.tenant.HeaderTenantResolver;
 import io.yunxi.runtime.tenant.TenantConfig;
 import io.yunxi.runtime.tenant.TenantLifecycleService;
@@ -526,6 +533,8 @@ public class RuntimeConfiguration {
     public List<MiddlewareBase> protocolAgnosticMiddlewares(
             AuditSink auditSink, MetricRegistry metricRegistry, ModelRoutingPolicy modelRoutingPolicy,
             SessionToolGroupRegistry sessionToolGroupRegistry, TenantQuotaMiddleware tenantQuotaMiddleware,
+            UsageLedgerMiddleware usageLedgerMiddleware,
+            CallIdentityObservationMiddleware callIdentityObservationMiddleware,
             io.yunxi.runtime.middleware.ResilienceState resilienceState,
             io.yunxi.runtime.middleware.ResilienceThresholdsHolder resilienceThresholdsHolder,
             TenantAccessGuard tenantAccessGuard,
@@ -539,6 +548,12 @@ public class RuntimeConfiguration {
         OpenTelemetry ingestOtel = traceIngestOpenTelemetry.getIfAvailable();
         List<MiddlewareBase> middlewares = new ArrayList<>(List.of(
                 tenantQuotaMiddleware,
+                // 用量账本（order=99，常驻）：独立于配额配置，所有协议统一在模型调用结束落账本；
+                // 配了价目但未配配额的租户同样产生账本行，计费真相源不依赖配额闸门。
+                usageLedgerMiddleware,
+                // 调用身份观测（order=98，入口即观测）：所有协议在 Agent 入口快照身份 upsert 观测行，
+                // 覆盖无模型调用的请求；自报展示名只入观测表与下拉，不参与配额/计费/身份判定。
+                callIdentityObservationMiddleware,
                 // 租户准入闸门（order=150，配额之外 / 韧性之内，越大越外层）：所有协议统一做租户状态 +
                 // Agent 分配越权拦截，取代四协议入口散点断言；身份由入口订阅链绑定。
                 new io.yunxi.app.tenant.TenantAccessMiddleware(tenantAccessGuard),
@@ -988,8 +1003,67 @@ public class RuntimeConfiguration {
      */
     @Bean
     public TenantQuotaMiddleware tenantQuotaMiddleware(ConfigCenter configCenter,
-            ObjectProvider<StringRedisTemplate> redisTemplateProvider) {
-        return new TenantQuotaMiddleware(configCenter, redisTemplateProvider);
+            ObjectProvider<StringRedisTemplate> redisTemplateProvider,
+            ObjectProvider<PriceService> priceServiceProvider) {
+        return new TenantQuotaMiddleware(configCenter, redisTemplateProvider, priceServiceProvider);
+    }
+
+    /**
+     * 用量账本存储：append-only 写入与账期查询，计费唯一真相源（PostgreSQL，与 ConfigCenter 同库同拓扑）。
+     */
+    @Bean
+    public UsageLedgerStore usageLedgerStore(
+            @org.springframework.beans.factory.annotation.Qualifier("configCenterDataSource")
+            javax.sql.DataSource dataSource,
+            ConfigCenterPostgresProperties postgresProps) {
+        return new UsageLedgerStore(dataSource, postgresProps.getTablePrefix());
+    }
+
+    /** 价目与账单存储：价目版本表与账单/账单行的读写（PostgreSQL，append-only + 不可变快照）。 */
+    @Bean
+    public BillingStore billingStore(
+            @org.springframework.beans.factory.annotation.Qualifier("configCenterDataSource")
+            javax.sql.DataSource dataSource,
+            ConfigCenterPostgresProperties postgresProps) {
+        return new BillingStore(dataSource, postgresProps.getTablePrefix());
+    }
+
+    /** 价目服务：写入即关闭旧版本（单事务）、历史与边界命中的唯一入口。 */
+    @Bean
+    public PriceService priceService(BillingStore billingStore) {
+        return new PriceService(billingStore);
+    }
+
+    /** 账单服务：按账期 + scope 生成金额账单、幂等与逐行对账。 */
+    @Bean
+    public BillService billService(BillingStore billingStore, UsageLedgerStore usageLedgerStore,
+            PriceService priceService) {
+        return new BillService(billingStore, usageLedgerStore, priceService);
+    }
+
+    /**
+     * 用量账本中间件（协议无关横切，order=99）：独立常驻，不看配额配置，
+     * 在模型调用结束时把 input+output 落账本，挂入 {@code protocolAgnosticMiddlewares} 单一接线点。
+     */
+    @Bean
+    public UsageLedgerMiddleware usageLedgerMiddleware(UsageLedgerStore usageLedgerStore) {
+        return new UsageLedgerMiddleware(usageLedgerStore);
+    }
+
+    /** 身份观测与机构目录存储：复用配置中心 DataSource 与表前缀（PostgreSQL，观测 upsert + 目录读写）。 */
+    @Bean
+    public IdentityCatalogStore identityCatalogStore(
+            @org.springframework.beans.factory.annotation.Qualifier("configCenterDataSource")
+            javax.sql.DataSource dataSource,
+            ConfigCenterPostgresProperties postgresProps) {
+        return new IdentityCatalogStore(dataSource, postgresProps.getTablePrefix());
+    }
+
+    /** 调用身份观测中间件（协议无关横切，order=98）：入口快照身份 upsert，挂入少数统一装配点。 */
+    @Bean
+    public CallIdentityObservationMiddleware callIdentityObservationMiddleware(
+            IdentityCatalogStore identityCatalogStore) {
+        return new CallIdentityObservationMiddleware(identityCatalogStore);
     }
 
     /** A2UI 流末分流器（传输层）：无配置态，仅在正文含哨兵块时动作。 */

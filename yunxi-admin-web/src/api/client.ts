@@ -1,6 +1,11 @@
 import type {
   AgentIdentity,
   AgentRuleRequest,
+  Bill,
+  OrgQuotaConfig,
+  TokenClass,
+  TokenPrice,
+  UsageRecord,
   AgentRuleView,
   Application,
   ApplicationCredential,
@@ -13,6 +18,7 @@ import type {
   DurableCutoverPolicy,
   HealthResponse,
   AdminAuditEvent,
+  IdentityCandidates,
   IdentityLink,
   IdentityLinkBindRequest,
   IdentityLinkImportResult,
@@ -28,6 +34,8 @@ import type {
   ModelProviderWhitelistView,
   ModelRoutingConfigView,
   OperationRequest,
+  OrgDirectory,
+  OrgWriteRequest,
   PoolConfigView,
   PoolTuningRequest,
   ResilienceConfigView,
@@ -307,16 +315,105 @@ export const adminApi = {
       request<{ removed: boolean }>(`/v1/admin/quota/tenants/${enc(tenantId)}`, { method: 'DELETE' }),
     listUserQuotas: (tenantId: string) =>
       request<UserQuotaConfig[]>(`/v1/admin/quota/tenants/${enc(tenantId)}/users`),
-    putUserQuota: (tenantId: string, userId: string, dailyTokenLimit: number) =>
+    putUserQuota: (tenantId: string, userId: string, limits: { dailyTokenLimit?: number | null; dailyCostLimit?: number | null }) =>
       request<UserQuotaConfig>(`/v1/admin/quota/tenants/${enc(tenantId)}/users/${enc(userId)}`, {
         method: 'PUT',
-        body: JSON.stringify({ dailyTokenLimit }),
+        body: JSON.stringify(limits),
       }),
     deleteUserQuota: (tenantId: string, userId: string) =>
       request<{ removed: boolean }>(
         `/v1/admin/quota/tenants/${enc(tenantId)}/users/${enc(userId)}`,
         { method: 'DELETE' },
       ),
+    /** 机构聚合配额：该机构下所有用户之和的上限（桶键不含 userId）。 */
+    listOrgQuotas: (tenantId: string) =>
+      request<OrgQuotaConfig[]>(`/v1/admin/quota/tenants/${enc(tenantId)}/orgs`),
+    getOrgQuota: (tenantId: string, orgId: string) =>
+      request<OrgQuotaConfig>(
+        `/v1/admin/quota/tenants/${enc(tenantId)}/orgs/${enc(orgId)}`,
+      ),
+    putOrgQuota: (tenantId: string, orgId: string, limits: OrgQuotaConfig) =>
+      request<OrgQuotaConfig>(`/v1/admin/quota/tenants/${enc(tenantId)}/orgs/${enc(orgId)}`, {
+        method: 'PUT',
+        body: JSON.stringify(limits),
+      }),
+    deleteOrgQuota: (tenantId: string, orgId: string) =>
+      request<{ removed: boolean }>(
+        `/v1/admin/quota/tenants/${enc(tenantId)}/orgs/${enc(orgId)}`,
+        { method: 'DELETE' },
+      ),
+  },
+
+  /** 计费：价目版本（DB 真相源）、金额账单（按账期不可变快照）、用量对账。 */
+  billing: {
+    putPrice: (
+      tenantId: string,
+      tokenClass: TokenClass,
+      dto: { modelId?: string; pricePerMillion: number; validFrom: string },
+    ) =>
+      request<TokenPrice>(`/v1/admin/prices/${enc(tenantId)}/${enc(tokenClass)}`, {
+        method: 'PUT',
+        body: JSON.stringify(dto),
+      }),
+    listPrices: (tenantId: string, tokenClass?: TokenClass, modelId?: string) => {
+      const qs = new URLSearchParams()
+      if (modelId) qs.set('modelId', modelId)
+      if (tokenClass) qs.set('tokenClass', tokenClass)
+      const query = qs.toString()
+      return request<TokenPrice[]>(`/v1/admin/prices/${enc(tenantId)}${query ? `?${query}` : ''}`)
+    },
+    generateBill: (tenantId: string, params: { orgId?: string; from: string; to: string }) => {
+      const qs = new URLSearchParams()
+      if (params.orgId) qs.set('orgId', params.orgId)
+      qs.set('from', params.from)
+      qs.set('to', params.to)
+      return request<Bill>(`/v1/admin/bills/${enc(tenantId)}/generate?${qs.toString()}`, {
+        method: 'POST',
+      })
+    },
+    listBills: (tenantId: string, orgId?: string) => {
+      const qs = orgId ? `?orgId=${enc(orgId)}` : ''
+      return request<Bill[]>(`/v1/admin/bills/${enc(tenantId)}${qs}`)
+    },
+    billDetail: (tenantId: string, billId: number) =>
+      request<Bill>(`/v1/admin/bills/${enc(tenantId)}/${billId}`),
+    queryUsage: (
+      tenantId: string,
+      params: { orgId?: string; modelId?: string; from: string; to: string },
+    ) => {
+      const qs = new URLSearchParams()
+      if (params.orgId) qs.set('orgId', params.orgId)
+      if (params.modelId) qs.set('modelId', params.modelId)
+      qs.set('from', params.from)
+      qs.set('to', params.to)
+      return request<UsageRecord[]>(`/v1/admin/usage/${enc(tenantId)}?${qs.toString()}`)
+    },
+  },
+
+  /** 调用身份候选与机构目录：候选来自观测表（自报名叠加目录权威名），目录为管理端权威元数据。 */
+  identityCatalog: {
+    candidates: (tenantId: string, params?: { appId?: string; orgId?: string; q?: string }) => {
+      const qs = new URLSearchParams()
+      if (params?.appId) qs.set('appId', params.appId)
+      if (params?.orgId) qs.set('orgId', params.orgId)
+      if (params?.q) qs.set('q', params.q)
+      const query = qs.toString()
+      return request<IdentityCandidates>(
+        `/v1/admin/identities/${enc(tenantId)}${query ? `?${query}` : ''}`,
+      )
+    },
+    listOrgs: (tenantId: string) => request<OrgDirectory[]>(`/v1/admin/orgs/${enc(tenantId)}`),
+    getOrg: (tenantId: string, orgId: string) =>
+      request<OrgDirectory>(`/v1/admin/orgs/${enc(tenantId)}/${enc(orgId)}`),
+    putOrg: (tenantId: string, dto: OrgWriteRequest) =>
+      request<{ tenantId: string; orgId: string }>(`/v1/admin/orgs/${enc(tenantId)}`, {
+        method: 'PUT',
+        body: JSON.stringify(dto),
+      }),
+    deleteOrg: (tenantId: string, orgId: string) =>
+      request<{ deleted: boolean }>(`/v1/admin/orgs/${enc(tenantId)}/${enc(orgId)}`, {
+        method: 'DELETE',
+      }),
   },
 
   /** 调度执行记录查询：tenantId 必填（后端红线），limit 上限 200。 */

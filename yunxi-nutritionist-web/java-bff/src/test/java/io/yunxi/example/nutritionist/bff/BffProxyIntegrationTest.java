@@ -39,7 +39,10 @@ import org.springframework.web.reactive.function.client.WebClient;
         properties = {
                 "yunxi.bff.appId=app-a",
                 "yunxi.bff.keyId=primary",
-                "yunxi.bff.secret=unit-test-secret"
+                "yunxi.bff.secret=unit-test-secret",
+                "yunxi.bff.reportedOrgId=org-nutrition-01",
+                "yunxi.bff.reportedOrgName=康养助餐总院",
+                "yunxi.bff.reportedUserName=演示用户"
         })
 class BffProxyIntegrationTest {
 
@@ -114,7 +117,8 @@ class BffProxyIntegrationTest {
                 .filter(name -> name.startsWith("x-yunxi-"))
                 .collect(Collectors.toSet()))
                 .containsExactlyInAnyOrder(
-                        "x-yunxi-app-id", "x-yunxi-key-id", "x-yunxi-secret", "x-yunxi-end-user");
+                        "x-yunxi-app-id", "x-yunxi-key-id", "x-yunxi-secret", "x-yunxi-end-user",
+                        "x-yunxi-reported-org", "x-yunxi-reported-org-name", "x-yunxi-reported-user-name");
 
         String assertion = captured.header("x-yunxi-end-user");
         Map<String, String> parts = Arrays.stream(assertion.split("&"))
@@ -126,6 +130,29 @@ class BffProxyIntegrationTest {
         assertThat(exp).isBetween(before + 239, after + 240);
         String canonical = "appId=" + APP_ID + "&userId=u-42&exp=" + exp;
         assertThat(parts.get("sig")).isEqualTo(hmac(canonical));
+    }
+
+    @Test
+    void reportedIdentityHeadersAreInjectedWithoutSigningNames() throws Exception {
+        client().post()
+                .uri("/api/conversations")
+                .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+                .header("X-Yunxi-Reported-Org", "forged-org")
+                .header("X-Yunxi-Reported-Org-Name", "伪造机构")
+                .bodyValue("{\"text\":\"hi\"}")
+                .retrieve()
+                .toEntity(String.class)
+                .block();
+
+        assertThat(capturedRequests).hasSize(1);
+        CapturedRequest captured = capturedRequests.get(0);
+        // 服务端配置覆盖浏览器伪造的自报头；展示名按 form-urlencoded 编码跨越 HTTP 头 ASCII 限制，
+        // 解码后应还原原文；仅用于观测/展示，不进签名的身份断言。
+        assertThat(decoded(captured, "x-yunxi-reported-org")).isEqualTo("org-nutrition-01");
+        assertThat(decoded(captured, "x-yunxi-reported-org-name")).isEqualTo("康养助餐总院");
+        assertThat(decoded(captured, "x-yunxi-reported-user-name")).isEqualTo("演示用户");
+        String assertion = captured.header("x-yunxi-end-user");
+        assertThat(assertion).doesNotContain("康养", "演示", "org-nutrition-01");
     }
 
     @Test
@@ -237,6 +264,10 @@ class BffProxyIntegrationTest {
 
     private WebClient client() {
         return WebClient.builder().baseUrl("http://127.0.0.1:" + port).build();
+    }
+
+    private static String decoded(CapturedRequest captured, String header) {
+        return java.net.URLDecoder.decode(captured.header(header), StandardCharsets.UTF_8);
     }
 
     private static String hmac(String canonical) throws Exception {

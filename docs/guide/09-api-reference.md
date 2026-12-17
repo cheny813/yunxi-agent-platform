@@ -488,6 +488,67 @@ GET /v1/admin/model-catalog/providers   # {"allowedProviderIds":[...],"spiProvid
 
 管理控制台「模型目录」页只读展示该白名单，OpenAI 兼容自定义端点通道保持不变。
 
+## 配额与计费管理端点（管理端）
+
+复用 `/v1/admin/**` 认证。配额覆盖写配置中心（跨实例一致），价目/账单/用量真相源在 PostgreSQL。
+
+### 配额覆盖（租户 / 用户 / 机构三级）
+
+```http
+GET/PUT/DELETE /v1/admin/quota/tenants/{tenantId}                    # 租户级
+GET/PUT/DELETE /v1/admin/quota/tenants/{tenantId}/users/{userId}     # 用户级
+GET    /v1/admin/quota/tenants/{tenantId}/orgs                       # 机构聚合级（另有单条 GET）
+PUT    /v1/admin/quota/tenants/{tenantId}/orgs/{orgId}
+DELETE /v1/admin/quota/tenants/{tenantId}/orgs/{orgId}
+```
+
+租户级 PUT 请求体 `{"dailyRequestLimit": 1000, "concurrentSessionLimit": 5, "dailyTokenLimit": 500000, "dailyCostLimit": 10000000, "dailyCostReserve": 1000000}`，字段可空（未设维度不限额），全空返回 400。用户级 PUT `{"dailyTokenLimit": 200000, "dailyCostLimit": 2000000}`（token 与金额至少一项必填）。机构级 PUT `{"dailyRequestLimit": 1000, "dailyTokenLimit": 500000, "dailyCostLimit": 10000000}`，全空返回 400；机构桶键为 `租户 + 机构`，不含 userId，即「该机构下所有用户之和」的上限。DELETE 后回到不限额；变更落管理审计 `quota.change`。
+
+金额字段单位为微元（1e-6 元），与价目（元/百万 token）纯整数换算对齐。每日金额是强限额：调用入口按 `dailyCostReserve`（未配置时运行时取内置默认 1 元）原子预留单次调用预估金额，预留后累计超限即回退预留并返回 429；调用结束按实际用量（各 token 类别价目 × token 数之和）一次性结算修正。预留 ≥ 实际即零超支；超支被限制在预估误差内。
+
+### 身份候选与机构目录
+
+```http
+GET    /v1/admin/identities/{tenantId}?appId=&orgId=&q=   # {"orgs":[...],"users":[...]}
+GET    /v1/admin/orgs/{tenantId}
+GET    /v1/admin/orgs/{tenantId}/{orgId}
+PUT    /v1/admin/orgs/{tenantId}
+DELETE /v1/admin/orgs/{tenantId}/{orgId}
+```
+
+身份候选来自观测表 `yunxi_call_identity`（调用入口按 `(tenant, app, org, site, user)` 去重 upsert），按租户强制过滤，`appId` / `orgId` / `q` 可选过滤并去重。每个候选项为 `{"id": "...", "displayName": "...", "source": "DIRECTORY|REPORTED|RAW"}`：展示名按目录权威名 > 第三方自报名（未验签）> 原始 ID 叠加，`source` 标明来源。自报值只作展示，不参与身份判定或配额桶键。
+
+机构目录 `yunxi_org_directory` 是管理端维护的权威元数据：PUT 请求体 `{"orgId": "...", "parentOrgId": "", "nature": "养老机构", "displayName": "..."}`（`orgId` 必填，`parentOrgId` 空表示顶层，须同租户且不形成父子环，否则 400）。`nature` 是纯展示分组元数据，框架与运行时不读取；`displayName` 覆盖自报名。写入与删除落管理审计 `identity.org.write` / `identity.org.delete`。两表由 `deploy/infra/init/identity-catalog-schema.sql` 创建。
+
+### 价目管理
+
+```http
+PUT /v1/admin/prices/{tenantId}/{tokenClass}   # tokenClass = INPUT | OUTPUT
+GET /v1/admin/prices/{tenantId}?tokenClass=INPUT
+```
+
+PUT 请求体 `{"modelId": "dashscope:qwen-plus", "pricePerMillion": 2.5, "validFrom": "2026-06-01T00:00:00Z"}`：`modelId` 为框架模型 id（provider:model，与用量账本 `model_id` / 路由决策同一命名空间），留空表示租户默认兜底价。写入即在同一事务内关闭同键（租户 × 模型 × 类别）当前生效版本（`valid_to = validFrom`）并插入新版本；`validFrom` 必须晚于该键最新版本，否则 400。历史版本永久保留，按模型 + 类别 + 生效起点排序返回。变更落管理审计 `billing.price.change`。
+
+### 金额账单
+
+```http
+POST /v1/admin/bills/{tenantId}/generate?orgId=&from=&to=
+GET  /v1/admin/bills/{tenantId}?orgId=
+GET  /v1/admin/bills/{tenantId}/{billId}
+```
+
+`from` / `to` 为定宽 ISO-8601，`[from, to)` 左闭右开；`orgId` 留空表示整租户账单。生成按用量时刻解析命中价目，以 BigDecimal 计算金额并汇总为不可变快照，相同账期 + scope 重复生成返回既有账单（幂等）。`unpricedRows > 0` 表示存在未命中价目的用量行（已标记，不按 0 吞掉）。详情含逐行明细（用量、命中价目版本、金额）供对账。生成落管理审计 `billing.bill.generate`。
+
+### 用量对账
+
+```http
+GET /v1/admin/usage/{tenantId}?orgId=&modelId=&from=&to=
+```
+
+按账期 + scope + 模型查询用量账本行（append-only 真相源），字段含应用/机构/用户/模型归因、请求内容摘要与 input/output token；机构与模型过滤均可选。Redis 配额计数不作计费依据。
+
+管理端的「价目管理 / 金额账单 / 用量对账」三页以 `YYYY-MM-DD HH:mm:ss` 录入与展示账期日期时间（公共时间控件），提交给 API 的仍是定宽 ISO-8601 `YYYY-MM-DDTHH:mm:ssZ`：界面只换分隔符、不做时区换算，避免账期边界在字典序命中时发生平移。表格中的「发生时刻 / 创建时刻 / 生成时刻」是真实瞬时点，按浏览器本地时区显示。
+
 ## 错误码
 
 ### HTTP 状态码

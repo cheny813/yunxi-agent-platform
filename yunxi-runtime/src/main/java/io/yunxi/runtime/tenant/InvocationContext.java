@@ -40,6 +40,18 @@ public record InvocationContext(
     /** Reactor Context 与 ThreadLocalAccessor 共用的完整身份键。 */
     public static final String REACTOR_CONTEXT_KEY = "yunxi.invocation.context";
 
+    /** 机构 scope 在 authClaims 中的键，与 JWT claim / 请求头同名，避免第二份命名约定。 */
+    public static final String CLAIM_ORG_ID = "org_id";
+    /** 站点 scope 在 authClaims 中的键。 */
+    public static final String CLAIM_SITE_ID = "site_id";
+
+    /** 第三方自报机构 ID 的独立键（未验签，只供观测表与下拉展示，不参与 scope/配额/路由判定）。 */
+    public static final String CLAIM_REPORTED_ORG_ID = "reported_org_id";
+    /** 第三方自报机构展示名的独立键（未验签）。 */
+    public static final String CLAIM_REPORTED_ORG_NAME = "reported_org_name";
+    /** 第三方自报用户展示名的独立键（未验签）。 */
+    public static final String CLAIM_REPORTED_USER_NAME = "reported_user_name";
+
     private static final ThreadLocal<InvocationContext> CURRENT = new ThreadLocal<>();
 
     static {
@@ -51,6 +63,69 @@ public record InvocationContext(
     public InvocationContext {
         authClaims = authClaims == null ? Map.of() : Map.copyOf(authClaims);
         tenantStatus = tenantStatus == null ? TenantStatus.ACTIVE : tenantStatus;
+    }
+
+    /** 机构 scope：从 authClaims 读取（唯一真相），无归属返回空串。 */
+    public String orgId() {
+        String value = authClaims.get(CLAIM_ORG_ID);
+        return value == null ? "" : value;
+    }
+
+    /** 站点 scope：从 authClaims 读取（唯一真相），无归属返回空串。 */
+    public String siteId() {
+        String value = authClaims.get(CLAIM_SITE_ID);
+        return value == null ? "" : value;
+    }
+
+    /** 第三方自报机构 ID（未验签），缺省空串；与验签 scope 严格隔离。 */
+    public String reportedOrgId() {
+        String value = authClaims.get(CLAIM_REPORTED_ORG_ID);
+        return value == null ? "" : value;
+    }
+
+    /** 第三方自报机构展示名（未验签），缺省空串。 */
+    public String reportedOrgName() {
+        String value = authClaims.get(CLAIM_REPORTED_ORG_NAME);
+        return value == null ? "" : value;
+    }
+
+    /** 第三方自报用户展示名（未验签），缺省空串。 */
+    public String reportedUserName() {
+        String value = authClaims.get(CLAIM_REPORTED_USER_NAME);
+        return value == null ? "" : value;
+    }
+
+    /** 把调用身份的 org/site scope 注入 claims map；两值为空时不写入（fail-open 无 scope）。 */
+    public static Map<String, String> scopeClaims(String orgId, String siteId) {
+        Map<String, String> claims = new java.util.HashMap<>();
+        if (orgId != null && !orgId.isBlank()) {
+            claims.put(CLAIM_ORG_ID, orgId);
+        }
+        if (siteId != null && !siteId.isBlank()) {
+            claims.put(CLAIM_SITE_ID, siteId);
+        }
+        return Map.copyOf(claims);
+    }
+
+    /**
+     * 在验签 scope 之外并入第三方自报展示名，得到完整 claims。
+     *
+     * <p>自报值写入独立键，不触碰 {@link #CLAIM_ORG_ID} / {@link #CLAIM_SITE_ID}；
+     * 空值不写入。用于入口过滤器一次性构造身份，避免下游再读裸头。
+     */
+    public static Map<String, String> claimsWithReported(String orgId, String siteId,
+            String reportedOrgId, String reportedOrgName, String reportedUserName) {
+        Map<String, String> claims = new java.util.HashMap<>(scopeClaims(orgId, siteId));
+        if (reportedOrgId != null && !reportedOrgId.isBlank()) {
+            claims.put(CLAIM_REPORTED_ORG_ID, reportedOrgId);
+        }
+        if (reportedOrgName != null && !reportedOrgName.isBlank()) {
+            claims.put(CLAIM_REPORTED_ORG_NAME, reportedOrgName);
+        }
+        if (reportedUserName != null && !reportedUserName.isBlank()) {
+            claims.put(CLAIM_REPORTED_USER_NAME, reportedUserName);
+        }
+        return Map.copyOf(claims);
     }
 
     /** 当前调用身份；未绑定时为 null。 */

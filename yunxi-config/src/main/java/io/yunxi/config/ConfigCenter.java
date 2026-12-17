@@ -9,6 +9,7 @@ import io.yunxi.definition.CallerPolicy;
 import io.yunxi.definition.CustomAgentDefinition;
 import io.yunxi.definition.CustomAgentVersion;
 import io.yunxi.definition.IdentityLink;
+import io.yunxi.definition.OrgQuotaConfig;
 import io.yunxi.definition.RegisteredApplication;
 import io.yunxi.definition.Tenant;
 import io.yunxi.definition.TenantQuotaConfig;
@@ -217,6 +218,21 @@ public interface ConfigCenter {
 
     /** 按租户 + 用户移除用户级配额覆盖（若存在），该用户回到不限额。 */
     void removeUserQuotaConfig(String tenantId, String userId);
+
+    /**
+     * 注册（或覆盖）一条机构聚合配额（同 tenantId:orgId 重复写入最新胜出），是机构配额的
+     * 单一写入入口。语义是「该机构下所有用户之和的上限」。共享后端持久化到独立 kind，保证多实例一致。
+     */
+    void registerOrgQuotaConfig(OrgQuotaConfig config);
+
+    /** 按租户 + 机构读取聚合配额覆盖；未设置时返回 empty（该机构不限额，fail-open）。 */
+    Optional<OrgQuotaConfig> getOrgQuotaConfig(String tenantId, String orgId);
+
+    /** 列出指定租户下的全部机构配额覆盖（不可变快照）。 */
+    List<OrgQuotaConfig> listOrgQuotaConfigs(String tenantId);
+
+    /** 按租户 + 机构移除机构配额覆盖（若存在），该机构回到不限额。 */
+    void removeOrgQuotaConfig(String tenantId, String orgId);
 
     /**
      * 注册（或覆盖）一条模型目录条目（同逻辑名重复写入最新胜出），是模型目录的单一写入入口

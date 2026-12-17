@@ -25,17 +25,33 @@ const icons = {
   clock: 'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z M12 6v6l4 2',
   server: 'M3 4h18v6H3z M3 14h18v6H3z M7 7h.01 M7 17h.01',
   shield: 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z M9 12l2 2 4-4',
+  map: 'M9 4 3 6v14l6-2 6 2 6-2V4l-6 2-6-2z M9 4v14 M15 6v14',
 } as const
 
 /** 菜单元数据：与 router 的 meta.title 对齐，新增页面只需追加一项。 */
 const menuGroups: { label: string; items: { path: string; label: string; icon: string }[] }[] = [
+  {
+    label: '概念导览',
+    items: [
+      { path: '/concepts', label: '概念关系图', icon: icons.map },
+    ],
+  },
   {
     label: '资源与身份',
     items: [
       { path: '/applications', label: '应用管理', icon: icons.grid },
       { path: '/tenants', label: '租户管理', icon: icons.users },
       { path: '/quota', label: '配额管理', icon: icons.sliders },
+      { path: '/orgs', label: '机构目录', icon: icons.branch },
       { path: '/identity-links', label: '渠道身份绑定', icon: icons.link },
+    ],
+  },
+  {
+    label: '计量与计费',
+    items: [
+      { path: '/prices', label: '价目管理', icon: icons.sliders },
+      { path: '/bills', label: '金额账单', icon: icons.clipboard },
+      { path: '/usage', label: '用量对账', icon: icons.chart },
     ],
   },
   {

@@ -1,0 +1,101 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="io.yunxi.app.identity.IdentityCatalogMapper">
+
+    <!-- ${table} 由调用方按前缀拼接并经白名单校验；其余参数一律 #{} 预编译绑定。 -->
+
+    <resultMap id="ObservationMap" type="io.yunxi.definition.CallIdentityObservation">
+        <constructor>
+            <arg column="tenant_id" javaType="string"/>
+            <arg column="app_id" javaType="string"/>
+            <arg column="org_id" javaType="string"/>
+            <arg column="site_id" javaType="string"/>
+            <arg column="user_id" javaType="string"/>
+            <arg column="org_name" javaType="string"/>
+            <arg column="user_name" javaType="string"/>
+            <arg column="first_seen_at" javaType="string"/>
+            <arg column="last_seen_at" javaType="string"/>
+        </constructor>
+    </resultMap>
+
+    <resultMap id="OrgDirectoryMap" type="io.yunxi.definition.OrgDirectory">
+        <constructor>
+            <arg column="tenant_id" javaType="string"/>
+            <arg column="org_id" javaType="string"/>
+            <arg column="parent_org_id" javaType="string"/>
+            <arg column="nature" javaType="string"/>
+            <arg column="display_name" javaType="string"/>
+            <arg column="updated_at" javaType="string"/>
+        </constructor>
+    </resultMap>
+
+    <insert id="upsertObservation">
+        INSERT INTO ${table} (tenant_id, app_id, org_id, site_id, user_id,
+                              org_name, user_name, first_seen_at, last_seen_at)
+        VALUES (#{row.tenantId}, #{row.appId}, #{row.orgId}, #{row.siteId}, #{row.userId},
+                #{row.orgName}, #{row.userName}, #{row.firstSeenAt}, #{row.lastSeenAt})
+        ON CONFLICT (tenant_id, app_id, org_id, site_id, user_id)
+        DO UPDATE SET last_seen_at = #{row.lastSeenAt},
+                      org_name = #{row.orgName}, user_name = #{row.userName}
+    </insert>
+
+    <select id="listObservations" resultMap="ObservationMap">
+        SELECT tenant_id, app_id, org_id, site_id, user_id,
+               org_name, user_name, first_seen_at, last_seen_at
+        FROM ${table}
+        WHERE tenant_id = #{tenantId}
+        ORDER BY last_seen_at DESC
+    </select>
+
+    <select id="listOrgCandidates" resultType="string">
+        SELECT DISTINCT org_id FROM ${table}
+        WHERE tenant_id = #{tenantId}
+          AND org_id &lt;&gt; ''
+        <if test="appId != null and appId != ''">AND app_id = #{appId}</if>
+        <if test="q != null and q != ''">
+            AND (org_id LIKE CONCAT('%', #{q}, '%') OR org_name LIKE CONCAT('%', #{q}, '%'))
+        </if>
+        ORDER BY org_id
+    </select>
+
+    <select id="listUserCandidates" resultType="string">
+        SELECT DISTINCT user_id FROM ${table}
+        WHERE tenant_id = #{tenantId}
+          AND user_id &lt;&gt; ''
+        <if test="appId != null and appId != ''">AND app_id = #{appId}</if>
+        <if test="orgId != null and orgId != ''">AND org_id = #{orgId}</if>
+        <if test="q != null and q != ''">
+            AND (user_id LIKE CONCAT('%', #{q}, '%') OR user_name LIKE CONCAT('%', #{q}, '%'))
+        </if>
+        ORDER BY user_id
+    </select>
+
+    <insert id="upsertOrg">
+        INSERT INTO ${table} (tenant_id, org_id, parent_org_id, nature, display_name, updated_at)
+        VALUES (#{row.tenantId}, #{row.orgId}, #{row.parentOrgId}, #{row.nature},
+                #{row.displayName}, #{row.updatedAt})
+        ON CONFLICT (tenant_id, org_id)
+        DO UPDATE SET parent_org_id = #{row.parentOrgId}, nature = #{row.nature},
+                      display_name = #{row.displayName}, updated_at = #{row.updatedAt}
+    </insert>
+
+    <select id="listOrgs" resultMap="OrgDirectoryMap">
+        SELECT tenant_id, org_id, parent_org_id, nature, display_name, updated_at
+        FROM ${table}
+        WHERE tenant_id = #{tenantId}
+        ORDER BY parent_org_id, org_id
+    </select>
+
+    <select id="getOrg" resultMap="OrgDirectoryMap">
+        SELECT tenant_id, org_id, parent_org_id, nature, display_name, updated_at
+        FROM ${table}
+        WHERE tenant_id = #{tenantId} AND org_id = #{orgId}
+    </select>
+
+    <delete id="deleteOrg">
+        DELETE FROM ${table}
+        WHERE tenant_id = #{tenantId} AND org_id = #{orgId}
+    </delete>
+
+</mapper>

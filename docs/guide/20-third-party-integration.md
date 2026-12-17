@@ -169,3 +169,11 @@ curl -u admin:<口令> -X DELETE \
 该示例默认开启终端用户断言：BFF 从 `X-End-User` 头读取终端用户标识（缺省 `demo-user`），按 `appId=...&userId=...&exp=...` 规范串用应用 secret 计算 HMAC-SHA256，签发短期 `X-Yunxi-End-User` 头；关闭断言时只注入凭证三头。业务系统应把真实用户 id 放进 `X-End-User`，并让同一会话的请求携带稳定取值。
 
 会话列表属于第三方应用自己的数据，由该 BFF 的 `GET/POST/DELETE /bff/sessions` 维护，按应用与终端用户隔离。平台流式响应中的 `session` 命名事件给出 canonical `sessionId`，前端据此登记，无需调用平台会话列表接口。启动方式：先启动平台，再导出 `YUNXI_BFF_APP_ID` / `YUNXI_BFF_KEY_ID` / `YUNXI_BFF_SECRET`，然后执行前端目录的 `start-web.ps1` 或 `start-web.sh`；脚本同时拉起 Java BFF 与 Vite，BFF 未就绪即失败退出。前端不再读取 `.env`，凭证只从 BFF 进程环境注入。
+
+### 自报身份观测（机构 / 用户下拉数据来源）
+
+管理端的机构、用户下拉候选来自平台对调用身份的观测：每次 Agent 调用在入口从已验签的 `InvocationContext` 快照一次租户 / 应用 / 机构 / 用户，按 `(tenant, app, org, site, user)` 去重 upsert 到 `yunxi_call_identity`。**匿名调用不观测；落库失败只告警，不中断调用。**
+
+第三方的机构与展示名属于**自报、未验签**信息，与签名的身份断言严格隔离：BFF 从自己的进程配置读取 `YUNXI_BFF_REPORTED_ORG_ID` / `YUNXI_BFF_REPORTED_ORG_NAME` / `YUNXI_BFF_REPORTED_USER_NAME`，按 form-urlencoded 编码后注入 `X-Yunxi-Reported-Org` / `X-Yunxi-Reported-Org-Name` / `X-Yunxi-Reported-User-Name` 三个头（HTTP 头只承载 ASCII，中文展示名须编码，平台入口解码）。浏览器自带的同名头会被 BFF 剥离，无法伪造观测数据。这三个值**不进入** `X-Yunxi-End-User` 签名串，也不参与身份判定、租户隔离、配额桶键或账本归因；验签 org 为空时自报 org 仅作为观测行的机构 ID。
+
+机构层级与权威显示名由管理端「机构目录」维护（`yunxi_org_directory`，按 `parentOrgId` 成树，可设机构性质 `nature` 作展示分组）。候选展示名按「目录权威名 > 第三方自报名 > 原始 ID」叠加并标注来源；toC 产品可不使用机构层，用户直接挂租户。相关管理端点见 API 参考的身份候选与机构目录一节。部署时需执行 `deploy/infra/init/identity-catalog-schema.sql`（docker compose 首次初始化自动挂载为 `08-*`）。

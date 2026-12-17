@@ -46,6 +46,31 @@ class JwtIdentityResolverTest {
     }
 
     @Test
+    void validJwtWithScopeClaims_resolvesOrgAndSite() throws Exception {
+        String token = sign(Map.of(
+                "tenant", "t1", "sub", "u-42", "azp", "nutrition-platform",
+                "org_id", "org-nanjing-01", "site_id", "site-canteen-07"));
+
+        Optional<CallIdentity> identity = resolver.resolve(Map.of("Authorization", "Bearer " + token));
+
+        assertTrue(identity.isPresent());
+        assertEquals("org-nanjing-01", identity.orElseThrow().orgId(),
+                "验签 JWT 的 org_id claim 必须映射为机构 scope");
+        assertEquals("site-canteen-07", identity.orElseThrow().siteId(),
+                "验签 JWT 的 site_id claim 必须映射为站点 scope");
+    }
+
+    @Test
+    void validJwtWithoutScopeClaims_defaultsEmpty() throws Exception {
+        String token = sign(Map.of("tenant", "t1", "sub", "u-42"));
+
+        CallIdentity identity = resolver.resolve(Map.of("Authorization", "Bearer " + token)).orElseThrow();
+
+        assertEquals("", identity.orgId(), "缺 org_id claim 时空串占位，既有无 scope 行为不变");
+        assertEquals("", identity.siteId(), "缺 site_id claim 时空串占位");
+    }
+
+    @Test
     void keyIdSelectsRotatedPublicKey() throws Exception {
         // IdP 轮换：新 token 用 newKey + kid="key-2" 签名，resolver 按 kid 取新公钥验签。
         KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");

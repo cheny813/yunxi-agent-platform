@@ -370,6 +370,27 @@ class AgentDefinitionLoaderTest {
         }
 
         @Override
+        public void registerOrgQuotaConfig(io.yunxi.definition.OrgQuotaConfig config) {
+            delegate.registerOrgQuotaConfig(config);
+        }
+
+        @Override
+        public java.util.Optional<io.yunxi.definition.OrgQuotaConfig> getOrgQuotaConfig(
+                String tenantId, String orgId) {
+            return delegate.getOrgQuotaConfig(tenantId, orgId);
+        }
+
+        @Override
+        public List<io.yunxi.definition.OrgQuotaConfig> listOrgQuotaConfigs(String tenantId) {
+            return delegate.listOrgQuotaConfigs(tenantId);
+        }
+
+        @Override
+        public void removeOrgQuotaConfig(String tenantId, String orgId) {
+            delegate.removeOrgQuotaConfig(tenantId, orgId);
+        }
+
+        @Override
         public void registerPermissionRuleset(io.yunxi.definition.AgentPermissionRuleset ruleset) {
             delegate.registerPermissionRuleset(ruleset);
         }

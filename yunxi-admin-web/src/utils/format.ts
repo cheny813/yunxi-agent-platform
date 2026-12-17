@@ -28,3 +28,23 @@ function parseInstant(value: string): Date | null {
   const parsed = new Date(normalized)
   return Number.isNaN(parsed.getTime()) ? null : parsed
 }
+
+/**
+ * 账期边界在 DB 里是定宽 ISO 字符串、按字典序比较。下面两个函数只换分隔符，
+ * 不换时区：把 `2026-06-01T00:00:00Z` 显示成本地时区会平移账期起点，导致对账错位。
+ */
+const WALL_CLOCK_PATTERN = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?$/
+
+/** 定宽 ISO 账期串 → `YYYY-MM-DD HH:mm:ss` 墙钟写法（原样保留日期时间数字）。 */
+export function isoToWallClock(value?: string | null): string {
+  if (!value) return ''
+  const match = WALL_CLOCK_PATTERN.exec(value)
+  return match ? `${match[1]} ${match[2]}` : value
+}
+
+/** `YYYY-MM-DD HH:mm:ss` 墙钟写法 → 定宽 ISO `YYYY-MM-DDTHH:mm:ssZ`（不做时区换算）。 */
+export function wallClockToIso(value?: string | Date | null): string {
+  if (!value || typeof value !== 'string') return ''
+  const match = WALL_CLOCK_PATTERN.exec(value)
+  return match ? `${match[1]}T${match[2]}Z` : ''
+}

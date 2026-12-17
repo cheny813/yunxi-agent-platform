@@ -40,7 +40,7 @@ class RedisTenantStorageMeterTest {
 
     private void storageLimit(Long limit) {
         when(configCenter.getTenantQuotaConfig("t1")).thenReturn(
-                Optional.of(new TenantQuotaConfig("t1", null, null, limit, null)));
+                Optional.of(new TenantQuotaConfig("t1", null, null, limit, null, null, null)));
     }
 
     @Test

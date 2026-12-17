@@ -128,6 +128,23 @@ class UserIdCaptureFilterIdentityHardeningTest {
     }
 
     @Test
+    void verifiedIdentity_masksForgedScopeHeaders() throws Exception {
+        request.addHeader("X-Yunxi-Org", "org-forged");
+        request.addHeader("X-Yunxi-Site", "site-forged");
+        UserIdCaptureFilter filter = new UserIdCaptureFilter(legacyResolver,
+                spiOf(new CallIdentity("t1", "verified-user", "app", "org-verified", "site-verified")), false, null);
+        FilterChain chain = mock(FilterChain.class);
+
+        filter.doFilter(request, response, chain);
+
+        ArgumentCaptor<HttpServletRequest> captor = ArgumentCaptor.forClass(HttpServletRequest.class);
+        verify(chain).doFilter(captor.capture(), any());
+        HttpServletRequest downstream = captor.getValue();
+        assertEquals("org-verified", downstream.getHeader("X-Yunxi-Org"), "伪造机构裸头必须被验签 scope 遮蔽");
+        assertEquals("site-verified", downstream.getHeader("X-Yunxi-Site"), "伪造站点裸头必须被验签 scope 遮蔽");
+    }
+
+    @Test
     void verifiedIdentity_blankAppMasksForgedAppHeader() throws Exception {
         request.addHeader("X-Yunxi-App-Id", "forged-app");
         UserIdCaptureFilter filter =

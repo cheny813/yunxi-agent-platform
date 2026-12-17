@@ -1,0 +1,154 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="io.yunxi.app.billing.BillingMapper">
+
+    <!-- ${table} 由调用方按前缀拼接并白名单校验（仅字母/数字/下划线）；其余参数一律 #{} 预编译绑定。 -->
+
+    <resultMap id="UsageRecordMap" type="io.yunxi.definition.UsageRecord">
+        <constructor>
+            <arg column="tenant_id" javaType="string"/>
+            <arg column="app_id" javaType="string"/>
+            <arg column="org_id" javaType="string"/>
+            <arg column="site_id" javaType="string"/>
+            <arg column="user_id" javaType="string"/>
+            <arg column="model_id" javaType="string"/>
+            <arg column="request_preview" javaType="string"/>
+            <arg column="input_tokens" javaType="_long"/>
+            <arg column="output_tokens" javaType="_long"/>
+            <arg column="occurred_at" javaType="string"/>
+            <arg column="trace_id" javaType="string"/>
+            <arg column="reply_id" javaType="string"/>
+        </constructor>
+    </resultMap>
+
+    <resultMap id="TokenPriceMap" type="io.yunxi.definition.TokenPrice">
+        <constructor>
+            <arg column="tenant_id" javaType="string"/>
+            <arg column="model_id" javaType="string"/>
+            <arg column="token_class" javaType="io.yunxi.definition.TokenClass"/>
+            <arg column="price_per_million" javaType="java.math.BigDecimal"/>
+            <arg column="valid_from" javaType="string"/>
+            <arg column="valid_to" javaType="string"/>
+            <arg column="created_at" javaType="string"/>
+        </constructor>
+    </resultMap>
+
+    <resultMap id="BillLineMap" type="io.yunxi.definition.BillLine">
+        <constructor>
+            <arg column="bill_id" javaType="_long"/>
+            <arg column="org_id" javaType="string"/>
+            <arg column="site_id" javaType="string"/>
+            <arg column="user_id" javaType="string"/>
+            <arg column="model_id" javaType="string"/>
+            <arg column="input_tokens" javaType="_long"/>
+            <arg column="output_tokens" javaType="_long"/>
+            <arg column="amount" javaType="java.math.BigDecimal"/>
+            <arg column="price_version" javaType="string"/>
+        </constructor>
+    </resultMap>
+
+    <resultMap id="BillMap" type="io.yunxi.definition.Bill">
+        <constructor>
+            <arg column="id" javaType="_long"/>
+            <arg column="tenant_id" javaType="string"/>
+            <arg column="org_id" javaType="string"/>
+            <arg column="period_from" javaType="string"/>
+            <arg column="period_to" javaType="string"/>
+            <arg column="currency" javaType="string"/>
+            <arg column="total_amount" javaType="java.math.BigDecimal"/>
+            <arg column="unpriced_rows" javaType="_int"/>
+            <arg column="created_at" javaType="string"/>
+        </constructor>
+    </resultMap>
+
+    <insert id="appendUsage">
+        INSERT INTO ${table} (occurred_at, tenant_id, app_id, org_id, site_id, user_id,
+                              model_id, request_preview, input_tokens, output_tokens, trace_id, reply_id)
+        VALUES (#{row.occurredAt}, #{row.tenantId}, #{row.appId}, #{row.orgId}, #{row.siteId}, #{row.userId},
+                #{row.modelId}, #{row.requestPreview}, #{row.inputTokens}, #{row.outputTokens},
+                #{row.traceId}, #{row.replyId})
+    </insert>
+
+    <!-- 账期查询：orgId/modelId 空串时不过滤；定宽 ISO 字典序即时间序，[from, to)。 -->
+    <select id="queryUsage" resultMap="UsageRecordMap">
+        SELECT tenant_id, app_id, org_id, site_id, user_id, model_id, request_preview,
+               input_tokens, output_tokens, occurred_at, trace_id, reply_id
+        FROM ${table}
+        WHERE tenant_id = #{tenantId}
+          AND occurred_at &gt;= #{from} AND occurred_at &lt; #{to}
+        <if test="orgId != null and orgId != ''">AND org_id = #{orgId}</if>
+        <if test="modelId != null and modelId != ''">AND model_id = #{modelId}</if>
+        ORDER BY occurred_at ASC, id ASC
+    </select>
+
+    <insert id="insertPrice">
+        INSERT INTO ${table} (tenant_id, model_id, token_class, price_per_million, valid_from, valid_to, created_at)
+        VALUES (#{row.tenantId}, #{row.modelId}, #{row.tokenClass}, #{row.pricePerMillion}, #{row.validFrom},
+                #{row.validTo}, #{row.createdAt})
+    </insert>
+
+    <!-- 改价：仅关闭同键（租户 × 模型 × 类别）当前未封口版本；validFrom > 旧 validFrom 由调用方校验。 -->
+    <update id="closeOpenPrice">
+        UPDATE ${table}
+        SET valid_to = #{validFrom}
+        WHERE tenant_id = #{tenantId} AND model_id = #{modelId} AND token_class = #{tokenClass}
+          AND valid_to IS NULL AND valid_from &lt; #{validFrom}
+    </update>
+
+    <select id="listPrices" resultMap="TokenPriceMap">
+        SELECT tenant_id, model_id, token_class, price_per_million, valid_from, valid_to, created_at
+        FROM ${table}
+        WHERE tenant_id = #{tenantId}
+        <if test="modelId != null">AND model_id = #{modelId}</if>
+        <if test="tokenClass != null and tokenClass != ''">AND token_class = #{tokenClass}</if>
+        ORDER BY model_id, token_class, valid_from
+    </select>
+
+    <!-- 幂等插入：ON CONFLICT DO NOTHING，返回 0 表示同账期同 scope 已存在。 -->
+    <insert id="insertBill">
+        INSERT INTO ${table} (tenant_id, org_id, period_from, period_to, currency,
+                              total_amount, unpriced_rows, created_at)
+        VALUES (#{bill.tenantId}, #{bill.orgId}, #{bill.periodFrom}, #{bill.periodTo},
+                #{bill.currency}, #{bill.totalAmount}, #{bill.unpricedRows}, #{bill.createdAt})
+        ON CONFLICT DO NOTHING
+    </insert>
+
+    <insert id="insertBillLine">
+        INSERT INTO ${table} (bill_id, org_id, site_id, user_id, model_id, input_tokens, output_tokens, amount, price_version)
+        VALUES (#{billId}, #{line.orgId}, #{line.siteId}, #{line.userId}, #{line.modelId},
+                #{line.inputTokens}, #{line.outputTokens}, #{line.amount}, #{line.priceVersion})
+    </insert>
+
+    <select id="findBill" resultMap="BillMap">
+        SELECT id, tenant_id, org_id, period_from, period_to, currency,
+               total_amount, unpriced_rows, created_at
+        FROM ${table}
+        WHERE tenant_id = #{tenantId} AND org_id = #{orgId}
+          AND period_from = #{from} AND period_to = #{to}
+    </select>
+
+    <select id="findBillById" resultMap="BillMap">
+        SELECT id, tenant_id, org_id, period_from, period_to, currency,
+               total_amount, unpriced_rows, created_at
+        FROM ${table}
+        WHERE id = #{billId}
+    </select>
+
+    <select id="listBills" resultMap="BillMap">
+        SELECT id, tenant_id, org_id, period_from, period_to, currency,
+               total_amount, unpriced_rows, created_at
+        FROM ${table}
+        WHERE tenant_id = #{tenantId}
+        <if test="orgId != null and orgId != ''">AND org_id = #{orgId}</if>
+        ORDER BY period_from DESC, id DESC
+    </select>
+
+    <select id="listBillLines" resultMap="BillLineMap">
+        SELECT bill_id, org_id, site_id, user_id, model_id, input_tokens, output_tokens, amount, price_version
+        FROM ${table}
+        WHERE bill_id = #{billId}
+        ORDER BY id ASC
+    </select>
+
+</mapper>

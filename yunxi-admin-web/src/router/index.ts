@@ -8,6 +8,11 @@ import ApplicationsView from '../views/ApplicationsView.vue'
  */
 const routes: RouteRecordRaw[] = [
   { path: '/', redirect: '/applications' },
+  {
+    path: '/concepts',
+    component: () => import('../views/ConceptsView.vue'),
+    meta: { title: '概念关系图' },
+  },
   { path: '/applications', component: ApplicationsView, meta: { title: '应用管理' } },
   {
     path: '/applications/:appId/credentials',
@@ -23,6 +28,26 @@ const routes: RouteRecordRaw[] = [
     path: '/quota',
     component: () => import('../views/QuotaView.vue'),
     meta: { title: '配额管理' },
+  },
+  {
+    path: '/orgs',
+    component: () => import('../views/OrgDirectoryView.vue'),
+    meta: { title: '机构目录' },
+  },
+  {
+    path: '/prices',
+    component: () => import('../views/PriceView.vue'),
+    meta: { title: '价目管理' },
+  },
+  {
+    path: '/bills',
+    component: () => import('../views/BillsView.vue'),
+    meta: { title: '金额账单' },
+  },
+  {
+    path: '/usage',
+    component: () => import('../views/UsageView.vue'),
+    meta: { title: '用量对账' },
   },
   {
     path: '/identity-links',

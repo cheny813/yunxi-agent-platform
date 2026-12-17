@@ -21,6 +21,10 @@ public final class HeaderIdentityResolver implements TenantIdentityResolver {
     public static final String HEADER_USER_ID = "X-Yunxi-User";
     /** 应用标识头名。 */
     public static final String HEADER_APP_ID = "X-Yunxi-App-Id";
+    /** 机构 scope 头名（dev 模式）。 */
+    public static final String HEADER_ORG_ID = "X-Yunxi-Org";
+    /** 站点 scope 头名（dev 模式）。 */
+    public static final String HEADER_SITE_ID = "X-Yunxi-Site";
 
     /** 从请求头解析完整身份；tenantId / userId 缺失时返回 empty。 */
     @Override
@@ -34,7 +38,10 @@ public final class HeaderIdentityResolver implements TenantIdentityResolver {
             return Optional.empty();
         }
         String appId = find(headers, HEADER_APP_ID);
-        return Optional.of(new CallIdentity(tenantId, userId, appId == null ? "" : appId));
+        String orgId = find(headers, HEADER_ORG_ID);
+        String siteId = find(headers, HEADER_SITE_ID);
+        return Optional.of(new CallIdentity(tenantId, userId, appId == null ? "" : appId,
+                orgId == null ? "" : orgId, siteId == null ? "" : siteId));
     }
 
     /** 大小写不敏感地查找请求头值；未找到返回 null。 */

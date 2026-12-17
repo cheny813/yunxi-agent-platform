@@ -90,6 +90,20 @@ class UserIdCaptureFilterIdentityTest {
     }
 
     @Test
+    void verifiedScope_isBoundToInvocationContext() throws Exception {
+        TenantIdentityResolver spi = headers -> Optional.of(
+                new CallIdentity("t1", "u-1", "app-1", "org-9", "site-3"));
+        UserIdCaptureFilter filter = new UserIdCaptureFilter(legacyResolver, spi, false, null);
+        FilterChain chain = (req, res) -> {
+            InvocationContext ctx = InvocationContext.current();
+            assertEquals("org-9", ctx.orgId());
+            assertEquals("site-3", ctx.siteId());
+        };
+
+        filter.doFilter(request, response, chain);
+    }
+
+    @Test
     void legacyFallback_bindsTenantOnlyInvocationContext() throws Exception {
         request.addHeader("X-Yunxi-User", "header-user");
         request.addHeader("X-Tenant-Id", "legacy-tenant");

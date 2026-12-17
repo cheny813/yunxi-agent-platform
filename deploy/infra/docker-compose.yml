@@ -63,7 +63,8 @@ services:
       - yunxi-postgres-data:/var/lib/postgresql
       # 初始化脚本仅在【数据卷首次初始化】时按文件名顺序执行；已存在数据卷需 down -v 重建。
       # 00 = 配置中心表；01 = Quartz 调度表（含 DROP TABLE）；02 = JEV 决策记录表；
-      # 03 = 技能仓库表；04 = 管理审计表；05 = 调度执行记录表；06 = 轨迹表。
+      # 03 = 技能仓库表；04 = 管理审计表；05 = 调度执行记录表；06 = 轨迹表；07 = 计费用量/价目/账单表；
+      # 08 = 调用身份观测表与机构目录表。
       - ./init/config-center-schema.sql:/docker-entrypoint-initdb.d/00-config-center-schema.sql:ro
       - ./init/quartz-tables.sql:/docker-entrypoint-initdb.d/01-quartz-tables.sql:ro
       - ./init/jev-decision-schema.sql:/docker-entrypoint-initdb.d/02-jev-decision-schema.sql:ro
@@ -71,6 +72,8 @@ services:
       - ./init/admin-audit-schema.sql:/docker-entrypoint-initdb.d/04-admin-audit-schema.sql:ro
       - ./init/scheduled-run-schema.sql:/docker-entrypoint-initdb.d/05-scheduled-run-schema.sql:ro
       - ./init/trace-schema.sql:/docker-entrypoint-initdb.d/06-trace-schema.sql:ro
+      - ./init/billing-schema.sql:/docker-entrypoint-initdb.d/07-billing-schema.sql:ro
+      - ./init/identity-catalog-schema.sql:/docker-entrypoint-initdb.d/08-identity-catalog-schema.sql:ro
     networks:
       - yunxi-net
 

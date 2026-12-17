@@ -21,6 +21,12 @@ public class BffProperties {
     private boolean endUserAssertionEnabled = true;
     /** 读取终端用户标识的请求头名称。 */
     private String allowedUserHeader = "X-End-User";
+    /** 自报机构 ID（服务端配置，未验签，仅进平台观测表与下拉展示）。 */
+    private String reportedOrgId = "";
+    /** 自报机构展示名（服务端配置，未验签）。 */
+    private String reportedOrgName = "";
+    /** 自报用户展示名（服务端配置，未验签）。 */
+    private String reportedUserName = "";
     /** BFF 监听端口。 */
     private int port = 8081;
     /** 会话目录持久化路径，为空时仅保存在进程内。 */
@@ -84,6 +90,36 @@ public class BffProperties {
     /** 设置终端用户标识请求头名称。 */
     public void setAllowedUserHeader(String allowedUserHeader) {
         this.allowedUserHeader = allowedUserHeader;
+    }
+
+    /** 读取自报机构 ID。 */
+    public String getReportedOrgId() {
+        return reportedOrgId;
+    }
+
+    /** 设置自报机构 ID。 */
+    public void setReportedOrgId(String reportedOrgId) {
+        this.reportedOrgId = reportedOrgId;
+    }
+
+    /** 读取自报机构展示名。 */
+    public String getReportedOrgName() {
+        return reportedOrgName;
+    }
+
+    /** 设置自报机构展示名。 */
+    public void setReportedOrgName(String reportedOrgName) {
+        this.reportedOrgName = reportedOrgName;
+    }
+
+    /** 读取自报用户展示名。 */
+    public String getReportedUserName() {
+        return reportedUserName;
+    }
+
+    /** 设置自报用户展示名。 */
+    public void setReportedUserName(String reportedUserName) {
+        this.reportedUserName = reportedUserName;
     }
 
     /** 读取 BFF 监听端口。 */

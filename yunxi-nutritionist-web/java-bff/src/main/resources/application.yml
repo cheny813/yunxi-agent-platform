@@ -11,6 +11,9 @@ yunxi:
     #   YUNXI_BFF_SECRET                   -> secret（必填）
     #   YUNXI_BFF_END_USER_ASSERTION_ENABLED -> end-user-assertion-enabled（默认 true）
     #   YUNXI_BFF_ALLOWED_USER_HEADER      -> allowed-user-header（默认 X-End-User）
+    #   YUNXI_BFF_REPORTED_ORG_ID          -> reported-org-id（可选，自报机构 ID，仅观测/展示）
+    #   YUNXI_BFF_REPORTED_ORG_NAME        -> reported-org-name（可选，自报机构展示名）
+    #   YUNXI_BFF_REPORTED_USER_NAME       -> reported-user-name（可选，自报用户展示名）
     #   YUNXI_BFF_SESSION_STORE_PATH       -> session-store-path（可选，缺省仅内存）
     #   YUNXI_BFF_PORT                     -> port（默认 8081，同时决定 server.port）
     # app-id / key-id / secret 缺一即启动失败，不存在 dev Basic 回退。

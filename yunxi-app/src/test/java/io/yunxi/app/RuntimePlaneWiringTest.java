@@ -79,6 +79,10 @@ class RuntimePlaneWiringTest {
                 "yunxi 同名平行追踪中间件必须从装配链移除");
         assertTrue(chain.stream().anyMatch(m -> m instanceof io.yunxi.app.tenant.TenantAccessMiddleware),
                 "租户准入中间件必须在协议无关链上，四协议与 IM 渠道共用同一闸门");
+        assertTrue(chain.stream().anyMatch(m -> m instanceof io.yunxi.app.identity.CallIdentityObservationMiddleware),
+                "调用身份观测中间件必须在协议无关链上，四协议统一在入口快照身份");
+        assertTrue(context.getBeanNamesForType(io.yunxi.app.identity.IdentityCatalogStore.class).length > 0,
+                "身份观测/目录存储必须装配为 bean，复用配置中心 DataSource");
     }
 
     @Test

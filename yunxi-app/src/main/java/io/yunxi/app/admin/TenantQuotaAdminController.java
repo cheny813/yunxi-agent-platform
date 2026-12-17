@@ -1,6 +1,7 @@
 package io.yunxi.app.admin;
 
 import io.yunxi.config.ConfigCenter;
+import io.yunxi.definition.OrgQuotaConfig;
 import io.yunxi.definition.TenantQuotaConfig;
 import io.yunxi.definition.UserQuotaConfig;
 import io.yunxi.observability.AdminAuditEvent;
@@ -52,11 +53,17 @@ public class TenantQuotaAdminController {
             Long dailyRequestLimit,
             Long concurrentSessionLimit,
             Long storageBytesLimit,
-            Long dailyTokenLimit) {
+            Long dailyTokenLimit,
+            Long dailyCostLimit,
+            Long dailyCostReserve) {
     }
 
-    /** 用户配额覆盖请求体；dailyTokenLimit 必填（清限额用 DELETE）。 */
-    public record UserQuotaRequest(Long dailyTokenLimit) {
+    /** 用户配额覆盖请求体；token 与金额限额至少一项必填（清限额用 DELETE）。 */
+    public record UserQuotaRequest(Long dailyTokenLimit, Long dailyCostLimit) {
+    }
+
+    /** 机构聚合配额请求体；字段可空（未设置维度不限额），全空拒绝（请用 DELETE 清除）。 */
+    public record OrgQuotaRequest(Long dailyRequestLimit, Long dailyTokenLimit, Long dailyCostLimit) {
     }
 
     /** 列出全部租户配额覆盖。 */
@@ -79,13 +86,15 @@ public class TenantQuotaAdminController {
             @RequestBody TenantQuotaRequest request) {
         if (tenantId == null || tenantId.isBlank() || request == null
                 || (request.dailyRequestLimit() == null && request.concurrentSessionLimit() == null
-                && request.storageBytesLimit() == null && request.dailyTokenLimit() == null)) {
+                && request.storageBytesLimit() == null && request.dailyTokenLimit() == null
+                && request.dailyCostLimit() == null)) {
             return ResponseEntity.badRequest().body(Map.of(
                     "error", "invalid_request",
                     "message", "至少设置一个限额维度；回到不限额请使用 DELETE"));
         }
         TenantQuotaConfig config = new TenantQuotaConfig(tenantId, request.dailyRequestLimit(),
-                request.concurrentSessionLimit(), request.storageBytesLimit(), request.dailyTokenLimit());
+                request.concurrentSessionLimit(), request.storageBytesLimit(), request.dailyTokenLimit(),
+                request.dailyCostLimit(), request.dailyCostReserve());
         configCenter.registerTenantQuotaConfig(config);
         emitAudit("tenant", tenantId, auditPayload(config));
         return ResponseEntity.ok(config);
@@ -105,20 +114,28 @@ public class TenantQuotaAdminController {
         return configCenter.listUserQuotaConfigs(tenantId);
     }
 
-    /** 设置（或覆盖）用户级每日 token 限额；dailyTokenLimit 缺失拒绝（400）。 */
+    /** 设置（或覆盖）用户级每日 token / 金额限额；两项均缺失拒绝（400）。 */
     @PutMapping("/tenants/{tenantId}/users/{userId}")
     public ResponseEntity<Object> putUserQuota(@PathVariable String tenantId,
             @PathVariable String userId, @RequestBody UserQuotaRequest request) {
-        if (request == null || request.dailyTokenLimit() == null) {
+        if (request == null || (request.dailyTokenLimit() == null && request.dailyCostLimit() == null)) {
             return ResponseEntity.badRequest().body(Map.of(
                     "error", "invalid_request",
-                    "message", "dailyTokenLimit 必填；回到不限额请使用 DELETE"));
+                    "message", "dailyTokenLimit 与 dailyCostLimit 至少一项必填；回到不限额请使用 DELETE"));
         }
-        UserQuotaConfig config = new UserQuotaConfig(tenantId, userId, request.dailyTokenLimit());
+        UserQuotaConfig config = new UserQuotaConfig(tenantId, userId,
+                request.dailyTokenLimit(), request.dailyCostLimit());
         configCenter.registerUserQuotaConfig(config);
-        emitAudit("user", tenantId + "/" + userId,
-                Map.of("tenantId", tenantId, "userId", userId,
-                        "dailyTokenLimit", request.dailyTokenLimit()));
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("tenantId", tenantId);
+        payload.put("userId", userId);
+        if (request.dailyTokenLimit() != null) {
+            payload.put("dailyTokenLimit", request.dailyTokenLimit());
+        }
+        if (request.dailyCostLimit() != null) {
+            payload.put("dailyCostLimit", request.dailyCostLimit());
+        }
+        emitAudit("user", tenantId + "/" + userId, payload);
         return ResponseEntity.ok(config);
     }
 
@@ -129,6 +146,61 @@ public class TenantQuotaAdminController {
         configCenter.removeUserQuotaConfig(tenantId, userId);
         emitAudit("user", tenantId + "/" + userId,
                 Map.of("tenantId", tenantId, "userId", userId, "cleared", true));
+        return ResponseEntity.ok(Map.of("removed", true));
+    }
+
+    /** 列出指定租户下的全部机构聚合配额覆盖。 */
+    @GetMapping("/tenants/{tenantId}/orgs")
+    public List<OrgQuotaConfig> listOrgQuotas(@PathVariable String tenantId) {
+        return configCenter.listOrgQuotaConfigs(tenantId);
+    }
+
+    /** 读取单条机构聚合配额；未设置返回 404。 */
+    @GetMapping("/tenants/{tenantId}/orgs/{orgId}")
+    public ResponseEntity<OrgQuotaConfig> getOrgQuota(@PathVariable String tenantId,
+            @PathVariable String orgId) {
+        return configCenter.getOrgQuotaConfig(tenantId, orgId)
+                .map(ResponseEntity::ok)
+                .orElseGet(() -> ResponseEntity.notFound().build());
+    }
+
+    /** 设置（或覆盖）机构聚合配额；全空请求体拒绝（400）。 */
+    @PutMapping("/tenants/{tenantId}/orgs/{orgId}")
+    public ResponseEntity<Object> putOrgQuota(@PathVariable String tenantId,
+            @PathVariable String orgId, @RequestBody OrgQuotaRequest request) {
+        if (tenantId == null || tenantId.isBlank() || orgId == null || orgId.isBlank() || request == null
+                || (request.dailyRequestLimit() == null && request.dailyTokenLimit() == null
+                && request.dailyCostLimit() == null)) {
+            return ResponseEntity.badRequest().body(Map.of(
+                    "error", "invalid_request",
+                    "message", "至少设置一个限额维度；回到不限额请使用 DELETE"));
+        }
+        OrgQuotaConfig config = new OrgQuotaConfig(tenantId, orgId,
+                request.dailyRequestLimit(), request.dailyTokenLimit(), request.dailyCostLimit());
+        configCenter.registerOrgQuotaConfig(config);
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("tenantId", tenantId);
+        payload.put("orgId", orgId);
+        if (request.dailyRequestLimit() != null) {
+            payload.put("dailyRequestLimit", request.dailyRequestLimit());
+        }
+        if (request.dailyTokenLimit() != null) {
+            payload.put("dailyTokenLimit", request.dailyTokenLimit());
+        }
+        if (request.dailyCostLimit() != null) {
+            payload.put("dailyCostLimit", request.dailyCostLimit());
+        }
+        emitAudit("org", tenantId + "/" + orgId, payload);
+        return ResponseEntity.ok(config);
+    }
+
+    /** 删除机构聚合配额，该机构回到不限额。 */
+    @DeleteMapping("/tenants/{tenantId}/orgs/{orgId}")
+    public ResponseEntity<Object> deleteOrgQuota(@PathVariable String tenantId,
+            @PathVariable String orgId) {
+        configCenter.removeOrgQuotaConfig(tenantId, orgId);
+        emitAudit("org", tenantId + "/" + orgId,
+                Map.of("tenantId", tenantId, "orgId", orgId, "cleared", true));
         return ResponseEntity.ok(Map.of("removed", true));
     }
 
@@ -143,7 +215,7 @@ public class TenantQuotaAdminController {
         }
     }
 
-    /** 审计事件租户维度：tenant scope 直接取 target；user scope 取 target 首段。 */
+    /** 审计事件租户维度：tenant scope 直接取 target；user/org scope 取 target 首段。 */
     private static String tenantIdOf(String scope, String target) {
         return "tenant".equals(scope) ? target : target.split("/", 2)[0];
     }
@@ -163,6 +235,12 @@ public class TenantQuotaAdminController {
         }
         if (config.dailyTokenLimit() != null) {
             payload.put("dailyTokenLimit", config.dailyTokenLimit());
+        }
+        if (config.dailyCostLimit() != null) {
+            payload.put("dailyCostLimit", config.dailyCostLimit());
+        }
+        if (config.dailyCostReserve() != null) {
+            payload.put("dailyCostReserve", config.dailyCostReserve());
         }
         return payload;
     }

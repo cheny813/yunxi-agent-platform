@@ -5,12 +5,15 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
@@ -32,9 +35,13 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 @RequestMapping({"/api/**", "/v1/**", "/js/**"})
 public class BffProxyController {
 
+    private static final Logger log = LoggerFactory.getLogger(BffProxyController.class);
+
     private static final Set<String> BROWSER_AUTH_HEADERS = Set.of(
             "authorization", "cookie", "x-yunxi-app-id", "x-yunxi-key-id",
-            "x-yunxi-secret", "x-yunxi-end-user");
+            "x-yunxi-secret", "x-yunxi-end-user",
+            // 自报头由服务端配置注入，禁止浏览器自带值透传伪造观测数据。
+            "x-yunxi-reported-org", "x-yunxi-reported-org-name", "x-yunxi-reported-user-name");
     private static final Set<String> HOP_BY_HOP_HEADERS = Set.of(
             "connection", "proxy-connection", "keep-alive", "transfer-encoding",
             "upgrade", "te", "trailer", "host", "content-length");
@@ -80,7 +87,10 @@ public class BffProxyController {
         if (sessionId != null) {
             sessionDirectory.upsert(properties.getAppId(), userId, sessionId, title);
         }
-        if (isStreamingRequest(request, body)) {
+        boolean streaming = isStreamingRequest(request, body);
+        log.info("[proxy] {} {} user={} streaming={} session={}", request.getMethod(),
+                request.getRequestURI(), userId, streaming, sessionId == null ? "-" : sessionId);
+        if (streaming) {
             return stream(request, response, body, userId, title);
         }
         return forward(request, body, userId, title);
@@ -91,6 +101,7 @@ public class BffProxyController {
                               String body,
                               String userId,
                               String title) {
+        long startedAt = System.nanoTime();
         SseEmitter emitter = new SseEmitter(SSE_TIMEOUT_MS);
         response.setHeader(HttpHeaders.CACHE_CONTROL, "no-cache, no-transform");
         response.setHeader("X-Accel-Buffering", "no");
@@ -119,9 +130,13 @@ public class BffProxyController {
                             // 上游非 2xx（断言被拒、凭证失效等）时 retrieve 抛 WebClientResponseException。
                             // 此时响应尚未提交：把真实状态码与错误正文写回浏览器，让显式 401/4xx 可见；
                             // 若流已提交（中途故障），只能 completeWithError 终结流。
+                            log.warn("[proxy] SSE {} {} 上游异常（{} ms）：{}", request.getMethod(),
+                                    request.getRequestURI(), elapsedMs(startedAt), error.getMessage());
                             if (error instanceof WebClientResponseException upstreamError
                                     && !response.isCommitted()) {
                                 try {
+                                    log.warn("[proxy] SSE {} {} 上游状态={}，原样回传浏览器", request.getMethod(),
+                                            request.getRequestURI(), upstreamError.getStatusCode().value());
                                     response.setStatus(upstreamError.getStatusCode().value());
                                     String contentType = upstreamError.getHeaders()
                                             .getFirst(HttpHeaders.CONTENT_TYPE);
@@ -140,7 +155,8 @@ public class BffProxyController {
                                 emitter.completeWithError(error);
                             }
                         },
-                        emitter::complete);
+                        () -> log.info("[proxy] SSE {} {} 透传完成（{} ms）", request.getMethod(),
+                                request.getRequestURI(), elapsedMs(startedAt)));
         return emitter;
     }
 
@@ -149,6 +165,7 @@ public class BffProxyController {
                                            String body,
                                            String userId,
                                            String title) {
+        long startedAt = System.nanoTime();
         ResponseEntity<String> upstream = webClient.method(HttpMethod.valueOf(request.getMethod()))
                 .uri(targetUri(request))
                 .headers(headers -> applyTrustedHeaders(request, headers))
@@ -160,10 +177,19 @@ public class BffProxyController {
                                 .body(text)))
                 .block();
         if (upstream == null) {
+            log.warn("[proxy] {} {} 上游无响应（{} ms），返回 502", request.getMethod(),
+                    request.getRequestURI(), elapsedMs(startedAt));
             return ResponseEntity.status(502).body("");
         }
+        log.info("[proxy] {} {} -> upstream={} ({} ms)", request.getMethod(), request.getRequestURI(),
+                upstream.getStatusCode().value(), elapsedMs(startedAt));
         registerFromEvent(upstream.getBody(), userId, title);
         return upstream;
+    }
+
+    /** 从纳秒起点算出毫秒耗时。 */
+    private static long elapsedMs(long startedAt) {
+        return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt);
     }
 
     /** 透传浏览器请求头并覆盖平台凭证头，防止浏览器自带凭证劫持上游身份。 */
@@ -182,6 +208,22 @@ public class BffProxyController {
         if (properties.isEndUserAssertionEnabled()) {
             headers.set("X-Yunxi-End-User", assertionIssuer.issue(endUserResolver.resolve(request)));
         }
+        // 自报机构/姓名由服务端配置注入，与签名的身份断言严格隔离：只进平台观测表与下拉展示。
+        // HTTP 头仅承载 ASCII，中文展示名按 form-urlencoded 编码，平台入口解码后落观测表。
+        if (!properties.getReportedOrgId().isBlank()) {
+            headers.set("X-Yunxi-Reported-Org", encodeReported(properties.getReportedOrgId()));
+        }
+        if (!properties.getReportedOrgName().isBlank()) {
+            headers.set("X-Yunxi-Reported-Org-Name", encodeReported(properties.getReportedOrgName()));
+        }
+        if (!properties.getReportedUserName().isBlank()) {
+            headers.set("X-Yunxi-Reported-User-Name", encodeReported(properties.getReportedUserName()));
+        }
+    }
+
+    /** 自报展示值按 UTF-8 form-urlencoded 编码，使非 ASCII 展示名跨越 HTTP 头的 ASCII 限制。 */
+    private static String encodeReported(String value) {
+        return URLEncoder.encode(value, StandardCharsets.UTF_8);
     }
 
     /** 回传上游响应头，剔除逐跳头避免代理链路语义错乱。 */

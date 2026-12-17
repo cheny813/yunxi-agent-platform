@@ -44,6 +44,8 @@ public class InMemoryConfigCenter implements ConfigCenter {
     private final Map<String, io.yunxi.definition.TenantQuotaConfig> tenantQuotaConfigs = new ConcurrentHashMap<>();
     /** 用户级配额覆盖表：key=tenantId:userId（即 config.itemId()），value=配额覆盖。 */
     private final Map<String, io.yunxi.definition.UserQuotaConfig> userQuotaConfigs = new ConcurrentHashMap<>();
+    /** 机构聚合配额覆盖：key=tenantId:orgId。 */
+    private final Map<String, io.yunxi.definition.OrgQuotaConfig> orgQuotaConfigs = new ConcurrentHashMap<>();
     /** Agent 长期权限规则集表：key=agentId（即 ruleset.itemId()），value=权限规则集。 */
     private final Map<String, AgentPermissionRuleset> permissionRulesets = new ConcurrentHashMap<>();
     /** 模型目录条目表：key=逻辑名（即 entry.itemId()），value=目录条目。 */
@@ -319,6 +321,32 @@ public class InMemoryConfigCenter implements ConfigCenter {
     @Override
     public void removeUserQuotaConfig(String tenantId, String userId) {
         userQuotaConfigs.remove(tenantId + ":" + userId);
+    }
+
+    /** 注册（覆盖）机构聚合配额（按 tenantId:orgId 覆盖，最新胜出）。 */
+    @Override
+    public void registerOrgQuotaConfig(io.yunxi.definition.OrgQuotaConfig config) {
+        orgQuotaConfigs.put(config.itemId(), config);
+    }
+
+    /** 按租户 + 机构读取聚合配额；未设置返回 empty（不限额，fail-open）。 */
+    @Override
+    public Optional<io.yunxi.definition.OrgQuotaConfig> getOrgQuotaConfig(String tenantId, String orgId) {
+        return Optional.ofNullable(orgQuotaConfigs.get(tenantId + ":" + orgId));
+    }
+
+    /** 列出指定租户下的全部机构配额覆盖（不可变快照）。 */
+    @Override
+    public List<io.yunxi.definition.OrgQuotaConfig> listOrgQuotaConfigs(String tenantId) {
+        return orgQuotaConfigs.values().stream()
+                .filter(config -> config.tenantId().equals(tenantId))
+                .toList();
+    }
+
+    /** 按租户 + 机构移除配额覆盖（若存在），该机构回到不限额。 */
+    @Override
+    public void removeOrgQuotaConfig(String tenantId, String orgId) {
+        orgQuotaConfigs.remove(tenantId + ":" + orgId);
     }
 
     /** 注册（覆盖）模型目录条目（按逻辑名覆盖，最新胜出）。 */

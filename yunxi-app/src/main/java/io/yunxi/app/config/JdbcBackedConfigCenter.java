@@ -15,6 +15,7 @@ import io.yunxi.definition.IdentityLink;
 import io.yunxi.definition.ApplicationCredential;
 import io.yunxi.definition.ModelBinding;
 import io.yunxi.definition.ModelCatalogEntry;
+import io.yunxi.definition.OrgQuotaConfig;
 import io.yunxi.definition.RegisteredApplication;
 import io.yunxi.definition.Tenant;
 import io.yunxi.definition.TenantQuotaConfig;
@@ -81,6 +82,8 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
     private static final String KIND_TENANT_QUOTA = "tenant_quota";
     /** kind：用户级配额覆盖（管理端写入，运行时 TenantQuotaMiddleware 读）。 */
     private static final String KIND_USER_QUOTA = "user_quota";
+    /** kind：机构聚合配额覆盖（管理端写入，运行时 TenantQuotaMiddleware 读）。 */
+    private static final String KIND_ORG_QUOTA = "org_quota";
     /** kind：模型目录条目（管理端写入，运行时经框架 ModelRegistry 翻译注册）。 */
     private static final String KIND_MODEL_CATALOG = "model_catalog";
     /** kind：租户级模型绑定（管理端写入，逐调用路由读）。 */
@@ -138,6 +141,8 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
     private volatile Map<String, TenantQuotaConfig> tenantQuotaConfigs = Map.of();
     /** 用户级配额覆盖镜像：key=tenantId:userId。 */
     private volatile Map<String, UserQuotaConfig> userQuotaConfigs = Map.of();
+    /** 机构聚合配额覆盖镜像：key=tenantId:orgId。 */
+    private volatile Map<String, OrgQuotaConfig> orgQuotaConfigs = Map.of();
     /** 模型目录镜像：key=逻辑名。 */
     private volatile Map<String, ModelCatalogEntry> modelCatalog = Map.of();
     /** 租户模型绑定镜像：key=tenantId。 */
@@ -219,6 +224,8 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
                 TenantQuotaConfig::itemId);
         userQuotaConfigs = loadAll(KIND_USER_QUOTA, UserQuotaConfig.class,
                 UserQuotaConfig::itemId);
+        orgQuotaConfigs = loadAll(KIND_ORG_QUOTA, OrgQuotaConfig.class,
+                OrgQuotaConfig::itemId);
         modelCatalog = loadAll(KIND_MODEL_CATALOG, ModelCatalogEntry.class,
                 ModelCatalogEntry::itemId);
         modelBindings = loadAll(KIND_MODEL_BINDING, ModelBinding.class,
@@ -487,6 +494,7 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
                 || KIND_APPLICATION_CREDENTIAL.equals(kind) || KIND_IDENTITY_LINK.equals(kind)
                 || KIND_CALLER_POLICY.equals(kind) || KIND_ALLOCATION.equals(kind)
                 || KIND_TENANT_QUOTA.equals(kind) || KIND_USER_QUOTA.equals(kind)
+                || KIND_ORG_QUOTA.equals(kind)
                 || KIND_MODEL_CATALOG.equals(kind) || KIND_MODEL_BINDING.equals(kind)
                 || KIND_AGENT_RULE.equals(kind);
     }
@@ -919,6 +927,44 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
         bumpRevision(ConfigRevisionGate.GROUP_TENANT);
     }
 
+    /** 注册（覆盖）机构聚合配额：落库 + 更新镜像 + 广播 + 递增租户配置族版本（最新胜出）。 */
+    @Override
+    public void registerOrgQuotaConfig(OrgQuotaConfig config) {
+        upsert(KIND_ORG_QUOTA, config.itemId(), config);
+        synchronized (tenantImageLock) {
+            orgQuotaConfigs = plus(orgQuotaConfigs, config.itemId(), config);
+        }
+        broadcast(CrossInstanceEventType.TENANT_CONFIG_CHANGED);
+        bumpRevision(ConfigRevisionGate.GROUP_TENANT);
+    }
+
+    /** 按租户 + 机构读取聚合配额覆盖（热路径只读内存镜像）；未设置返回 empty（该机构不限额，fail-open）。 */
+    @Override
+    public Optional<OrgQuotaConfig> getOrgQuotaConfig(String tenantId, String orgId) {
+        ensureTenantFresh();
+        return Optional.ofNullable(orgQuotaConfigs.get(tenantId + ":" + orgId));
+    }
+
+    /** 列出指定租户下的全部机构配额覆盖（不可变快照）。 */
+    @Override
+    public List<OrgQuotaConfig> listOrgQuotaConfigs(String tenantId) {
+        ensureTenantFresh();
+        return orgQuotaConfigs.values().stream()
+                .filter(config -> config.tenantId().equals(tenantId))
+                .toList();
+    }
+
+    /** 按租户 + 机构移除配额覆盖：删库 + 更新镜像 + 广播 + 递增版本，该机构回到不限额。 */
+    @Override
+    public void removeOrgQuotaConfig(String tenantId, String orgId) {
+        delete(KIND_ORG_QUOTA, tenantId + ":" + orgId);
+        synchronized (tenantImageLock) {
+            orgQuotaConfigs = minus(orgQuotaConfigs, tenantId + ":" + orgId);
+        }
+        broadcast(CrossInstanceEventType.TENANT_CONFIG_CHANGED);
+        bumpRevision(ConfigRevisionGate.GROUP_TENANT);
+    }
+
     /** 注册（覆盖）模型目录条目：落库 + 更新镜像 + 广播 + 递增租户配置族版本（最新胜出）。 */
     @Override
     public void registerModelCatalogEntry(ModelCatalogEntry entry) {
@@ -1169,6 +1215,8 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
                 TenantQuotaConfig::itemId);
         Map<String, UserQuotaConfig> freshUserQuota = loadAll(KIND_USER_QUOTA, UserQuotaConfig.class,
                 UserQuotaConfig::itemId);
+        Map<String, OrgQuotaConfig> freshOrgQuota = loadAll(KIND_ORG_QUOTA, OrgQuotaConfig.class,
+                OrgQuotaConfig::itemId);
         Map<String, ModelCatalogEntry> freshModelCatalog = loadAll(KIND_MODEL_CATALOG,
                 ModelCatalogEntry.class, ModelCatalogEntry::itemId);
         Map<String, ModelBinding> freshModelBindings = loadAll(KIND_MODEL_BINDING,
@@ -1179,6 +1227,7 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
             tenantImage = fresh;
             tenantQuotaConfigs = freshTenantQuota;
             userQuotaConfigs = freshUserQuota;
+            orgQuotaConfigs = freshOrgQuota;
             modelCatalog = freshModelCatalog;
             modelBindings = freshModelBindings;
             agentRules = freshAgentRules;

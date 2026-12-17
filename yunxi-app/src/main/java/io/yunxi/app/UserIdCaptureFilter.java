@@ -49,6 +49,13 @@ public class UserIdCaptureFilter implements jakarta.servlet.Filter {
     /** 完整身份快照属性：AG-UI 等把请求处理提交到独立线程池的入口，从此处取服务端身份事实。 */
     public static final String INVOCATION_ATTR = "yunxi.invocationSnapshot";
 
+    /** 第三方自报机构 ID 头（未验签，仅观测/展示；由第三方 BFF 服务端注入）。 */
+    public static final String REPORTED_ORG_HEADER = "X-Yunxi-Reported-Org";
+    /** 第三方自报机构展示名头（未验签）。 */
+    public static final String REPORTED_ORG_NAME_HEADER = "X-Yunxi-Reported-Org-Name";
+    /** 第三方自报用户展示名头（未验签）。 */
+    public static final String REPORTED_USER_NAME_HEADER = "X-Yunxi-Reported-User-Name";
+
     /** 传统身份归一解析器：认证主体名 -> X-Yunxi-User。 */
     private final ProtocolUserIdResolver userIdResolver;
     /** 身份 SPI：dev 模式可为 null（不验签），生产模式提供验签结果。 */
@@ -103,13 +110,18 @@ public class UserIdCaptureFilter implements jakarta.servlet.Filter {
                     request.setAttribute(APP_ID_ATTR, call.appId());
                 }
                 InvocationContext attached = new InvocationContext(
-                        call.tenantId(), null, call.userId(), call.appId(), traceId(request), Map.of());
+                        call.tenantId(), null, call.userId(), call.appId(), traceId(request),
+                        InvocationContext.claimsWithReported(call.orgId(), call.siteId(),
+                                decodeReported(request.getHeader(REPORTED_ORG_HEADER)),
+                                decodeReported(request.getHeader(REPORTED_ORG_NAME_HEADER)),
+                                decodeReported(request.getHeader(REPORTED_USER_NAME_HEADER))));
                 InvocationContext.attach(attached);
                 request.setAttribute(INVOCATION_ATTR, AguiIdentitySnapshot.serialize(attached));
-                // 验签后的 tenant / user / app 必须覆盖入站裸头：下游只信包装后的头，
-                // 不覆盖则攻击者可持合法 JWT 伪造头越权切换租户或冒用他人身份与应用。
+                // 验签后的 tenant / user / app / org / site 必须覆盖入站裸头：下游只信包装后的头，
+                // 不覆盖则攻击者可持合法 JWT 伪造头越权切换租户、冒用身份或伪造机构 scope。
                 downstream = new VerifiedIdentityRequestWrapper(request, call.tenantId(), call.userId(),
-                        call.appId() != null && !call.appId().isBlank() ? call.appId() : null);
+                        call.appId() != null && !call.appId().isBlank() ? call.appId() : null,
+                        call.orgId(), call.siteId());
             } else {
                 Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
                 String headerUser = request.getHeader("X-Yunxi-User");
@@ -119,13 +131,34 @@ public class UserIdCaptureFilter implements jakarta.servlet.Filter {
                 }
                 InvocationContext attached = new InvocationContext(
                         request.getHeader("X-Tenant-Id"), null, userId,
-                        request.getHeader("X-Yunxi-App-Id"), traceId(request), Map.of());
+                        request.getHeader("X-Yunxi-App-Id"), traceId(request),
+                        InvocationContext.claimsWithReported(
+                                request.getHeader("X-Yunxi-Org"), request.getHeader("X-Yunxi-Site"),
+                                decodeReported(request.getHeader(REPORTED_ORG_HEADER)),
+                                decodeReported(request.getHeader(REPORTED_ORG_NAME_HEADER)),
+                                decodeReported(request.getHeader(REPORTED_USER_NAME_HEADER))));
                 InvocationContext.attach(attached);
                 request.setAttribute(INVOCATION_ATTR, AguiIdentitySnapshot.serialize(attached));
             }
             filterChain.doFilter(downstream, response);
         } finally {
             InvocationContext.clear();
+        }
+    }
+
+    /**
+     * 自报头值解码：第三方 BFF 对展示名做 {@code application/x-www-form-urlencoded} 编码以跨越 HTTP 头
+     * 的 ASCII 限制（中文名否则被网桥压成 '?'）。仅当值含 {@code %} 时按 UTF-8 解码，原始 ASCII 值原样返回；
+     * 解码失败（畸形转义）回退原值——自报值仅用于展示，不触发拒绝。
+     */
+    private static String decodeReported(String value) {
+        if (value == null || value.indexOf('%') < 0) {
+            return value;
+        }
+        try {
+            return java.net.URLDecoder.decode(value, java.nio.charset.StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            return value;
         }
     }
 
@@ -160,7 +193,7 @@ public class UserIdCaptureFilter implements jakarta.servlet.Filter {
         return headers;
     }
 
-    /** 覆写 tenant / user / app 三头为验签值，其余头委托原请求；伪造裸头一律不可见。 */
+    /** 覆写 tenant / user / app / org / site 五头为验签值，其余头委托原请求；伪造裸头一律不可见。 */
     private static final class VerifiedIdentityRequestWrapper extends HttpServletRequestWrapper {
         /** 租户头名（覆写为验签值）。 */
         private static final String HEADER_TENANT = "X-Tenant-Id";
@@ -168,23 +201,33 @@ public class UserIdCaptureFilter implements jakarta.servlet.Filter {
         private static final String HEADER_USER = "X-Yunxi-User";
         /** 应用头名（覆写为验签值，无应用身份时遮蔽）。 */
         private static final String HEADER_APP = "X-Yunxi-App-Id";
+        /** 机构 scope 头名（覆写为验签值，无机构时遮蔽）。 */
+        private static final String HEADER_ORG = "X-Yunxi-Org";
+        /** 站点 scope 头名（覆写为验签值，无站点时遮蔽）。 */
+        private static final String HEADER_SITE = "X-Yunxi-Site";
         /** 验签后的租户 ID。 */
         private final String verifiedTenant;
         /** 验签后的用户 ID。 */
         private final String verifiedUser;
         /** 验签后的应用 ID；null 表示无应用身份。 */
         private final String verifiedApp;
+        /** 验签后的机构 scope；空串表示无机构归属。 */
+        private final String verifiedOrg;
+        /** 验签后的站点 scope；空串表示无站点归属。 */
+        private final String verifiedSite;
 
-        /** 用验签后的 tenant/user/app 构造请求包装器。 */
+        /** 用验签后的五维身份构造请求包装器。 */
         VerifiedIdentityRequestWrapper(HttpServletRequest request, String verifiedTenant,
-                String verifiedUser, String verifiedApp) {
+                String verifiedUser, String verifiedApp, String verifiedOrg, String verifiedSite) {
             super(request);
             this.verifiedTenant = verifiedTenant;
             this.verifiedUser = verifiedUser;
             this.verifiedApp = verifiedApp;
+            this.verifiedOrg = verifiedOrg == null ? "" : verifiedOrg;
+            this.verifiedSite = verifiedSite == null ? "" : verifiedSite;
         }
 
-        /** 返回三身份头对应的验签值；其余头名返回 null（交由原请求处理）。 */
+        /** 返回身份头对应的验签值；其余头名返回 null（交由原请求处理）。 */
         private String verifiedValueOf(String name) {
             if (HEADER_TENANT.equalsIgnoreCase(name)) {
                 return verifiedTenant;
@@ -193,28 +236,39 @@ public class UserIdCaptureFilter implements jakarta.servlet.Filter {
                 return verifiedUser;
             }
             if (HEADER_APP.equalsIgnoreCase(name)) {
-                // 验签无应用身份时返回 null：遮蔽伪造的应用裸头，而非透传或空串。
                 return verifiedApp;
+            }
+            if (HEADER_ORG.equalsIgnoreCase(name)) {
+                return verifiedOrg.isEmpty() ? null : verifiedOrg;
+            }
+            if (HEADER_SITE.equalsIgnoreCase(name)) {
+                return verifiedSite.isEmpty() ? null : verifiedSite;
             }
             return null;
         }
 
-        /** 头值读取：应用头始终返回验签值（无身份则 null），其余头优先验签值再回落原请求。 */
+        /** 是否是无身份即遮蔽的头（app / org / site）：返回验签值，无身份时 null 不回落裸头。 */
+        private boolean isMaskingHeader(String name) {
+            return HEADER_APP.equalsIgnoreCase(name)
+                    || HEADER_ORG.equalsIgnoreCase(name)
+                    || HEADER_SITE.equalsIgnoreCase(name);
+        }
+
+        /** 头值读取：遮蔽头始终返回验签值（无身份则 null），其余头优先验签值再回落原请求。 */
         @Override
         public String getHeader(String name) {
-            if (HEADER_APP.equalsIgnoreCase(name)) {
-                // 验签无应用身份时返回 null：遮蔽伪造的应用裸头，而非透传。
-                return verifiedApp;
+            if (isMaskingHeader(name)) {
+                return verifiedValueOf(name);
             }
             String verified = verifiedValueOf(name);
             return verified != null ? verified : super.getHeader(name);
         }
 
-        /** 多值头读取：应用头无身份返回空枚举，其余头返回验签单值或原请求值。 */
+        /** 多值头读取：遮蔽头无身份返回空枚举，其余头返回验签单值或原请求值。 */
         @Override
         public Enumeration<String> getHeaders(String name) {
             String verified = verifiedValueOf(name);
-            if (HEADER_APP.equalsIgnoreCase(name) && verifiedApp == null) {
+            if (isMaskingHeader(name) && verified == null) {
                 return Collections.emptyEnumeration();
             }
             if (verified != null) {

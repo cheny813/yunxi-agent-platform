@@ -158,20 +158,89 @@ export interface OperationRequest {
   note?: string
 }
 
-/** 租户配额覆盖（唯一存储是 ConfigCenter；null 维度不限额，全 null 等价不限额）。 */
+/** 租户配额覆盖（唯一存储是 ConfigCenter；null 维度不限额，全 null 等价不限额）。金额字段单位为微元（1e-6 元）。 */
 export interface TenantQuotaConfig {
   tenantId: string
   dailyRequestLimit?: number | null
   concurrentSessionLimit?: number | null
   storageBytesLimit?: number | null
   dailyTokenLimit?: number | null
+  dailyCostLimit?: number | null
+  dailyCostReserve?: number | null
 }
 
-/** 用户级配额覆盖（在租户配额之外按单个用户再限每日 token）。 */
+/** 用户级配额覆盖（在租户配额之外按单个用户再限每日 token / 金额）。金额单位为微元。 */
 export interface UserQuotaConfig {
   tenantId: string
   userId: string
   dailyTokenLimit?: number | null
+  dailyCostLimit?: number | null
+}
+
+/** 机构聚合配额（该机构下所有用户之和的上限，桶键不含 userId）。金额单位为微元。 */
+export interface OrgQuotaConfig {
+  tenantId: string
+  orgId: string
+  dailyRequestLimit?: number | null
+  dailyTokenLimit?: number | null
+  dailyCostLimit?: number | null
+}
+
+/** token 类别（价目按类别计价，框架事件无 model 身份）。 */
+export type TokenClass = 'INPUT' | 'OUTPUT'
+
+/** 价目版本行（append-only，validTo 为 null 表示当前生效版本；modelId 空串 = 租户默认兜底价）。 */
+export interface TokenPrice {
+  tenantId: string
+  modelId: string
+  tokenClass: TokenClass
+  pricePerMillion: string
+  validFrom: string
+  validTo?: string | null
+  createdAt: string
+}
+
+/** 用量账本行（计费唯一真相源，可计费 token = input + output；modelId 为本次调用路由决策的模型）。 */
+export interface UsageRecord {
+  tenantId: string
+  appId: string
+  orgId: string
+  siteId: string
+  userId: string
+  modelId: string
+  requestPreview: string
+  inputTokens: number
+  outputTokens: number
+  occurredAt: string
+  traceId: string
+  replyId: string
+}
+
+/** 账单行（按 org/site/user/model 分组，可逐行对账）。 */
+export interface BillLine {
+  billId: number
+  orgId: string
+  siteId: string
+  userId: string
+  modelId: string
+  inputTokens: number
+  outputTokens: number
+  amount: string
+  priceVersion: string
+}
+
+/** 金额账单（不可变快照，含逐行明细）。 */
+export interface Bill {
+  id: number
+  tenantId: string
+  orgId: string
+  periodFrom: string
+  periodTo: string
+  currency: string
+  totalAmount: string
+  unpricedRows: number
+  createdAt: string
+  lines: BillLine[]
 }
 
 export interface HealthResponse {
@@ -481,4 +550,38 @@ export interface DurableCutoverConfigView {
 export interface ModelProviderWhitelistView {
   allowedProviderIds: string[]
   spiProviderIds: string[]
+}
+
+// ---- 调用身份观测与机构目录 ----
+
+/** 身份候选项：value 始终是原始 ID；展示名按权威 > 自报 > 原始叠加。 */
+export interface IdentityCandidate {
+  id: string
+  displayName: string
+  /** DIRECTORY=目录权威名 / REPORTED=第三方自报(未验签) / RAW=无展示名回退原始 ID。 */
+  source: 'DIRECTORY' | 'REPORTED' | 'RAW'
+}
+
+/** 身份候选查询结果：机构候选 + 用户候选。 */
+export interface IdentityCandidates {
+  orgs: IdentityCandidate[]
+  users: IdentityCandidate[]
+}
+
+/** 机构目录条目（管理端维护的权威机构元数据）。 */
+export interface OrgDirectory {
+  tenantId: string
+  orgId: string
+  parentOrgId: string
+  nature: string
+  displayName: string
+  updatedAt: string
+}
+
+/** 机构目录写入请求（tenant 取路径、updatedAt 服务端生成）。 */
+export interface OrgWriteRequest {
+  orgId: string
+  parentOrgId?: string
+  nature?: string
+  displayName?: string
 }

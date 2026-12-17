@@ -26,7 +26,22 @@ public record CallIdentity(
         /** 终端用户标识，来自 IdP JWT 的 sub。 */
         String userId,
         /** 调用方应用标识，来自 JWT 的 azp；本地开发裸头无此值时为空串。 */
-        String appId) implements AuthenticatedPrincipal {
+        String appId,
+        /** 机构 scope，来自 IdP JWT 的 org_id；无机构归属时为空串。 */
+        String orgId,
+        /** 站点 scope，来自 IdP JWT 的 site_id；无站点归属时为空串。 */
+        String siteId) implements AuthenticatedPrincipal {
+
+    /** 兼容既有三参构造：无 org/site scope 时为空串占位，行为与本扩展之前一致。 */
+    public CallIdentity(String tenantId, String userId, String appId) {
+        this(tenantId, userId, appId, "", "");
+    }
+
+    /** 规范化：org/site 为 null 时归一为空串（claim 缺失等价于无 scope）。 */
+    public CallIdentity {
+        orgId = orgId == null ? "" : orgId;
+        siteId = siteId == null ? "" : siteId;
+    }
 
     /** 已认证主体名：即终端用户标识 {@code userId}（缺失时为 {@code null}）。 */
     @Override
