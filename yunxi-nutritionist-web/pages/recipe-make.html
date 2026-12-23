@@ -573,6 +573,9 @@
       if (a2uiPanel) { a2uiPanel.hidden = true; $('a2ui-area').innerHTML = ''; }
       const macroPanel = $('macro-panel');
       if (macroPanel) { macroPanel.hidden = true; $('macro-area').innerHTML = ''; }
+      // 智能界面载荷先暂存，等本次生成结束再挂载，避免卡片还在生成时就高亮显示。
+      let pendingA2ui = null;
+      let generationDone = false;
 
       try {
         // 路线 A：走 resident-nutrition-assistant Agent（居民口径，含真实营养评分链路 evaluate_recipe）
@@ -602,25 +605,21 @@
             live.textContent = livePreview(full);
           },
           onDone: (full) => {
+            generationDone = true;
             // 流结束：流式阶段的「说明卡片」原位保留（位置不变、不跳动）；
             // 下方骨架替换为真实结构化卡片（评分圆环 + 微量元素 + 食谱安排）。
             // 二者共存 = 完整方案，读出「同一张卡片长完整」的连贯感，而非第二波输出。
             const prose = renderProse(stripJson(full));
             const plan = parsePlan(full);
             const proseCard = '<div class="plan-prose"><span class="prose-tag">营养方案说明</span>' + prose + '</div>';
-            if (!plan) {
-              // 解析失败兜底：保留说明卡片（已剥离 JSON），不补结构化卡片
-              area.innerHTML = proseCard;
-              return;
-            }
-            area.innerHTML = proseCard + buildPlanStructured(plan);
+            // 解析失败兜底：保留说明卡片（已剥离 JSON），不补结构化卡片
+            area.innerHTML = plan ? proseCard + buildPlanStructured(plan) : proseCard;
+            if (pendingA2ui) mountA2ui(pendingA2ui);
           },
           onA2ui: (payload) => {
-            // A2UI 界面载荷（后端已校验）：经官方 @a2ui/web_core 引擎渲染到独立面板
-            const panel = $('a2ui-panel');
-            if (!panel) return;
-            panel.hidden = false;
-            window.A2uiRenderer.mountA2ui($('a2ui-area'), payload);
+            // A2UI 载荷常在流式中途到达；先暂存，onDone 后再挂载，避免提前高亮。
+            pendingA2ui = payload;
+            if (generationDone) mountA2ui(payload);
           },
           onMacroDsl: (dsl) => {
             // @macroui/a2ui DSL 报表/图表：由公共渲染组件渲染到独立面板
@@ -772,8 +771,34 @@
       return html;
     }
 
+    // 工具被拒后的重试轮次会把同一段开场白原样续写到流里，折叠连续重复的整句块。
+    function collapseRepeatedBlocks(text) {
+      const parts = text.split(/(?<=[。！？!?])/);
+      let changed = true;
+      let guard = 0;
+      while (changed && guard++ < 64) {
+        changed = false;
+        for (let i = 0; i < parts.length && !changed; i++) {
+          const max = Math.min(4, Math.floor((parts.length - i) / 2));
+          for (let n = max; n >= 1; n--) {
+            let same = true;
+            for (let k = 0; k < n; k++) {
+              if (parts[i + k].trim() !== parts[i + n + k].trim()) { same = false; break; }
+            }
+            if (same) {
+              parts.splice(i + n, n);
+              changed = true;
+              break;
+            }
+          }
+        }
+      }
+      return parts.join('');
+    }
+
     function stripJson(text) {
-      return text.replace(/```json[\s\S]*?```/g, '').replace(/\{[\s\S]*\}/, '').replace(/\n{3,}/g, '\n\n').trim();
+      return collapseRepeatedBlocks(
+        text.replace(/```json[\s\S]*?```/g, '').replace(/\{[\s\S]*\}/, '').replace(/\n{3,}/g, '\n\n')).trim();
     }
 
     // 流式阶段预览：只展示方案说明文案，把用于渲染卡片的 ```json 块隐藏，
@@ -782,12 +807,19 @@
     function livePreview(text) {
       const idx = text.indexOf('```json');
       let s = idx >= 0 ? text.slice(0, idx) : text;
-      s = s
+      s = collapseRepeatedBlocks(s)
         .replace(/[ \t]+\n/g, '\n')   // 去行尾空白
         .replace(/\n{3,}/g, '\n\n')   // 3+ 换行折叠为一个空行
         .replace(/^\n+/, '')          // 去开头空行
         .replace(/\n+$/, '');         // 去结尾空行
       return s;
+    }
+
+    function mountA2ui(payload) {
+      const panel = $('a2ui-panel');
+      if (!panel) return;
+      panel.hidden = false;
+      window.A2uiRenderer.mountA2ui($('a2ui-area'), payload);
     }
 
     // 纯文本/Markdown 方案的基础渲染：先转义防 XSS，再识别标题/列表/加粗，保证可读性

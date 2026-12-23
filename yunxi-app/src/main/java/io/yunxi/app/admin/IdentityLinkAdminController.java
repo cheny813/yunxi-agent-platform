@@ -1,7 +1,11 @@
 package io.yunxi.app.admin;
 
+import io.yunxi.app.AdminDataScopeGuard;
+import io.yunxi.app.AdminIdentityResolver;
 import io.yunxi.config.ConfigCenter;
 import io.yunxi.config.identity.IdentitySource;
+import io.yunxi.definition.AdminCredential;
+import io.yunxi.definition.AdminTenantScope;
 import io.yunxi.definition.IdentityLink;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -46,6 +50,8 @@ public class IdentityLinkAdminController {
     private final IdentityLinkBindingService bindingService;
     /** 管理审计出口提供者：可选，缺失时批量导入不留管理审计（不阻断主链路）。 */
     private final ObjectProvider<io.yunxi.observability.AdminAuditSink> adminAuditSinkProvider;
+    /** 管理身份解析：批量导入逐行校验租户归属的单一主体来源。 */
+    private final AdminIdentityResolver identityResolver;
 
     /** 注入配置中心、审计出口提供者、身份来源列表与绑定服务。 */
     public IdentityLinkAdminController(
@@ -53,12 +59,14 @@ public class IdentityLinkAdminController {
             ObjectProvider<io.yunxi.observability.AuditSink> auditSinkProvider,
             List<IdentitySource> identitySources,
             IdentityLinkBindingService bindingService,
-            ObjectProvider<io.yunxi.observability.AdminAuditSink> adminAuditSinkProvider) {
+            ObjectProvider<io.yunxi.observability.AdminAuditSink> adminAuditSinkProvider,
+            AdminIdentityResolver identityResolver) {
         this.configCenter = configCenter;
         this.auditSinkProvider = auditSinkProvider;
         this.identitySources = identitySources != null ? identitySources : List.of();
         this.bindingService = bindingService;
         this.adminAuditSinkProvider = adminAuditSinkProvider;
+        this.identityResolver = identityResolver;
     }
 
     /** 绑定请求体。version 为可选乐观版本号；status 可选（默认 ACTIVE）。 */
@@ -131,6 +139,9 @@ public class IdentityLinkAdminController {
                     "error", "source_unavailable",
                     "message", "身份来源 " + source + " 读取失败: " + e.getMessage()));
         }
+        AdminCredential operator = identityResolver.current();
+        AdminDataScopeGuard.requireTenants(
+                links.stream().map(IdentityLink::tenantId).toList(), operator);
         int created = 0;
         int rebound = 0;
         int unchanged = 0;
@@ -147,7 +158,7 @@ public class IdentityLinkAdminController {
         body.put("created", created);
         body.put("rebound", rebound);
         body.put("unchanged", unchanged);
-        emitImportAudit(source, created, rebound, unchanged, links.size());
+        emitImportAudit(operator, source, created, rebound, unchanged, links.size());
         return ResponseEntity.ok(body);
     }
 
@@ -177,6 +188,9 @@ public class IdentityLinkAdminController {
             return ResponseEntity.badRequest().body(Map.of(
                     "error", "invalid_request", "message", "CSV 解析失败: " + e.getMessage()));
         }
+        AdminCredential operator = identityResolver.current();
+        AdminDataScopeGuard.requireTenants(
+                links.stream().map(IdentityLink::tenantId).toList(), operator);
         int created = 0;
         int rebound = 0;
         int unchanged = 0;
@@ -192,19 +206,27 @@ public class IdentityLinkAdminController {
         body.put("created", created);
         body.put("rebound", rebound);
         body.put("unchanged", unchanged);
-        emitImportAudit("upload", created, rebound, unchanged, links.size());
+        emitImportAudit(operator, "upload", created, rebound, unchanged, links.size());
         return ResponseEntity.ok(body);
     }
 
-    /** 批量导入的管理审计：分类计数进 payload，供 /v1/admin/audit 追溯批量操作。 */
-    private void emitImportAudit(String target, int created, int rebound, int unchanged, int total) {
+    /** 批量导入的管理审计：操作者与租户取当前账号，分类计数进 payload 供审计追溯。 */
+    private void emitImportAudit(AdminCredential operator, String target,
+            int created, int rebound, int unchanged, int total) {
         io.yunxi.observability.AdminAuditSink sink = adminAuditSinkProvider.getIfAvailable();
         if (sink != null) {
             sink.emit(new io.yunxi.observability.AdminAuditEvent(
-                    java.time.Instant.now(), "admin", "system", "identity_link.import", target, "SUCCESS",
+                    java.time.Instant.now(), operator.username(), auditTenantId(operator),
+                    "identity_link.import", target, "SUCCESS",
                     Map.of("source", target, "total", total,
                             "created", created, "rebound", rebound, "unchanged", unchanged)));
         }
+    }
+
+    /** LIST 范围账号取首个授权租户；全租户账号留空，与全局管理审计一致。 */
+    private static String auditTenantId(AdminCredential credential) {
+        return credential.tenantScope() == AdminTenantScope.ALL
+                ? "" : credential.allowedTenantIds().stream().findFirst().orElse("");
     }
 
     /** 列出全部身份绑定（可按 tenantId / channel 过滤）。 */

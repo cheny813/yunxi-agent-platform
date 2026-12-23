@@ -1,8 +1,10 @@
 package io.yunxi.app.admin;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -11,6 +13,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import io.yunxi.app.AdminIdentityResolver;
 import io.yunxi.config.ConfigCenter;
 import io.yunxi.config.identity.IdentitySource;
 import io.yunxi.definition.IdentityLink;
@@ -53,9 +56,12 @@ class IdentityLinkImportEndpointTest {
         when(adminAuditProvider.getIfAvailable()).thenReturn(adminAuditSink);
 
         IdentityLinkBindingService service = new IdentityLinkBindingService(configCenter, auditSinkProvider);
+        AdminIdentityResolver identityResolver = mock(AdminIdentityResolver.class);
+        when(identityResolver.current()).thenReturn(
+                io.yunxi.definition.AdminCredential.fullAccess("import-admin", ""));
         mockMvc = MockMvcBuilders.standaloneSetup(
                         new IdentityLinkAdminController(configCenter, auditSinkProvider,
-                                List.of(staticSource), service, adminAuditProvider))
+                                List.of(staticSource), service, adminAuditProvider, identityResolver))
                 .setMessageConverters(new MappingJackson2HttpMessageConverter())
                 .build();
     }
@@ -213,6 +219,8 @@ class IdentityLinkImportEndpointTest {
         verify(adminAuditSink).emit(captor.capture());
         io.yunxi.observability.AdminAuditEvent event = captor.getValue();
         assertEquals("identity_link.import", event.action());
+        assertEquals("import-admin", event.operator());
+        assertEquals("", event.tenantId());
         assertEquals("upload", event.target());
         assertEquals("SUCCESS", event.outcome());
         assertEquals(2, event.payload().get("total"));
@@ -232,6 +240,8 @@ class IdentityLinkImportEndpointTest {
         verify(adminAuditSink).emit(captor.capture());
         io.yunxi.observability.AdminAuditEvent event = captor.getValue();
         assertEquals("identity_link.import", event.action());
+        assertEquals("import-admin", event.operator());
+        assertEquals("", event.tenantId());
         assertEquals("static", event.target());
         assertEquals(1, event.payload().get("total"));
     }
@@ -245,9 +255,12 @@ class IdentityLinkImportEndpointTest {
         ObjectProvider<AuditSink> auditSinkProvider = mock(ObjectProvider.class);
         when(auditSinkProvider.getIfAvailable()).thenReturn(null);
         IdentityLinkBindingService service = new IdentityLinkBindingService(configCenter, auditSinkProvider);
+        AdminIdentityResolver identityResolver = mock(AdminIdentityResolver.class);
+        when(identityResolver.current()).thenReturn(
+                io.yunxi.definition.AdminCredential.fullAccess("import-admin", ""));
         MockMvc bare = MockMvcBuilders.standaloneSetup(
                         new IdentityLinkAdminController(configCenter, auditSinkProvider,
-                                List.of(staticSource), service, absentProvider))
+                                List.of(staticSource), service, absentProvider, identityResolver))
                 .setMessageConverters(new MappingJackson2HttpMessageConverter())
                 .build();
         when(configCenter.getIdentityLink(any(), any(), any())).thenReturn(Optional.empty());
@@ -256,5 +269,57 @@ class IdentityLinkImportEndpointTest {
         bare.perform(post("/v1/admin/identity-links/import").param("source", "static"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.total").value(1));
+    }
+
+    @Test
+    void importAuditUsesScopedOperatorTenant() throws Exception {
+        MockMvc scoped = scopedMockMvc("scoped-admin");
+        when(configCenter.getIdentityLink(any(), any(), any())).thenReturn(Optional.empty());
+        when(staticSource.fetch()).thenReturn(List.of(link("dingtalk", "u1", "user-001")));
+
+        scoped.perform(post("/v1/admin/identity-links/import").param("source", "static"))
+                .andExpect(status().isOk());
+
+        ArgumentCaptor<io.yunxi.observability.AdminAuditEvent> captor =
+                ArgumentCaptor.forClass(io.yunxi.observability.AdminAuditEvent.class);
+        verify(adminAuditSink).emit(captor.capture());
+        assertEquals("scoped-admin", captor.getValue().operator());
+        assertEquals("t1", captor.getValue().tenantId());
+    }
+
+    @Test
+    void importRejectsScopedAdminForForeignTenant() throws Exception {
+        MockMvc scoped = scopedMockMvc("scoped-admin");
+        IdentityLink foreign = new IdentityLink("t2", "dingtalk", "u9", "user-009",
+                IdentityLinkStatus.ACTIVE, "2026-12-01T00:00:00Z", 1);
+        when(staticSource.fetch()).thenReturn(List.of(foreign));
+
+        assertThrows(Exception.class,
+                () -> scoped.perform(post("/v1/admin/identity-links/import").param("source", "static")));
+
+        org.mockito.Mockito.verifyNoInteractions(adminAuditSink);
+        org.mockito.Mockito.verify(configCenter, never()).registerIdentityLink(any());
+    }
+
+    private MockMvc scopedMockMvc(String username) {
+        ObjectProvider<AuditSink> auditSinkProvider = mock(ObjectProvider.class);
+        when(auditSinkProvider.getIfAvailable()).thenReturn(null);
+        IdentityLinkBindingService service = new IdentityLinkBindingService(configCenter, auditSinkProvider);
+        AdminIdentityResolver scopedResolver = mock(AdminIdentityResolver.class);
+        when(scopedResolver.current()).thenReturn(new io.yunxi.definition.AdminCredential(
+                username, "", "now", io.yunxi.definition.AdminAccountStatus.ACTIVE,
+                List.of("*"), io.yunxi.definition.AdminTenantScope.LIST, List.of("t1")));
+        return MockMvcBuilders.standaloneSetup(
+                        new IdentityLinkAdminController(configCenter, auditSinkProvider,
+                                List.of(staticSource), service, adminAuditProvider(), scopedResolver))
+                .setMessageConverters(new MappingJackson2HttpMessageConverter())
+                .build();
+    }
+
+    @SuppressWarnings("unchecked")
+    private ObjectProvider<io.yunxi.observability.AdminAuditSink> adminAuditProvider() {
+        ObjectProvider<io.yunxi.observability.AdminAuditSink> provider = mock(ObjectProvider.class);
+        when(provider.getIfAvailable()).thenReturn(adminAuditSink);
+        return provider;
     }
 }

@@ -121,6 +121,28 @@ class AgentDefinitionLoaderTest {
         AgentDefinitionLoader.assertGloballyUnique(List.of(a, b));
     }
 
+    @Test
+    void nutritionistDeniesUngrantedRagToolAndDocumentsScoringFallback() {
+        InMemoryConfigCenter center = new InMemoryConfigCenter();
+        new AgentDefinitionLoader(center, new DefaultAgentSpecValidator()).load();
+        AgentSpec spec = center.getAgentSpec("resident-nutrition-assistant");
+        assertTrue(spec != null, "发布包须包含营养师定义");
+
+        assertTrue(spec.toolkit() != null
+                        && spec.toolkit().deniedToolNames().containsAll(
+                                java.util.List.of("rag_retrieve", "web_search", "web_fetch")),
+                "营养师未放行 rag_retrieve/web_search/web_fetch，须在构建期移除，避免模型反复调用被拒空转");
+        String prompt = spec.identity().description();
+        assertTrue(prompt.contains("评分服务未启动"),
+                "MCP 未启动时须有明确降级分支，仍输出完整食谱且不编造评分");
+        assertTrue(prompt.indexOf("评分服务降级（MCP 未启动") > prompt.indexOf("nutritionScore"),
+                "降级分支须位于通用评分格式约束之后，避免被后续强指令覆盖");
+        assertTrue(prompt.contains("以本次请求实际可见的工具列表为准"),
+                "历史记忆中的工具不可用结论不得压制当前工具列表，避免反复检索记忆空转");
+        assertTrue(prompt.contains("重新调用 `evaluate_recipe`"),
+                "调整宏量营养素后须用调整后参数重新评分，不得沿用调整前的分数");
+    }
+
     /** 先跑一次加载以取到真实的 classpath 定义，再据此构造测试用变体。 */
     private AgentSpec firstPublishedSpecSeed() {
         InMemoryConfigCenter center = new InMemoryConfigCenter();
@@ -190,6 +212,21 @@ class AgentDefinitionLoaderTest {
         @Override
         public java.util.Optional<io.yunxi.definition.AdminCredential> getAdminCredential(String username) {
             return delegate.getAdminCredential(username);
+        }
+
+        @Override
+        public boolean registerAdminCredentialIfAbsent(io.yunxi.definition.AdminCredential credential) {
+            return delegate.registerAdminCredentialIfAbsent(credential);
+        }
+
+        @Override
+        public java.util.List<io.yunxi.definition.AdminCredential> listAdminCredentials() {
+            return delegate.listAdminCredentials();
+        }
+
+        @Override
+        public void removeAdminCredential(String username) {
+            delegate.removeAdminCredential(username);
         }
 
         @Override

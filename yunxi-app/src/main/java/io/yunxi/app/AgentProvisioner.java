@@ -4,6 +4,7 @@ import io.agentscope.core.agui.registry.AguiAgentRegistry;
 import io.agentscope.core.a2a.server.card.ConfigurableAgentCard;
 import io.agentscope.core.a2a.server.transport.TransportProperties;
 import io.agentscope.core.middleware.MiddlewareBase;
+import io.agentscope.core.model.ToolSchema;
 import io.agentscope.harness.agent.HarnessAgent;
 import io.agentscope.harness.agent.gateway.HarnessGateway;
 import io.agentscope.spring.boot.admin.registry.AgentRegistry;
@@ -11,6 +12,7 @@ import io.yunxi.capability.McpDirectory;
 import io.yunxi.definition.AgentSpec;
 import org.a2aproject.sdk.spec.TransportProtocol;
 import org.springframework.beans.factory.ObjectProvider;
+import io.yunxi.app.mcp.MemoryCapabilityInvalidation;
 import io.yunxi.app.shard.AgentShardResolver;
 import io.yunxi.app.startup.StartupGate;
 import io.yunxi.runtime.AgentConfigurer;
@@ -90,10 +92,14 @@ public class AgentProvisioner {
     private final McpDirectory mcpDirectory;
     /** 跨实例事件总线（可选）：用于 MCP 恢复/定义变更时广播，让所有实例同时重新布建。 */
     private final ObjectProvider<io.yunxi.fabric.CrossInstanceEventBus> eventBusProvider;
+    /** 能力真值刷新时对既有长期记忆执行确定性失效。 */
+    private final MemoryCapabilityInvalidation memoryCapabilityInvalidation;
     /** MCP 恢复事件订阅句柄，应用关闭时释放，避免总线持有已销毁 bean。 */
     private volatile reactor.core.Disposable rebuildEventSubscription;
     /** Agent 删除事件订阅句柄，应用关闭时释放。 */
     private volatile reactor.core.Disposable agentRemovedSubscription;
+    /** MCP 目录变更事件订阅句柄，应用关闭时释放。 */
+    private volatile reactor.core.Disposable catalogChangedSubscription;
 
     /** 构建期 MCP 注册失败的待换装登记（agentId → 定义快照与失败服务器集合）。 */
     private final Map<String, PendingRebuild> pendingRebuilds = new ConcurrentHashMap<>();
@@ -123,11 +129,13 @@ public class AgentProvisioner {
             @Value("${yunxi.a2a.host:localhost}") String a2aHost,
             @Value("${yunxi.a2a.port:8080}") int a2aPort,
             @Value("${yunxi.a2a.path-prefix:/a2a}") String a2aPathPrefix,
-            ObjectProvider<io.yunxi.fabric.CrossInstanceEventBus> eventBusProvider) {
+            ObjectProvider<io.yunxi.fabric.CrossInstanceEventBus> eventBusProvider,
+            MemoryCapabilityInvalidation memoryCapabilityInvalidation) {
         this.agentExecutor = agentExecutor;
         this.a2aIdentityResolver = a2aIdentityResolver;
         this.a2aExecutorProvider = a2aExecutorProvider;
         this.eventBusProvider = eventBusProvider;
+        this.memoryCapabilityInvalidation = memoryCapabilityInvalidation;
         this.agentDefinitionLoader = agentDefinitionLoader;
         this.agentConfigurer = agentConfigurer;
         this.aguiAgentRegistry = aguiAgentRegistry;
@@ -218,6 +226,7 @@ public class AgentProvisioner {
                 continue;
             }
             registerAll(entry.agentId(), entry.provisioned().agent());
+            refreshCapabilityTruth(entry.agentId(), entry.provisioned().agent());
             if (!entry.provisioned().failedMcpServers().isEmpty()) {
                 // 构建期 MCP 不可达：登记待换装，目标恢复可达后整体重建实例（probeAndRebuild 调度）。
                 pendingRebuilds.put(entry.agentId(), new PendingRebuild(
@@ -294,7 +303,9 @@ public class AgentProvisioner {
                 io.yunxi.fabric.CrossInstanceEventType.MCP_RECOVERED, this::onMcpRecovered);
         agentRemovedSubscription = bus.subscribe(
                 io.yunxi.fabric.CrossInstanceEventType.AGENT_REMOVED, this::onAgentRemoved);
-        log.info("已订阅 MCP 恢复 / Agent 删除跨实例广播");
+        catalogChangedSubscription = bus.subscribe(
+                io.yunxi.fabric.CrossInstanceEventType.AGENT_CAPABILITY_CHANGED, this::onAgentCapabilityChanged);
+        log.info("已订阅 MCP 恢复 / Agent 能力变更 / Agent 删除跨实例广播");
     }
 
     /** 应用关闭时释放事件订阅，避免总线继续持有本实例回调。 */
@@ -307,6 +318,10 @@ public class AgentProvisioner {
         reactor.core.Disposable removedSubscription = agentRemovedSubscription;
         if (removedSubscription != null) {
             removedSubscription.dispose();
+        }
+        reactor.core.Disposable catalogSubscription = catalogChangedSubscription;
+        if (catalogSubscription != null) {
+            catalogSubscription.dispose();
         }
     }
 
@@ -332,6 +347,7 @@ public class AgentProvisioner {
         try {
             AgentConfigurer.ProvisionedAgent provisioned = agentConfigurer.configureDetailed(specOpt.get());
             registerAll(agentId, provisioned.agent());
+            refreshCapabilityTruth(agentId, provisioned.agent());
             // 主 Agent 重建时同步更新主绑定，避免 mainAgentId 指向已替换的旧实例。
             if (agentId.equals(mainAgentId)) {
                 harnessGateway.bindMainAgent(provisioned.agent());
@@ -347,6 +363,21 @@ public class AgentProvisioner {
             log.info("Agent 精确重建完成：agent={}", agentId);
         } catch (RuntimeException e) {
             log.warn("Agent 精确重建失败：agent={}，保留现有实例", agentId, e);
+        }
+    }
+
+    /** 以构建终态工具箱为能力真值，失效既有长期记忆中与当前工具集冲突的过期结论。 */
+    private void refreshCapabilityTruth(String agentId, HarnessAgent agent) {
+        if (agent == null || agent.getToolkit() == null) {
+            return;
+        }
+        Set<String> equippedToolNames = agent.getToolkit().getToolSchemas().stream()
+                .map(ToolSchema::getName)
+                .collect(Collectors.toSet());
+        try {
+            memoryCapabilityInvalidation.invalidate(agentId, equippedToolNames);
+        } catch (RuntimeException e) {
+            log.warn("能力真值刷新记忆失效失败：agent={} err={}", agentId, e.getMessage());
         }
     }
 
@@ -405,6 +436,27 @@ public class AgentProvisioner {
             reprovisionSingleAgent(agentId);
         } catch (Exception e) {
             log.warn("MCP 恢复广播处理失败：agent={}，本轮跳过", agentId, e);
+        }
+    }
+
+    /**
+     * 处理 Agent 能力或权限变更广播：重新布建目标 Agent，使其能力真值与长期记忆治理提示词同步刷新。
+     *
+     * <p>与 {@link #onMcpRecovered} 共用精确重建路径；事件只携带 agentId，真相源仍是 ConfigCenter 最新定义。</p>
+     */
+    public void onAgentCapabilityChanged(io.yunxi.fabric.CrossInstanceEvent event) {
+        if (event.getType() != io.yunxi.fabric.CrossInstanceEventType.AGENT_CAPABILITY_CHANGED) {
+            return;
+        }
+        Object agentIdObj = event.getPayload() == null ? null : event.getPayload().get("agentId");
+        if (!(agentIdObj instanceof String agentId) || agentId.isBlank()) {
+            log.warn("Agent 能力变更事件缺少 agentId，跳过能力真值刷新");
+            return;
+        }
+        try {
+            reprovisionSingleAgent(agentId);
+        } catch (Exception e) {
+            log.warn("Agent 能力变更广播处理失败：agent={}，本轮跳过", agentId, e);
         }
     }
 

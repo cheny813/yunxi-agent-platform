@@ -1,6 +1,9 @@
 import type {
   AgentIdentity,
   AgentRuleRequest,
+  AdminGrantRequest,
+  AdminMe,
+  AdminUserView,
   Bill,
   OrgQuotaConfig,
   TokenClass,
@@ -293,6 +296,30 @@ export const adminApi = {
       request<{ changed: boolean }>('/v1/admin/account/password', {
         method: 'POST',
         body: JSON.stringify({ currentPassword, newPassword }),
+      }),
+  },
+
+  /** 平台管理员账号全生命周期管理。 */
+  users: {
+    me: () => request<AdminMe>('/v1/admin/users/me'),
+    list: () => request<{ users: AdminUserView[] }>('/v1/admin/users'),
+    menuCatalog: () => request<{ codes: string[] }>('/v1/admin/users/menu-catalog'),
+    create: (username: string, password: string) =>
+      request<{ created: boolean }>('/v1/admin/users', {
+        method: 'POST',
+        body: JSON.stringify({ username, password }),
+      }),
+    changeStatus: (username: string, status: 'ACTIVE' | 'DISABLED') =>
+      request<{ changed: boolean }>(`/v1/admin/users/${enc(username)}/status`, {
+        method: 'POST',
+        body: JSON.stringify({ status }),
+      }),
+    remove: (username: string) =>
+      request<{ deleted: boolean }>(`/v1/admin/users/${enc(username)}`, { method: 'DELETE' }),
+    grant: (username: string, grant: AdminGrantRequest) =>
+      request<{ granted: boolean }>(`/v1/admin/users/${enc(username)}/grant`, {
+        method: 'PUT',
+        body: JSON.stringify(grant),
       }),
   },
 

@@ -8,7 +8,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import io.yunxi.app.AgentProvisioner;
+import io.yunxi.app.AgentCapabilityChangeNotifier;
 import io.yunxi.config.ConfigCenter;
 import io.yunxi.definition.AgentSpec;
 import io.yunxi.definition.CustomAgentDefinition;
@@ -29,11 +29,11 @@ import org.springframework.security.core.context.SecurityContextHolder;
 class CustomAgentAdminControllerTest {
 
     private final CustomAgentCatalog catalog = mock(CustomAgentCatalog.class);
-    private final AgentProvisioner provisioner = mock(AgentProvisioner.class);
+    private final AgentCapabilityChangeNotifier capabilityNotifier = mock(AgentCapabilityChangeNotifier.class);
     private final ConfigCenter configCenter = mock(ConfigCenter.class);
     private final AdminAuditSink auditSink = mock(AdminAuditSink.class);
     private final CustomAgentAdminController controller =
-            new CustomAgentAdminController(catalog, provisioner, configCenter, auditSink);
+            new CustomAgentAdminController(catalog, capabilityNotifier, configCenter, auditSink);
 
     @AfterEach
     void clearSecurityContext() {
@@ -49,7 +49,7 @@ class CustomAgentAdminControllerTest {
                 "t1", "a", "identity:\n  name: A\n", "admin"));
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        verify(provisioner, org.mockito.Mockito.never()).reprovisionSingleAgent(any());
+        verify(capabilityNotifier, org.mockito.Mockito.never()).notifyChanged(any());
     }
 
     @Test
@@ -61,7 +61,7 @@ class CustomAgentAdminControllerTest {
                 new CustomAgentAdminController.OperationRequest("admin", "note"));
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        verify(provisioner).reprovisionSingleAgent("custom.t1.a");
+        verify(capabilityNotifier).notifyChanged("custom.t1.a");
     }
 
     @Test

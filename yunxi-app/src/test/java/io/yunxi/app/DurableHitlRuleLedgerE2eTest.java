@@ -85,12 +85,12 @@ class DurableHitlRuleLedgerE2eTest {
             when(provisioned.getToolkit()).thenReturn(toolkit);
             AgentLookup lookup = mock(AgentLookup.class);
             when(lookup.get("agent-1")).thenReturn(provisioned);
-            AgentProvisioner provisioner = mock(AgentProvisioner.class);
+            AgentCapabilityChangeNotifier capabilityNotifier = mock(AgentCapabilityChangeNotifier.class);
             MockMvc mvc = MockMvcBuilders.standaloneSetup(
                             new DurableAdminController(staticProvider(runtime),
                                     staticProvider(metrics), staticProvider(new RecordingSink(audit)),
-                                    configCenter, lookup, provisioner),
-                            new PermissionRuleAdminController(configCenter, provisioner,
+                                    configCenter, lookup, capabilityNotifier),
+                            new PermissionRuleAdminController(configCenter, capabilityNotifier,
                                     staticProvider(new RecordingSink(audit)), staticProvider(metrics)))
                     .setMessageConverters(new MappingJackson2HttpMessageConverter())
                     .build();
@@ -116,7 +116,7 @@ class DurableHitlRuleLedgerE2eTest {
             assertThat(configCenter.getPermissionRuleset("agent-1")).isPresent();
             assertThat(audit.get().action()).isEqualTo("permission.rule.change");
             assertThat(audit.get().outcome()).isEqualTo("SUCCESS");
-            verifyReprovisioned(provisioner);
+            verifyReprovisioned(capabilityNotifier);
 
             // 第二轮（新会话 → 权限上下文按账本重建）：同类调用直接放行，不再 WAITING。
             SessionKey second = new SessionKey("tenant-a", "chat-ledger-2");
@@ -170,7 +170,7 @@ class DurableHitlRuleLedgerE2eTest {
             MockMvc mvc = MockMvcBuilders.standaloneSetup(
                             new DurableAdminController(staticProvider(runtime),
                                     staticProvider(metrics), staticProvider(new RecordingSink(audit)),
-                                    configCenter, lookup, mock(AgentProvisioner.class)))
+                                    configCenter, lookup, mock(AgentCapabilityChangeNotifier.class)))
                     .setMessageConverters(new MappingJackson2HttpMessageConverter())
                     .build();
             runtime.start();
@@ -229,8 +229,8 @@ class DurableHitlRuleLedgerE2eTest {
     }
 
     /** 布建器精确重建被真实端点触发（本测试经重建工厂按 claim 验证合并语义）。 */
-    private static void verifyReprovisioned(AgentProvisioner provisioner) {
-        org.mockito.Mockito.verify(provisioner).reprovisionSingleAgent("agent-1");
+    private static void verifyReprovisioned(AgentCapabilityChangeNotifier capabilityNotifier) {
+        org.mockito.Mockito.verify(capabilityNotifier).notifyChanged("agent-1");
     }
 
     private static <T> org.springframework.beans.factory.ObjectProvider<T> staticProvider(T value) {

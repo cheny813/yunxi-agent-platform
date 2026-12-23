@@ -42,7 +42,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 class PermissionRuleAdminControllerTest {
 
     private final ConfigCenter configCenter = mock(ConfigCenter.class);
-    private final AgentProvisioner agentProvisioner = mock(AgentProvisioner.class);
+    private final AgentCapabilityChangeNotifier capabilityNotifier = mock(AgentCapabilityChangeNotifier.class);
     private final AtomicReference<AdminAuditEvent> audit = new AtomicReference<>();
     private final RecordingMetrics metrics = new RecordingMetrics();
 
@@ -51,7 +51,7 @@ class PermissionRuleAdminControllerTest {
     @BeforeEach
     void setUp() {
         mvc = MockMvcBuilders.standaloneSetup(new PermissionRuleAdminController(
-                        configCenter, agentProvisioner, providerOf(new AdminAuditSink() {
+                        configCenter, capabilityNotifier, providerOf(new AdminAuditSink() {
                             @Override
                             public void emit(AdminAuditEvent event) {
                                 audit.set(event);
@@ -123,7 +123,7 @@ class PermissionRuleAdminControllerTest {
         verify(configCenter).registerPermissionRuleset(captor.capture());
         assertThat(captor.getValue().rules()).hasSize(1);
         assertThat(captor.getValue().rules().get(0).toolName()).isEqualTo("rm");
-        verify(agentProvisioner).reprovisionSingleAgent("agent-1");
+        verify(capabilityNotifier).notifyChanged("agent-1");
         assertThat(audit.get().action()).isEqualTo("permission.rule.change");
         assertThat(audit.get().outcome()).isEqualTo("SUCCESS");
         assertThat(audit.get().payload()).containsEntry("agentId", "agent-1")
@@ -147,7 +147,7 @@ class PermissionRuleAdminControllerTest {
 
         verify(configCenter).removePermissionRuleset("agent-1");
         verify(configCenter, never()).registerPermissionRuleset(any());
-        verify(agentProvisioner).reprovisionSingleAgent("agent-1");
+        verify(capabilityNotifier).notifyChanged("agent-1");
     }
 
     @Test
@@ -165,7 +165,7 @@ class PermissionRuleAdminControllerTest {
 
         verify(configCenter, never()).registerPermissionRuleset(any());
         verify(configCenter, never()).removePermissionRuleset(any());
-        verify(agentProvisioner, never()).reprovisionSingleAgent(any());
+        verify(capabilityNotifier, never()).notifyChanged(any());
     }
 
     @Test
@@ -184,7 +184,7 @@ class PermissionRuleAdminControllerTest {
                 .andExpect(status().isBadRequest());
 
         verify(configCenter, never()).registerPermissionRuleset(any());
-        verify(agentProvisioner, never()).reprovisionSingleAgent(any());
+        verify(capabilityNotifier, never()).notifyChanged(any());
     }
 
     private static AgentPermissionRule rule(String toolName, PermissionRuleBehavior behavior) {

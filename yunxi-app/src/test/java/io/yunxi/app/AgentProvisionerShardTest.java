@@ -61,7 +61,8 @@ class AgentProvisionerShardTest {
                 loader, configurer, agui, a2a, gateway, mock(io.yunxi.runtime.AgentExecutor.class),
                 new A2aIdentityResolver(), new A2aExecutorProvider(), List.of(), regProvider,
                 gate, resolver, mcpDirectory,
-                "localhost", 8080, "/a2a", mock(org.springframework.beans.factory.ObjectProvider.class));
+                "localhost", 8080, "/a2a", mock(org.springframework.beans.factory.ObjectProvider.class),
+                mock(io.yunxi.app.mcp.MemoryCapabilityInvalidation.class));
         provisioner.provision();
 
         verify(agui).registerFactory(eq("a"), any());

@@ -8,6 +8,8 @@
 
 ### 新增
 
+- **管理员账号生命周期与授权（菜单权限 + 数据权限）**：新增账号停用/启用、删除与授权端点（`POST /v1/admin/users/{username}/status`、`DELETE /v1/admin/users/{username}`、`PUT /v1/admin/users/{username}/grant`、`GET /v1/admin/users/me`）；停用账号立即拒绝认证，最后一个 ACTIVE 全权限管理员不可停用/删除/回收全权限（防自锁）。授权模型为账号直绑菜单权限码（前端路由 path，`*` 表示全部）与租户数据域（`ALL` 或 `LIST` + `allowedTenantIds`）；所有账号（含新建）初始全权限、按需回收。管理控制台「用户管理」页支持停用/启用、删除与授权表单，菜单码目录由 `GET /v1/admin/users/menu-catalog` 下发；账号写操作仅限全权限管理员，防止受限账号自我扩权；登录后拉取 `/me` 按权限过滤菜单与路由。**数据权限由后端统一切面强制**：所有管理端点按当前账号租户白名单校验 `tenantId`，并按应用 / Agent ID 反查租户（含请求体 `appId` / `agentId`；多个来源任一越权即 403），全局列表结果按白名单收缩，前端隐藏仅为体验。所有写操作落 `user.*` 管理审计。
+- **管理员账号管理与添加用户**：新增 `GET /v1/admin/users`（列表，不携带口令哈希）与 `POST /v1/admin/users`（创建新账号，用户名唯一原子判重、重名 409 不覆盖既有凭证；用户名 1–64 位限字母/数字/下划线/点/连字符，口令 ≥ 8 位）。账号真相源沿用配置中心 `admin_credential` kind（BCrypt 哈希），认证路径直读数据库，新账号创建后即时全局生效（多实例一致）；所有账号权限一致（同获平台管理角色），菜单与数据权限暂不区分。创建落 `user.create` 管理审计。管理控制台新增「用户管理」页（列表 + 添加用户对话框）。
 - **子 Agent 引用关联（refAgentId）**：`subagents.subagents` 各行新增两种来源形态——内联声明（原有）与引用已有 Agent（`refAgentId` 指向同租户已 `PUBLISHED` 的自定义 Agent）。引用模式下能力（提示词 / 模型 / 工具 / 技能 / 步数）只有一份真相，全部来自被引用 Agent 自己的已发布定义，父定义不复制能力数据；被引用 Agent 更新重新发布后下一次委派即生效。护栏：`refAgentId` 与内联能力字段互斥（校验器拒绝混填）；发布门禁拒绝跨租户、未发布 / 不存在与自引用引用，并对已发布定义做循环引用环检测（保存 / 发布 / 回滚入口同批把关）；运行期经框架原生 `subagentFactory` 装配，子 Agent 权限为被引用 Agent 权限与父 Agent 有效拒绝集的交集（引用不绕过父级工具边界），每次委派按父会话派生子会话（多父复用不串状态），被引用 Agent 回滚 / 摘除后委派显式报错不静默降级。管理控制台「子 Agent 编排」表单新增「内联声明 / 引用已有 Agent」来源切换，引用模式只展示已发布自定义 Agent 下拉与可选覆盖描述。
 - **HITL 裁决沉淀为长期权限规则（规则账本）**：管理端裁决请求支持可选 `saveRule=true`，把本次批准/拒绝沉淀为该 Agent 对该工具的长期 ALLOW/DENY 规则（批准→ALLOW、拒绝→DENY）。规则唯一真相源是配置中心（`permission_rule` kind，按 Agent 整体原子替换，多实例经既有失效广播最终一致），构建期经框架原生合并语义注入权限上下文并触发热重建：同类调用不再进入人工确认。合并语义安全边界：账本 ALLOW 只在有人值守（DEFAULT）模式生效，无人值守白名单/黑名单模式下忽略（失败封闭）；账本 DENY 全模式生效且优先级最高。工具名取自待裁决交互自身的工具调用证据，Agent 身份由框架 thread binding 解析，未知工具在裁决提交前拒绝写入。新增复核面 `GET/DELETE /v1/admin/agents/{agentId}/permission-rules`（tenantId 必填），查看与撤销已沉淀规则（撤销同样落 `permission.rule.change` 管理审计并热生效）。`yunxi.durable.enabled=false` 时沉淀与复核端点 404。
 - **HITL 待审交互超时自动拒绝**：新增 `yunxi.durable.interaction.timeout-seconds`（默认 0 = 不启用），启用后平台扫描器周期检查 WAITING 轮次的 pending 人工交互，等待起点（框架事件日志最新 `turn.waiting` 事件的 occurredAt）超过 SLA 即经框架 RESPOND 自动拒绝并记 `durable.interaction.timeout` 管理审计；`GET /v1/admin/durable/pending-interactions` 每行新增 `waitingSince`（毫秒 epoch）供管理端展示已等待时长。待审状态唯一真相源仍是框架 SessionBackend，平台不新增任何状态存储。
@@ -26,6 +28,7 @@
 
 ### 变更
 
+- **管理控制台登录态跨刷新保留**：登录凭据从页面内存改为 sessionStorage 保存——同一标签页内刷新不再退出登录，关闭标签页或退出登录立即失效；凭据不进 localStorage、不跨浏览器会话落盘，服务端认证语义不变（仍为每请求 Basic 头）。
 - **凭证轮换宽限期带过期时间**：双密钥轮换时旧密钥转 GRACE 并按 `yunxi.security.credential-grace-minutes`（默认 1440 即 24 小时，`<=0` 表示宽限期无界、仅可显式撤销）携带过期时间，到期由凭证过期扫描（每 5 分钟）自动转 REVOKED 并落 `credential.lifecycle` / `credential.lifecycle.summary` 管理审计（system 租户），验签随之拒绝；此前 GRACE 旧密钥永不过期，只能手工撤销。系统状态页「凭证生命周期事件」随之可见真实吊销事件。
 - **401 不再触发浏览器原生登录框**：认证失败的 401 响应不再携带 `WWW-Authenticate: Basic` 质询头，避免与管理控制台自带登录框形成双重登录；Basic 凭证仍照常经 `Authorization` 头使用，登录界面收敛为控制台登录框一个。
 - **管理员口令库化与在线改密（破坏性）**：管理员口令真相源改为配置中心 `admin_credential` kind 行（BCrypt 哈希，明文不落库），认证路径直读数据库，多实例部署下改密即时全局生效；`yunxi.security.user-password` 降级为首启播种种子（库中已有凭证后不再参与认证），库中无凭证且配置口令缺失时拒绝启动。新增 `POST /v1/admin/account/password` 修改口令（须验证当前口令，新口令 ≥ 8 位且不得与当前相同），管理控制台新增「账号安全」页调用同一端点。新增 `yunxi.security.reset-admin-credential`（默认 false，env `YUNXI_SECURITY_RESET_ADMIN_CREDENTIAL`）：true 且配置口令齐备时启动期覆盖库中凭证，作为口令找回通道。
@@ -78,6 +81,11 @@
 - **Chat Completions 缺参误报 500**：`/v1/chat/completions` 请求缺失 `model` 时明确拒绝为 400，不再穿透到框架注册表抛 `NullPointerException` 升格 500。
 - **SSE 客户端断开误判执行错误**：客户端断开连接后再向已完成 emitter 下发事件不再抛出 `IllegalStateException`，避免把连接断开误记为 `EXECUTION_ERROR` 并刷出误导性堆栈。
 - **营养师 Agent 子代理工具空转**：`resident-nutrition-assistant` 定义在构建期移除 `agent_spawn` / `agent_send` / `agent_list`（该 Agent 未开放子代理能力，运行期调用注定被权限拒绝，模型此前会反复空转重试）。
+- **营养师 MCP 未启动时无最终食谱与流式重复**：`resident-nutrition-assistant` 构建期一并摘除未放行的 `rag_retrieve` / `web_search` / `web_fetch`（避免模型误当评分或菜品检索工具连续调用被拒耗尽迭代轮次），并补充评分服务降级分支——MCP 未启动时仍输出完整食谱正文、JSON 摘要（省略评分字段）与 `<a2ui-json>` 载荷，明确告知不提供营养评分，不编造分数。营养师前端折叠被拒重试导致的连续重复句，智能界面载荷改为生成结束后再挂载，不再在流式中途提前高亮。
+- **营养师 MCP 开启后评分工具仍被判定不可用、流式连接悬挂**：平台侧 `nutrition-mcp` 注册启用后，历史长期记忆中的「工具被拒 / 不可用」结论仍压制当前工具列表，导致模型反复检索记忆或走降级；提示词明确「工具可用性只以本次请求实际可见的工具列表为准」，并清理过时记忆记录；声明调整宏量营养素后须用调整后参数重新调用 `evaluate_recipe`，不得沿用调整前评分。Java BFF 上游 SSE 流结束补调 `SseEmitter.complete()`，连接在 `[DONE]` 后立即关闭，不再悬挂至 10 分钟超时。
+- **MCP 目录变更自动刷新能力真值与失效过期记忆**：Agent 构建期把终态工具清单注入框架原生 flush / consolidation 提示词，禁止「工具不可用 / 被拒」等瞬时状态写成长期事实；MCP 服务器注册 / 启停 / 刷新 / 注销后自动找出订阅该服务器的 Agent 并跨实例广播精确重建，重建时刷新能力真值，并把既有长期记忆中与当前终态工具清单冲突的旧结论确定性地标记 `[superseded]`、移出活跃正文，同时向当日流水追加能力真值观察以触发框架后续合并（不删除、不清空 `MEMORY.md` 或每日流水）。瞬时能力状态禁令同步覆盖调用者策略拒绝（`Blocked by caller policy`）、用户拒绝（`Permission denied by user`）、技能加载/资源缺失（`Skill not found` / `Resource not found`）与模型配额耗尽、HTTP 403 / 429 等状态；技能可用性以本次请求 `<available_skills>` 为准。统一事件 `AGENT_CAPABILITY_CHANGED` 把所有改变 Agent 终态能力或权限的管理入口（MCP 目录变更、权限规则撤销与 HITL 规则沉淀、自定义 Agent 发布/回滚/摘除）收敛到同一跨实例广播重建通道，总线不可用时降级本地重建。
+- **身份与关系事实长期记忆治理**：flush / consolidation 提示词要求自述身份带「主体、关系、对象、语境」与来源日期；父亲、丈夫、儿子等分属不同关系对象的角色并存不互相覆盖，同一复合键出现不同值时由新事实覆盖旧结论并标 `[superseded]`；用户明确纠错写 `[correction]` 优先于原结论；转述、假设、玩笑、角色扮演不写为长期身份事实，同键异值无法裁决时标待澄清；记忆中的自称不构成认证身份或权限依据。
+- **通用事实冲突状态机**：新增 `FactStatusResolver`，对结构化 `[claim]` 声明按「主体｜关系或属性｜对象｜语境」复合键裁决 current / contested / superseded 三态，采用双时间轴（事实有效时间与系统作废时间）、来源优先级（用户直述 > 系统推断 > 外部导入）与显式纠错优先；不同键的事实天然并存，同键异值且无明确新旧时标待澄清、不自动选边。裁决结果写回 `MEMORY.md` 的活跃正文与「已失效」区，不删除原始流水；`MEMORY.md` 保持唯一真相源，外部向量/图索引仅可作为派生视图。
 - **ERROR 分派身份丢失**：认证过滤器在错误分派时保留身份上下文，业务错误不再被升格为 401。
 - **凭证跨实例即时生效**：撤销后其他实例下次验签即拒绝，不依赖广播最终一致。
 - **模型拓扑启动校验**：本地 provider 的 llm 条目拒绝启动，离线演示需显式豁免。

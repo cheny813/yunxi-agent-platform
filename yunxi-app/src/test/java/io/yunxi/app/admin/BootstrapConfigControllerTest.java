@@ -5,6 +5,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import io.yunxi.runtime.tenant.TenantConfig;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -25,7 +26,8 @@ class BootstrapConfigControllerTest {
     @BeforeEach
     void setUp() {
         environment = new MockEnvironment();
-        mockMvc = MockMvcBuilders.standaloneSetup(new BootstrapConfigController(environment))
+        mockMvc = MockMvcBuilders.standaloneSetup(
+                        new BootstrapConfigController(environment, TenantConfig.DISABLED))
                 .setMessageConverters(new MappingJackson2HttpMessageConverter())
                 .build();
     }
@@ -44,7 +46,28 @@ class BootstrapConfigControllerTest {
                 .andExpect(jsonPath("$.groups[?(@.title == '身份鉴权')].items[?(@.key == 'yunxi.identity.mode')].value")
                         .value("jwt"))
                 .andExpect(jsonPath("$.groups[?(@.title == 'Redis 连接')].items[?(@.key == 'REDIS_HOST')].value")
-                        .value("redis.internal"));
+                        .value("redis.internal"))
+                .andExpect(jsonPath("$.defaultTenant").value("default"))
+                .andExpect(jsonPath("$.tenantEnabled").value(false))
+                .andExpect(jsonPath("$.groups[?(@.title == '租户归属')].items[?(@.key == 'yunxi.tenant.default-tenant')].value")
+                        .value("default"));
+    }
+
+    @Test
+    void get_exposesConfiguredDefaultTenantFromTenantConfig() throws Exception {
+        mockMvc = MockMvcBuilders.standaloneSetup(
+                        new BootstrapConfigController(environment, new TenantConfig(true, "acme")))
+                .setMessageConverters(new MappingJackson2HttpMessageConverter())
+                .build();
+
+        mockMvc.perform(get("/v1/admin/bootstrap-config"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.defaultTenant").value("acme"))
+                .andExpect(jsonPath("$.tenantEnabled").value(true))
+                .andExpect(jsonPath("$.groups[?(@.title == '租户归属')].items[?(@.key == 'yunxi.tenant.default-tenant')].value")
+                        .value("acme"))
+                .andExpect(jsonPath("$.groups[?(@.title == '租户归属')].items[?(@.key == 'yunxi.tenant.enabled')].value")
+                        .value("true"));
     }
 
     @Test

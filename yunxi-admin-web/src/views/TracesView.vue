@@ -3,14 +3,15 @@ import { computed, shallowRef, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { adminApi } from '../api/client'
 import { useTraces } from '../composables/useTraces'
-import { useTenants } from '../composables/useTenants'
+import { useObservableTenants } from '../composables/useTenants'
 import TenantSelect from '../components/TenantSelect.vue'
 import PaginationBar from '../components/PaginationBar.vue'
 import { formatDateTime } from '../utils/format'
 import type { TraceRecord, TraceReplayEvent, TraceReplayResult } from '../api/types'
 
 const { items, page, pageSize, hasNext, pending, error, tenantId, userId, sessionId, reload, goTo, resetToFirst, loadDetail } = useTraces()
-const { sorted: tenants } = useTenants()
+const { tenants, config: bootstrapConfig, pending: bootstrapPending, error: bootstrapError, reload: reloadBootstrapConfig } = useObservableTenants()
+void reloadBootstrapConfig()
 
 const detailOpen = shallowRef(false)
 const detail = shallowRef<TraceRecord | null>(null)
@@ -24,11 +25,15 @@ const replayDone = shallowRef<TraceReplayResult['done'] | null>(null)
 
 const needsTenant = computed(() => !tenantId.value.trim())
 
-// 已登记租户是轨迹查询的默认上下文，避免用户面对空输入框无从下手。
+// 写入侧默认租户优先作为轨迹查询上下文，未登记调用产生的轨迹才不会被已登记租户遮住。
 watch(
-  tenants,
-  (list) => {
-    if (!tenantId.value && list.length) tenantId.value = list[0].tenantId
+  [tenants, bootstrapConfig, bootstrapPending],
+  ([list, bootstrap, isPending]) => {
+    if (tenantId.value || isPending || !list.length) return
+    const preferred = bootstrap
+      ? (list.find((t) => t.tenantId === bootstrap.defaultTenant) ?? list[0])
+      : list[0]
+    tenantId.value = preferred.tenantId
   },
   { immediate: true },
 )
@@ -85,7 +90,7 @@ async function openReplay(traceId: string) {
       <el-button :disabled="needsTenant" @click="reload">刷新</el-button>
     </div>
 
-    <p class="hint">轨迹只按租户查询，单条读取也校验归属。典型用法：先选租户，再按用户或会话缩小范围，点击行查看 spans 详情，或在操作列回放该轮次。</p>
+    <p class="hint">轨迹只按租户查询，单条读取也校验归属。未登记调用归属默认租户（下拉中标注「默认租户（未登记）」）。先选租户，再按用户或会话缩小范围，点击行查看 spans 详情，或在操作列回放该轮次。</p>
 
     <div class="filters">
       <TenantSelect v-model="tenantId" :tenants="tenants" class="tenant-select" placeholder="租户（必填）" />
@@ -93,6 +98,7 @@ async function openReplay(traceId: string) {
       <el-input v-model="sessionId" placeholder="按会话过滤" clearable />
     </div>
 
+    <el-alert v-if="bootstrapError" :title="`默认租户配置加载失败，仅显示已登记租户：${bootstrapError}`" type="warning" show-icon class="alert" />
     <el-alert v-if="error" :title="error" type="error" show-icon class="alert" />
 
     <el-empty v-if="needsTenant" description="请输入租户 ID 以查询轨迹" />

@@ -60,7 +60,7 @@ public class DurableAdminController {
     private final ObjectProvider<AdminAuditSink> auditSinkProvider;
     private final ConfigCenter configCenter;
     private final AgentLookup agentLookup;
-    private final io.yunxi.app.AgentProvisioner agentProvisioner;
+    private final io.yunxi.app.AgentCapabilityChangeNotifier capabilityNotifier;
 
     /**
      * 规则集读-改-写的 per-agentId 串行化锁条（懒创建）。键空间 = 已沉淀规则的 Agent 集合，
@@ -74,13 +74,13 @@ public class DurableAdminController {
             ObjectProvider<AdminAuditSink> auditSinkProvider,
             ConfigCenter configCenter,
             AgentLookup agentLookup,
-            io.yunxi.app.AgentProvisioner agentProvisioner) {
+            io.yunxi.app.AgentCapabilityChangeNotifier capabilityNotifier) {
         this.runtimeProvider = runtimeProvider;
         this.metricsProvider = metricsProvider;
         this.auditSinkProvider = auditSinkProvider;
         this.configCenter = configCenter;
         this.agentLookup = agentLookup;
-        this.agentProvisioner = agentProvisioner;
+        this.capabilityNotifier = capabilityNotifier;
     }
 
     /** 按租户（namespace）分页列出 Durable 会话。 */
@@ -261,7 +261,7 @@ public class DurableAdminController {
                     new AgentPermissionRuleset(agentId, rules, Instant.now().toString()));
         }
         emitRuleChangeAudit(tenantId, agentId, toolName, behavior.name(), requestId, "SUCCESS");
-        agentProvisioner.reprovisionSingleAgent(agentId);
+        capabilityNotifier.notifyChanged(agentId);
     }
 
     /** 规则变更的 admin 审计：tenantId / agentId / toolName / behavior / 关联 requestId 进 payload。 */

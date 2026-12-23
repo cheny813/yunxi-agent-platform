@@ -1,6 +1,6 @@
 package io.yunxi.app.admin;
 
-import io.yunxi.app.AgentProvisioner;
+import io.yunxi.app.AgentCapabilityChangeNotifier;
 import io.yunxi.config.ConfigCenter;
 import io.yunxi.definition.CustomAgentDefinition;
 import io.yunxi.definition.CustomAgentVersion;
@@ -30,15 +30,16 @@ import org.springframework.web.bind.annotation.RestController;
 public class CustomAgentAdminController {
 
     private final CustomAgentCatalog catalog;
-    private final AgentProvisioner provisioner;
+    private final AgentCapabilityChangeNotifier capabilityNotifier;
     private final ConfigCenter configCenter;
     private final AdminAuditSink auditSink;
     private final YamlSpecCodec codec = new YamlSpecCodec();
 
-    public CustomAgentAdminController(CustomAgentCatalog catalog, AgentProvisioner provisioner,
+    public CustomAgentAdminController(CustomAgentCatalog catalog,
+            AgentCapabilityChangeNotifier capabilityNotifier,
             ConfigCenter configCenter, AdminAuditSink auditSink) {
         this.catalog = catalog;
-        this.provisioner = provisioner;
+        this.capabilityNotifier = capabilityNotifier;
         this.configCenter = configCenter;
         this.auditSink = auditSink;
     }
@@ -79,7 +80,7 @@ public class CustomAgentAdminController {
         try {
             CustomAgentDefinition published = catalog.publish(agentId, operator,
                     request == null ? null : request.note());
-            provisioner.reprovisionSingleAgent(agentId);
+            capabilityNotifier.notifyChanged(agentId);
             emit(tenantId, "custom_agent.publish", agentId, "SUCCESS", operator);
             return ResponseEntity.ok(published);
         } catch (RuntimeException e) {
@@ -99,7 +100,7 @@ public class CustomAgentAdminController {
         try {
             CustomAgentDefinition restored = catalog.rollback(agentId, version, operator,
                     request == null ? null : request.note());
-            provisioner.reprovisionSingleAgent(agentId);
+            capabilityNotifier.notifyChanged(agentId);
             emit(tenantId, "custom_agent.rollback", agentId, "SUCCESS", operator);
             return ResponseEntity.ok(restored);
         } catch (RuntimeException e) {
@@ -142,7 +143,7 @@ public class CustomAgentAdminController {
         String operator = operator();
         try {
             catalog.remove(agentId);
-            provisioner.reprovisionSingleAgent(agentId);
+            capabilityNotifier.notifyChanged(agentId);
             emit(tenantId, "custom_agent.remove", agentId, "SUCCESS", operator);
             return ResponseEntity.ok().build();
         } catch (RuntimeException e) {

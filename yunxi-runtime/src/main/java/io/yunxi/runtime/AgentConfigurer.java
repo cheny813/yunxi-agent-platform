@@ -1,31 +1,56 @@
 package io.yunxi.runtime;
 
 import java.io.IOException;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.function.BiFunction;
+import java.util.function.Function;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+
+import io.agentscope.core.ReActAgent;
 import io.agentscope.core.agent.Agent;
 import io.agentscope.core.agent.RuntimeContext;
-import io.agentscope.core.state.AgentStateStore;
-import io.agentscope.core.state.ConflictPolicy;
-import io.agentscope.core.skill.SkillFilter;
-import io.agentscope.core.skill.repository.ClasspathSkillRepository;
-import io.agentscope.core.skill.repository.GitSkillRepository;
-import io.agentscope.harness.agent.HarnessAgent;
 import io.agentscope.core.middleware.MiddlewareBase;
-import io.agentscope.core.ReActAgent;
 import io.agentscope.core.model.GenerateOptions;
 import io.agentscope.core.model.Model;
 import io.agentscope.core.model.ToolSchema;
+import io.agentscope.core.skill.SkillFilter;
+import io.agentscope.core.skill.repository.ClasspathSkillRepository;
+import io.agentscope.core.skill.repository.GitSkillRepository;
+import io.agentscope.core.state.AgentStateStore;
+import io.agentscope.core.state.ConflictPolicy;
 import io.agentscope.core.tool.Toolkit;
 import io.agentscope.core.tool.ToolkitConfig;
 import io.agentscope.core.tool.search.KeywordToolSearchStrategy;
 import io.agentscope.core.tool.search.ToolSearchMiddleware;
 import io.agentscope.harness.agent.DistributedStore;
+import io.agentscope.harness.agent.HarnessAgent;
+import io.agentscope.harness.agent.IsolationScope;
 import io.agentscope.harness.agent.bus.MessageBus;
+import io.agentscope.harness.agent.filesystem.spec.RemoteFilesystemSpec;
 import io.agentscope.harness.agent.memory.MemoryConfig;
 import io.agentscope.harness.agent.memory.compaction.CompactionConfig;
+import io.agentscope.harness.agent.sandbox.SandboxExecutionGuard;
+import io.agentscope.harness.agent.sandbox.WorkspaceSpec;
+import io.agentscope.harness.agent.sandbox.impl.docker.DockerSandboxClientOptions;
+import io.agentscope.harness.agent.sandbox.snapshot.NoopSnapshotSpec;
+import io.agentscope.harness.agent.sandbox.snapshot.SandboxSnapshotSpec;
 import io.agentscope.harness.agent.subagent.SubagentDeclaration;
 import io.agentscope.harness.agent.tools.ToolsConfig;
-import io.yunxi.capability.McpDirectory;
 import io.yunxi.capability.ConfigurableModelRoutingPolicy;
+import io.yunxi.capability.McpDirectory;
 import io.yunxi.capability.ModelRoutingPolicy;
 import io.yunxi.capability.RoutedModel;
 import io.yunxi.capability.TaskSignals;
@@ -34,45 +59,17 @@ import io.yunxi.definition.AgentSpec;
 import io.yunxi.definition.AgentSpec.SkillMode;
 import io.yunxi.definition.AgentSpecValidator;
 import io.yunxi.definition.TenantStorageMeter;
-import java.nio.file.Path;
+import io.yunxi.runtime.memory.MemoryGovernancePrompts;
 import io.yunxi.runtime.middleware.DurableInvocationContextMiddleware;
 import io.yunxi.runtime.middleware.SessionToolGroupRegistry;
 import io.yunxi.runtime.middleware.YunxiModelRoutingMiddleware;
 import io.yunxi.runtime.permission.DeadToolNameAdvisor;
 import io.yunxi.runtime.permission.PermissionTemplateResolver;
-import io.yunxi.runtime.MemoryProperties;
 import io.yunxi.runtime.rag.RagToolRegistrar;
 import io.yunxi.runtime.sandbox.OptionsDrivenSandboxFilesystemSpec;
 import io.yunxi.runtime.skill.TenantRoutingSkillRepository;
 import io.yunxi.runtime.tenant.TenantAwareDistributedStore;
 import io.yunxi.runtime.tenant.TenantConfig;
-import io.agentscope.harness.agent.filesystem.spec.RemoteFilesystemSpec;
-import io.agentscope.harness.agent.filesystem.spec.SandboxFilesystemSpec;
-import io.agentscope.harness.agent.sandbox.impl.docker.DockerSandboxClientOptions;
-import io.agentscope.harness.agent.sandbox.WorkspaceSpec;
-import io.agentscope.harness.agent.sandbox.snapshot.SandboxSnapshotSpec;
-import io.agentscope.harness.agent.sandbox.snapshot.NoopSnapshotSpec;
-import io.agentscope.harness.agent.IsolationScope;
-import io.agentscope.harness.agent.sandbox.SandboxExecutionGuard;
-import io.agentscope.harness.agent.sandbox.SandboxIsolationKey;
-import io.agentscope.harness.agent.sandbox.SandboxLease;
-import java.util.ArrayList;
-import java.util.HashSet;
-import java.util.LinkedHashSet;
-import java.util.List;
-import java.util.Objects;
-import java.util.Optional;
-import java.util.function.BiFunction;
-import java.util.function.Function;
-import java.time.Duration;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.Semaphore;
-import java.util.Set;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 
 /**
  * 运行时平面 — 唯一装配点。
@@ -512,8 +509,14 @@ public class AgentConfigurer {
         }
 
         // 记忆与压缩策略：yunxi 显式拥有，按 MemoryProperties 翻译为框架配置，不静默沿用框架默认。
+        // 能力真值取构建期工具箱终态（去掉 deny 集），与 [工具箱审计] 同一口径；MCP 目录变更后
+        // 由 AgentProvisioner 重建实例，此处随之刷新，使长期记忆按最新能力裁决过期条目。
+        Set<String> equippedToolNames = toolkit.getToolSchemas().stream()
+                .map(ToolSchema::getName)
+                .filter(name -> !effectiveToolkitDeny.contains(name))
+                .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new));
         builder.compaction(toCompactionConfig(memoryProperties))
-                .memory(toMemoryConfig(memoryProperties));
+                .memory(toMemoryConfig(memoryProperties, equippedToolNames));
 
         // 生成参数透传：定义平面 generate.extra-body 翻译为框架 GenerateOptions.additionalBodyParams，
         // 经模型 Provider 拼入推理服务请求体（如 DashScope enable_thinking=false 关思考，提速省 token）。
@@ -646,18 +649,24 @@ public class AgentConfigurer {
     }
 
     /**
-     * 把 {@link MemoryProperties} 的留存策略翻译为 AgentScope-Java 的 {@link MemoryConfig}。
+     * 把 {@link MemoryProperties} 的留存策略与构建期能力真值翻译为 AgentScope-Java 的 {@link MemoryConfig}。
+     *
+     * <p>框架原生暴露 flushPrompt / consolidationPrompt 扩展点，平台在此注入能力治理规则：工具可用性
+     * 以当前工具清单为准，过期断言按新事实失效，瞬时环境状态不写长期记忆。不修改框架源码。</p>
      *
      * @param props 平台记忆策略配置
+     * @param equippedToolNames 构建期终态工具清单（能力真值）
      * @return 框架记忆配置
      */
-    private static MemoryConfig toMemoryConfig(MemoryProperties props) {
+    static MemoryConfig toMemoryConfig(MemoryProperties props, Set<String> equippedToolNames) {
         MemoryProperties.Retention r = props.retention();
         return MemoryConfig.builder()
                 .dailyFileRetentionDays(r.getDailyFileRetentionDays())
                 .consolidationMinGap(Duration.ofMinutes(r.getConsolidationMinGapMinutes()))
                 .consolidationMaxTokens(r.getConsolidationMaxTokens())
                 .flushTrigger(MemoryProperties.toFrameworkFlushTrigger(r.getFlushTrigger(), r.getFlushThrottleMinutes()))
+                .flushPrompt(MemoryGovernancePrompts.flushPrompt(equippedToolNames))
+                .consolidationPrompt(MemoryGovernancePrompts.consolidationPrompt(equippedToolNames))
                 .build();
     }
 

@@ -1,5 +1,7 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import ApplicationsView from '../views/ApplicationsView.vue'
+import { currentMe } from '../composables/useAdminPermission'
+import { isAuthenticated } from '../composables/useAdminSession'
 
 /**
  * 管理控制台路由。
@@ -125,6 +127,11 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '系统状态' },
   },
   {
+    path: '/users',
+    component: () => import('../views/UsersView.vue'),
+    meta: { title: '用户管理' },
+  },
+  {
     path: '/account',
     component: () => import('../views/AccountView.vue'),
     meta: { title: '账号安全' },
@@ -134,4 +141,39 @@ const routes: RouteRecordRaw[] = [
 export const router = createRouter({
   history: createWebHistory('/admin/'),
   routes,
+})
+
+/**
+ * 菜单权限码对应的中文名：直接取路由标题，新增菜单时授权表单自动同步。
+ * `*` 是后端全权限哨兵值，不对应任何具体路由。
+ */
+export function menuTitleForCode(code: string): string {
+  if (code === '*') return '全部菜单'
+  const title = routes.find((route) => route.path === code)?.meta?.title
+  return typeof title === 'string' && title ? title : code
+}
+
+/** 参数化路由匹配：权限码使用 `/applications/:appId/credentials`，实际路径带具体 id。 */
+function routeMatches(pattern: string, actual: string): boolean {
+  const segments = pattern.split('/').filter(Boolean).map((segment) =>
+    segment.startsWith(':') ? '[^/]+' : segment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+  )
+  return new RegExp(`^/${segments.join('/')}/?$`).test(actual)
+}
+
+/**
+ * 菜单权限守卫：权限已加载且当前路由无权限时，重定向到首个有权限的菜单（无则不跳）。
+ * 权限尚未加载（刷新后异步拉取中）时放行——后端切面才是安全边界，前端只做体验拦截。
+ */
+router.beforeEach((to) => {
+  if (!isAuthenticated.value || currentMe.value === null || !to.meta.title) return true
+  const codes = currentMe.value.menuPermissions
+  const allowed = (path: string) => codes.includes('*') || codes.includes(path)
+  if (routes.some((route) => route.meta?.title && allowed(route.path) && routeMatches(route.path, to.path))) {
+    return true
+  }
+  // 回退目标必须是静态路径；参数化路由模板（如 /applications/:appId/credentials）缺少具体 id。
+  const first = routes.find((r) => r.path !== '/' && !r.path.includes(':')
+    && r.meta?.title && allowed(r.path))
+  return first ? { path: first.path } : false
 })

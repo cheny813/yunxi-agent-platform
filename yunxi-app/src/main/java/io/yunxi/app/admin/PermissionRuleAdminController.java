@@ -1,6 +1,6 @@
 package io.yunxi.app.admin;
 
-import io.yunxi.app.AgentProvisioner;
+import io.yunxi.app.AgentCapabilityChangeNotifier;
 import io.yunxi.config.ConfigCenter;
 import io.yunxi.definition.AgentPermissionRule;
 import io.yunxi.definition.AgentPermissionRuleset;
@@ -35,16 +35,16 @@ import org.springframework.web.bind.annotation.RestController;
 public class PermissionRuleAdminController {
 
     private final ConfigCenter configCenter;
-    private final AgentProvisioner agentProvisioner;
+    private final AgentCapabilityChangeNotifier capabilityNotifier;
     private final ObjectProvider<AdminAuditSink> auditSinkProvider;
     private final ObjectProvider<io.yunxi.observability.MetricRegistry> metricsProvider;
 
     public PermissionRuleAdminController(ConfigCenter configCenter,
-            AgentProvisioner agentProvisioner,
+            AgentCapabilityChangeNotifier capabilityNotifier,
             ObjectProvider<AdminAuditSink> auditSinkProvider,
             ObjectProvider<io.yunxi.observability.MetricRegistry> metricsProvider) {
         this.configCenter = configCenter;
-        this.agentProvisioner = agentProvisioner;
+        this.capabilityNotifier = capabilityNotifier;
         this.auditSinkProvider = auditSinkProvider;
         this.metricsProvider = metricsProvider;
     }
@@ -100,7 +100,7 @@ public class PermissionRuleAdminController {
             registry.incrementCounter("permission.rule.revoke");
         }
         emitRevokeAudit(tenantId, agentId, toolName, behaviorValue.name());
-        agentProvisioner.reprovisionSingleAgent(agentId);
+        capabilityNotifier.notifyChanged(agentId);
         return ResponseEntity.ok(Map.of("revoked", true));
     }
 

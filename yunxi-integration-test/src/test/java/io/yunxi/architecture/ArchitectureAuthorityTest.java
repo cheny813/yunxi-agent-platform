@@ -72,7 +72,8 @@ class ArchitectureAuthorityTest {
                         }
                         // 读者向书稿（叙述体裁，过程叙述是其内容本身）与 CHANGELOG 同口径排除。
                         if (name.equals("Yunxi Agent 平台实战.md")
-                                || name.startsWith("Hermes-Agent 深度剖析")) {
+                                || name.startsWith("Hermes-Agent 深度剖析")
+                                || name.equals("agentscope-java-book.md")) {
                             return false;
                         }
                         String ext = name.contains(".") ? name.substring(name.lastIndexOf('.')) : "";

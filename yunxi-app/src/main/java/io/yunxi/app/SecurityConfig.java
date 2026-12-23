@@ -153,6 +153,7 @@ public class SecurityConfig {
     public UserDetailsService userDetailsService(AdminAccountService adminAccountService) {
         adminAccountService.ensureSeeded();
         return username -> configCenter.getAdminCredentialDirect(username)
+                .filter(io.yunxi.definition.AdminCredential::isActive)
                 .map(credential -> User.withUsername(credential.username())
                         .password(credential.passwordHash())
                         .roles("PLATFORM", "PLATFORM_ADMIN")

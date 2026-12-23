@@ -19,6 +19,8 @@ import org.springframework.http.HttpStatus;
 class McpServerControllerToggleTest {
 
     private final AdminAuditSink auditSink = mock(AdminAuditSink.class);
+    private final org.springframework.context.ApplicationEventPublisher publisher =
+            mock(org.springframework.context.ApplicationEventPublisher.class);
 
     @Test
     void setEnabledRewritesSnapshotWithNewFlag() {
@@ -28,7 +30,7 @@ class McpServerControllerToggleTest {
         cfg.setEnabled(true);
         when(source.currentEntries()).thenReturn(List.of(cfg));
 
-        var response = new McpServerController(source, auditSink).setEnabled("demo", false);
+        var response = new McpServerController(source, auditSink, publisher).setEnabled("demo", false);
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         verify(source).register(argThat(value -> "demo".equals(value.getName()) && Boolean.FALSE.equals(value.getEnabled())));
@@ -43,7 +45,7 @@ class McpServerControllerToggleTest {
         cfg.setEnv(Map.of("API_KEY", "supersecretvalue"));
         when(source.currentEntries()).thenReturn(List.of(cfg));
 
-        var view = new McpServerController(source, auditSink).list().get(0);
+        var view = new McpServerController(source, auditSink, publisher).list().get(0);
 
         assertThat(view.headers().get("Authorization")).doesNotContain("secret-token");
         assertThat(view.env().get("API_KEY")).doesNotContain("supersecretvalue");
@@ -57,7 +59,7 @@ class McpServerControllerToggleTest {
         cfg.setToolNamePrefix("mem_");
         when(source.currentEntries()).thenReturn(List.of(cfg));
 
-        var view = new McpServerController(source, auditSink).list().get(0);
+        var view = new McpServerController(source, auditSink, publisher).list().get(0);
 
         assertThat(view.toolNamePrefix()).isEqualTo("mem_");
     }
@@ -67,7 +69,7 @@ class McpServerControllerToggleTest {
         NacosMcpRegistrationSource source = mock(NacosMcpRegistrationSource.class);
         when(source.currentEntries()).thenReturn(List.of());
 
-        var response = new McpServerController(source, auditSink).setEnabled("missing", true);
+        var response = new McpServerController(source, auditSink, publisher).setEnabled("missing", true);
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
         verify(source, org.mockito.Mockito.never()).register(org.mockito.ArgumentMatchers.any());
@@ -79,7 +81,7 @@ class McpServerControllerToggleTest {
         McpServerConfig cfg = new McpServerConfig();
         cfg.setName("demo");
         when(source.currentEntries()).thenReturn(List.of(cfg));
-        McpServerController controller = new McpServerController(source, auditSink);
+        McpServerController controller = new McpServerController(source, auditSink, publisher);
 
         controller.register("demo", cfg);
         controller.setEnabled("demo", false);
@@ -95,6 +97,27 @@ class McpServerControllerToggleTest {
     }
 
     @Test
+    void catalogChangesPublishCapabilityChangedEvent() {
+        NacosMcpRegistrationSource source = mock(NacosMcpRegistrationSource.class);
+        McpServerConfig cfg = new McpServerConfig();
+        cfg.setName("nutrition-mcp");
+        when(source.currentEntries()).thenReturn(List.of(cfg));
+        McpServerController controller = new McpServerController(source, auditSink, publisher);
+
+        controller.register("nutrition-mcp", cfg);
+        controller.setEnabled("nutrition-mcp", true);
+        controller.refresh("nutrition-mcp");
+        controller.unregister("nutrition-mcp");
+
+        ArgumentCaptor<McpCatalogChangedEvent> events =
+                ArgumentCaptor.forClass(McpCatalogChangedEvent.class);
+        verify(publisher, times(4)).publishEvent(events.capture());
+        assertThat(events.getAllValues()).allMatch(e -> "nutrition-mcp".equals(e.serverName()));
+        assertThat(events.getAllValues()).extracting(McpCatalogChangedEvent::enabled)
+                .containsExactly(null, true, null, null);
+    }
+
+    @Test
     void refreshRepublishesExistingServer() {
         NacosMcpRegistrationSource source = mock(NacosMcpRegistrationSource.class);
         McpServerConfig cfg = new McpServerConfig();
@@ -102,7 +125,7 @@ class McpServerControllerToggleTest {
         cfg.setEnabled(false);
         when(source.currentEntries()).thenReturn(List.of(cfg));
 
-        var response = new McpServerController(source, auditSink).refresh("demo");
+        var response = new McpServerController(source, auditSink, publisher).refresh("demo");
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         verify(source).register(argThat(value -> "demo".equals(value.getName()) && Boolean.FALSE.equals(value.getEnabled())));

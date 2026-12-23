@@ -9,84 +9,15 @@ import {
   signIn,
   signOut,
 } from './composables/useAdminSession'
+import { clearPermissions, hasMenu, loadPermissions } from './composables/useAdminPermission'
 
-/** 内联描边图标，避免为导航引入额外图标库。 */
-const icons = {
-  grid: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
-  users: 'M16 20v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M9 10a4 4 0 1 0 0-8 4 4 0 0 0 0 8 M22 20v-2a4 4 0 0 0-3-3.87 M16 2.13a4 4 0 0 1 0 7.75',
-  sliders: 'M4 6h16 M4 12h16 M4 18h16 M9 4v4 M15 10v4 M7 16v4',
-  link: 'M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71 M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71',
-  cpu: 'M6 5h12a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z M9 9h6v6H9z M9 1v3 M15 1v3 M9 20v3 M15 20v3 M1 9h3 M1 15h3 M20 9h3 M20 15h3',
-  layers: 'M12 2 2 7l10 5 10-5-10-5z M2 17l10 5 10-5 M2 12l10 5 10-5',
-  branch: 'M6 3v12 M6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M18 6a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M18 6v3a3 3 0 0 1-3 3H9',
-  clipboard: 'M9 4h6a1 1 0 0 1 1 1v1h2a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h2V5a1 1 0 0 1 1-1z M8 12h8 M8 16h5',
-  activity: 'M22 12h-4l-3 9L9 3l-3 9H2',
-  chart: 'M4 20V10 M10 20V4 M16 20v-7 M22 20H2',
-  clock: 'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z M12 6v6l4 2',
-  server: 'M3 4h18v6H3z M3 14h18v6H3z M7 7h.01 M7 17h.01',
-  shield: 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z M9 12l2 2 4-4',
-  map: 'M9 4 3 6v14l6-2 6 2 6-2V4l-6 2-6-2z M9 4v14 M15 6v14',
-} as const
-
-/** 菜单元数据：与 router 的 meta.title 对齐，新增页面只需追加一项。 */
-const menuGroups: { label: string; items: { path: string; label: string; icon: string }[] }[] = [
-  {
-    label: '概念导览',
-    items: [
-      { path: '/concepts', label: '概念关系图', icon: icons.map },
-    ],
-  },
-  {
-    label: '资源与身份',
-    items: [
-      { path: '/applications', label: '应用管理', icon: icons.grid },
-      { path: '/tenants', label: '租户管理', icon: icons.users },
-      { path: '/quota', label: '配额管理', icon: icons.sliders },
-      { path: '/orgs', label: '机构目录', icon: icons.branch },
-      { path: '/identity-links', label: '渠道身份绑定', icon: icons.link },
-    ],
-  },
-  {
-    label: '计量与计费',
-    items: [
-      { path: '/prices', label: '价目管理', icon: icons.sliders },
-      { path: '/bills', label: '金额账单', icon: icons.clipboard },
-      { path: '/usage', label: '用量对账', icon: icons.chart },
-    ],
-  },
-  {
-    label: '模型与编排',
-    items: [
-      { path: '/workspace-config', label: '工作区配置', icon: icons.layers },
-      { path: '/model-catalog', label: '模型目录', icon: icons.layers },
-      { path: '/model-bindings', label: '租户模型绑定', icon: icons.branch },
-      { path: '/model-routing', label: '模型路由默认值', icon: icons.sliders },
-    ],
-  },
-  {
-    label: '观测与治理',
-    items: [
-      { path: '/audit', label: '管理审计', icon: icons.clipboard },
-      { path: '/traces', label: '轨迹查询', icon: icons.activity },
-      { path: '/metrics', label: '运行指标', icon: icons.chart },
-      { path: '/scheduled-runs', label: '调度执行记录', icon: icons.clock },
-      { path: '/resilience', label: '韧性阈值', icon: icons.activity },
-      { path: '/durable-cutover', label: '灰度切流', icon: icons.branch },
-      { path: '/jev-policy', label: 'JEV 内容安全策略', icon: icons.shield },
-    ],
-  },
-  {
-    label: '系统',
-    items: [
-      { path: '/system', label: '系统状态', icon: icons.server },
-      { path: '/database', label: '数据库连接池', icon: icons.server },
-      { path: '/deployment-config', label: '部署配置', icon: icons.server },
-      { path: '/account', label: '账号安全', icon: icons.shield },
-    ],
-  },
-]
+import { menuGroups } from './menu'
 
 const route = useRoute()
+/** 按当前账号菜单权限过滤后的菜单组（无权限的条目不渲染）。 */
+const visibleGroups = computed(() => menuGroups
+  .map((group) => ({ ...group, items: group.items.filter((item) => hasMenu(item.path)) }))
+  .filter((group) => group.items.length > 0))
 /** 嵌套路由（如凭证管理）高亮到一级菜单。 */
 const activeMenu = computed(() => `/${route.path.split('/').filter(Boolean)[0] ?? ''}`)
 const pageTitle = computed(() => (route.meta.title as string | undefined) ?? '控制台')
@@ -104,10 +35,12 @@ async function submitLogin() {
   signIn(loginForm.username.trim(), loginForm.password)
   try {
     await adminApi.applications.list()
+    await loadPermissions()
     loginForm.password = ''
     ElMessage.success('登录成功')
   } catch (cause) {
     signOut()
+    clearPermissions()
     ElMessage.error(cause instanceof Error ? cause.message : String(cause))
   } finally {
     loginPending.value = false
@@ -116,16 +49,22 @@ async function submitLogin() {
 
 function logout() {
   signOut()
+  clearPermissions()
   ElMessage.success('已退出登录')
 }
 
 function onUnauthorized() {
   if (!isAuthenticated.value) return
   signOut()
+  clearPermissions()
   ElMessage.warning('登录已失效，请重新登录')
 }
 
-onMounted(() => window.addEventListener('yunxi-admin-unauthorized', onUnauthorized))
+onMounted(() => {
+  window.addEventListener('yunxi-admin-unauthorized', onUnauthorized)
+  // sessionStorage 恢复的登录态：加载一次权限，失败即清空（由 401 事件统一处理）。
+  if (isAuthenticated.value) void loadPermissions().catch(() => {})
+})
 onUnmounted(() => window.removeEventListener('yunxi-admin-unauthorized', onUnauthorized))
 </script>
 
@@ -148,7 +87,7 @@ onUnmounted(() => window.removeEventListener('yunxi-admin-unauthorized', onUnaut
         </div>
       </div>
     </template>
-    <p class="login-hint">凭据仅保存在当前页面内存中，刷新或退出后立即失效；本地开发默认账号见 README。</p>
+    <p class="login-hint">凭据保存在当前标签页（sessionStorage），刷新不丢失，关闭标签页或退出后立即失效；本地开发默认账号见 README。</p>
     <el-form label-width="76px" @submit.prevent="submitLogin">
       <el-form-item label="用户名">
         <el-input v-model="loginForm.username" autocomplete="username" placeholder="admin" />
@@ -188,7 +127,7 @@ onUnmounted(() => window.removeEventListener('yunxi-admin-unauthorized', onUnaut
       </div>
       <div class="aside-caption">YUNXI CONTROL PLANE</div>
       <el-menu :default-active="activeMenu" router class="admin-menu">
-        <el-menu-item-group v-for="group in menuGroups" :key="group.label">
+        <el-menu-item-group v-for="group in visibleGroups" :key="group.label">
           <template #title><span class="nav-caption">{{ group.label }}</span></template>
           <el-menu-item v-for="item in group.items" :key="item.path" :index="item.path" :title="item.label">
             <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -201,7 +140,7 @@ onUnmounted(() => window.removeEventListener('yunxi-admin-unauthorized', onUnaut
       </el-menu>
       <div class="aside-foot">
         <span class="foot-dot"></span>
-        <span class="aside-foot-text">凭据仅存于当前页面内存</span>
+        <span class="aside-foot-text">凭据保存在当前标签页（sessionStorage）</span>
       </div>
     </el-aside>
     <el-container>

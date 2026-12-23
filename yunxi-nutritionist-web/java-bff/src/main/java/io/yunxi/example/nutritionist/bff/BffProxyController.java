@@ -155,8 +155,11 @@ public class BffProxyController {
                                 emitter.completeWithError(error);
                             }
                         },
-                        () -> log.info("[proxy] SSE {} {} 透传完成（{} ms）", request.getMethod(),
-                                request.getRequestURI(), elapsedMs(startedAt)));
+                        () -> {
+                            log.info("[proxy] SSE {} {} 透传完成（{} ms）", request.getMethod(),
+                                    request.getRequestURI(), elapsedMs(startedAt));
+                            emitter.complete();
+                        });
         return emitter;
     }
 

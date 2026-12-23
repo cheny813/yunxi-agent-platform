@@ -90,13 +90,15 @@ GET /v1/admin/traces/<traceId>/replay?tenantId=<tenant>   # 只读 SSE 回放
 
 回放端点使用 `TraceReplayProjector` 把已落库 span 按 `startEpochNanos` 稳定排序，输出 `event: span`（含序号、相对偏移与原始 span 字段）与末尾 `event: done`。它只读取 `TraceStore`，不重新执行 Agent、模型或工具，也不产生新的轨迹记录。
 
+入站未解析到租户时，写入侧把轨迹归属归一到 `yunxi.tenant.default-tenant`（默认 `default`）。管理端轨迹页从只读部署配置读取该默认租户，即使它未在租户注册表登记也会补入下拉并作为默认查询上下文，避免未登记调用产生的轨迹不可查。
+
 轨迹统一落平台共享数据库的 `yunxi_trace` 表（`JdbcTraceStore`，standalone 与 cluster 同一实现）：数据库是共享真相源，任意实例写入后其它实例与管理端可查。写入走有界异步队列（容量 1024）：`record` 只做 spans 序列化并入队即返回，由单条守护线程逐条落库，数据库变慢不反压业务调用链；队列满或落库失败只 WARN 丢弃（观测旁路 fail-observable），因此「刚写入」的轨迹是最终一致的——写线程排干前查询可能暂时看不到。列表查询只返回概要投影（不含 spans 正文，携带 `spanCount` 计数），spans 正文经单条详情按 traceId 获取。保留期默认 30 天（`yunxi.trace.retention-days`，`<=0` 禁用），由定时清理器按天分批删除过期行（每批 500 行，避免大表长事务与长锁）。
 
 ---
 
 ## 指标（经 `MetricRegistry`）
 
-`InvocationMetricsMiddleware` 通过 `yunxi-observability` 的 `MetricRegistry` 递增计数。生产装配（`RuntimeConfiguration.metricRegistry`）为 `MicrometerMetricRegistry`——桥接到进程内 Micrometer registry，由导出器决定去向：
+`InvocationMetricsMiddleware` 通过 `yunxi-observability` 的 `MetricRegistry` 递增计数。生产装配（`RuntimeConfiguration.metricRegistry`）为 `MicrometerMetricRegistry`——桥接到进程内 Micrometer registry，由导出器决定去向。计数器为进程内累计值，服务重启归零，首次 Agent 调用后才产生；管理端运行指标页每 10 秒自动刷新：
 
 | 计数器 | 递增时机 |
 |--------|----------|

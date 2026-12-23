@@ -1,5 +1,6 @@
 package io.yunxi.app.admin;
 
+import io.yunxi.runtime.tenant.TenantConfig;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -28,12 +29,14 @@ public class BootstrapConfigController {
             "只读展示：连接参数 / 身份模式等引导期配置不支持管理端热改，修改须落在部署配置"
                     + "（环境变量或 config/*.yml 片段）中并重启生效。敏感值已掩码。";
 
-    /** 注入 Spring 环境构造只读控制器。 */
-    public BootstrapConfigController(Environment environment) {
+    /** 注入 Spring 环境与租户配置构造只读控制器。 */
+    public BootstrapConfigController(Environment environment, TenantConfig tenantConfig) {
         this.environment = Objects.requireNonNull(environment, "environment");
+        this.tenantConfig = Objects.requireNonNull(tenantConfig, "tenantConfig");
     }
 
     private final Environment environment;
+    private final TenantConfig tenantConfig;
 
     /** 当前生效的分组配置与只读口径说明。 */
     @GetMapping
@@ -85,10 +88,17 @@ public class BootstrapConfigController {
                                 "default", false),
                         item("yunxi.config.backend", "ConfigCenter 后端",
                                 property("yunxi.config.backend", "postgres"),
-                                "default", false))));
+                                "default", false))),
+                group("租户归属", List.of(
+                        item("yunxi.tenant.enabled", "多租户轴开关",
+                                String.valueOf(tenantConfig.enabled()), "default", false),
+                        item("yunxi.tenant.default-tenant", "默认租户",
+                                tenantConfig.defaultTenant(), "default", false))));
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("groups", groups);
+        result.put("defaultTenant", tenantConfig.defaultTenant());
+        result.put("tenantEnabled", tenantConfig.enabled());
         result.put("note", NOTE);
         return result;
     }

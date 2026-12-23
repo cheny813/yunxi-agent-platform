@@ -78,8 +78,9 @@ npm --prefix yunxi-admin-web run dev   # http://localhost:5174/admin/
 - 静态页面资源（`/admin/**`）放行给浏览器加载；**所有数据经 `/v1/admin/**` 认证 API**，管理员角色校验在服务端，页面隐藏按钮不是防线。
 - 租户是一等控制面实体：租户页提供新增、停用、退役与恢复；应用管理中的 `tenantId` 只是引用，必须先登记租户才能注册应用。
 - 自定义 Agent 在工作区配置页提供 IDE 式 YAML 编辑与发布 / 回滚；agentId 固定为 `custom.<tenantId>.<localName>`，只有 `PUBLISHED` 进入运行时装配，发布与回滚均经共享安全门禁校验。
-- 页面提供登录 / 退出入口：用户名 + 口令以 HTTP Basic 提交，凭据只存在当前页面内存，刷新或退出即失效，不写 `localStorage` / `sessionStorage`。
+- 页面提供登录 / 退出入口：用户名 + 口令以 HTTP Basic 提交，凭据保存在当前标签页的 `sessionStorage`，刷新保留登录态，关闭标签页或退出即失效，不写 `localStorage`。
 - 本地开发默认管理员账号为 `admin`，口令为 `yunxi-dev-pass`（由 `start-yunxi.ps1` 注入，作为首启播种种子写入数据库；库中已有凭证后该配置不再参与认证）。口令可在「账号安全」页在线修改，修改后立即生效；忘记口令时设 `YUNXI_SECURITY_RESET_ADMIN_CREDENTIAL=true` 重启覆盖库中凭证。该口令只用于本地体验，生产必须替换并通过 HTTPS 访问。
+- 「用户管理」页支持添加、停用/启用、删除账号并按菜单权限码与租户白名单授权；所有账号初始为全权限，可按需回收。菜单权限与侧边栏一一对应，在树形下拉中按一级分组 / 二级菜单勾选，勾选一级分组自动全选其下菜单，支持搜索过滤；全权限（`*`）单独勾选且与逐项授权互斥。菜单隐藏仅是体验，后端按租户白名单强制校验数据权限（越权返回 403）。
 - JWT 模式下若 `identity.admin-users` 为空，管理面完全不可达（fail-closed）——这是设计，不是故障。
 
 ## 页面

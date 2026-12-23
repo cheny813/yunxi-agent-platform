@@ -70,7 +70,8 @@ class AgentProvisionerRecoveryTest {
                 mock(io.yunxi.runtime.AgentExecutor.class), new A2aIdentityResolver(),
                 new A2aExecutorProvider(), List.of(),
                 adminRegistry, startupGate, shardResolver, mcpDirectory,
-                "localhost", 8080, "/a2a", mock(org.springframework.beans.factory.ObjectProvider.class));
+                "localhost", 8080, "/a2a", mock(org.springframework.beans.factory.ObjectProvider.class),
+                mock(io.yunxi.app.mcp.MemoryCapabilityInvalidation.class));
     }
 
     private static AgentSpec spec() {
@@ -119,7 +120,8 @@ class AgentProvisionerRecoveryTest {
                 mock(io.yunxi.runtime.AgentExecutor.class), new A2aIdentityResolver(),
                 new A2aExecutorProvider(), List.of(),
                 adminRegistry, startupGate, shardResolver, mcpDirectory,
-                "localhost", 8080, "/a2a", mock(org.springframework.beans.factory.ObjectProvider.class));
+                "localhost", 8080, "/a2a", mock(org.springframework.beans.factory.ObjectProvider.class),
+                mock(io.yunxi.app.mcp.MemoryCapabilityInvalidation.class));
 
         p.reprovisionSingleAgent("a");
 
@@ -130,6 +132,27 @@ class AgentProvisionerRecoveryTest {
         verify(gateway, org.mockito.Mockito.never()).registerAgent(
                 org.mockito.ArgumentMatchers.eq("b"), org.mockito.ArgumentMatchers.any());
         verify(loader, org.mockito.Mockito.never()).loadAllSpecs();
+    }
+
+    @Test
+    void onAgentCapabilityChangedRebuildsTargetAgent() {
+        when(loader.loadSpec("a")).thenReturn(java.util.Optional.of(spec()));
+        when(shardResolver.owns("a")).thenReturn(true);
+        when(configurer.configureDetailed(any()))
+                .thenReturn(new AgentConfigurer.ProvisionedAgent(agentA, List.of()));
+        AgentProvisioner p = new AgentProvisioner(loader, configurer, agui, a2a, gateway,
+                mock(io.yunxi.runtime.AgentExecutor.class), new A2aIdentityResolver(),
+                new A2aExecutorProvider(), List.of(),
+                adminRegistry, startupGate, shardResolver, mcpDirectory,
+                "localhost", 8080, "/a2a", mock(org.springframework.beans.factory.ObjectProvider.class),
+                mock(io.yunxi.app.mcp.MemoryCapabilityInvalidation.class));
+
+        p.onAgentCapabilityChanged(io.yunxi.fabric.CrossInstanceEvent.of(
+                io.yunxi.fabric.CrossInstanceEventType.AGENT_CAPABILITY_CHANGED,
+                java.util.Map.of("agentId", "a"), null));
+
+        verify(configurer, times(1)).configureDetailed(any());
+        verify(gateway).registerAgent("a", agentA);
     }
 
     @Test
@@ -159,7 +182,8 @@ class AgentProvisionerRecoveryTest {
                 mock(io.yunxi.runtime.AgentExecutor.class), new A2aIdentityResolver(),
                 new A2aExecutorProvider(), List.of(),
                 adminRegistry, startupGate, shardResolver, mcpDirectory,
-                "localhost", 8080, "/a2a", mock(org.springframework.beans.factory.ObjectProvider.class));
+                "localhost", 8080, "/a2a", mock(org.springframework.beans.factory.ObjectProvider.class),
+                mock(io.yunxi.app.mcp.MemoryCapabilityInvalidation.class));
 
         p.onAgentRemoved(io.yunxi.fabric.CrossInstanceEvent.of(
                 io.yunxi.fabric.CrossInstanceEventType.AGENT_REMOVED,
@@ -248,7 +272,8 @@ class AgentProvisionerRecoveryTest {
                 mock(io.yunxi.runtime.AgentExecutor.class), new A2aIdentityResolver(),
                 new A2aExecutorProvider(), List.of(),
                 adminRegistry, startupGate, shardResolver, mcpDirectory,
-                "localhost", 8080, "/a2a", mock(org.springframework.beans.factory.ObjectProvider.class));
+                "localhost", 8080, "/a2a", mock(org.springframework.beans.factory.ObjectProvider.class),
+                mock(io.yunxi.app.mcp.MemoryCapabilityInvalidation.class));
 
         CompletableFuture<Void> provisioning = CompletableFuture.runAsync(p::provision);
         try {

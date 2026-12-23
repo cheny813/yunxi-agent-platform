@@ -18,7 +18,7 @@ yunxi:
       # 远程对话模型（密钥经 DASHSCOPE_API_KEY 注入，端点经 OPENAI_BASE_URL 注入）。
       qwen3:
         provider: openai
-        model: kimi-k3.1-pro
+        model: deepseek-v4.1-flash-1214
         api-key-env: DASHSCOPE_API_KEY
         base-url-env: OPENAI_BASE_URL
         type: llm

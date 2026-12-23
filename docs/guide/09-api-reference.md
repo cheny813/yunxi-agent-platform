@@ -446,6 +446,40 @@ Content-Type: application/json
 
 成功返回 `200 {"changed": true}`；当前口令错误、新口令强度不足或与当前相同返回 `400 {"error": "..."}`。变更即时全局生效（认证路径直读数据库，多实例部署下改密即时一致）。管理控制台「账号安全」页调用同一端点。忘记口令时用 `yunxi.security.reset-admin-credential=true`（须同时配置 `yunxi.security.user-password`）启动期覆盖库中凭证。
 
+## 管理员账号管理（管理端）
+
+管理员账号（登录名 + 口令）存数据库，支持创建多个账号；所有账号权限一致（同获平台管理角色），菜单与数据权限暂不区分：
+
+```http
+GET /v1/admin/users
+
+POST /v1/admin/users
+Content-Type: application/json
+
+{
+  "username": "ops-user",
+  "password": "ops-pass-123"
+}
+```
+
+列表返回 `{"users": [{"username": "...", "status": "ACTIVE", "updatedAt": "...", "menuPermissions": ["*"], "tenantScope": "ALL", "allowedTenantIds": []}]}`，不携带口令哈希。创建成功返回 `200 {"created": true}`；用户名重复返回 `409 {"error": "..."}` 且不覆盖既有凭证（原子判重）；用户名（字母、数字、下划线、点、连字符，1–64 位）或口令（≥ 8 位）不合规返回 `400`。新账号即时全局生效（认证路径直读数据库），创建落 `user.create` 管理审计。管理控制台「用户管理」页调用同一组端点。
+
+账号状态与授权管理：
+
+```http
+GET  /v1/admin/users/me                         # 当前账号授权（用户名/状态/菜单权限/租户范围；不含口令哈希）
+GET  /v1/admin/users/menu-catalog               # 可授权菜单码目录（前端表单与后端校验同源）
+POST /v1/admin/users/{username}/status          # {"status":"DISABLED"|"ACTIVE"} 停用/启用
+DELETE /v1/admin/users/{username}               # 删除账号
+PUT  /v1/admin/users/{username}/grant           # {"menuPermissions":["/tenants","*"],"tenantScope":"LIST","allowedTenantIds":["t1"]}
+```
+
+- 只有 ACTIVE 且菜单与租户范围均为全权限的账号可创建、停用、启用、删除或授权账号；受限账号可查看列表，写操作返回 403。
+- 停用账号立即拒绝认证；删除从真相源移除；**最后一个 ACTIVE 全权限管理员不可停用、删除或回收全权限**（防自锁，返回 400）。
+- 菜单权限码是前端路由 path（如 `/tenants`、`/quota`），`*` 表示全部；`/v1/admin/users/me` 返回当前账号授权，前端据此隐藏无权限菜单（仅为体验，安全边界在后端）。
+- 数据权限：`tenantScope=ALL` 可见全部租户；`LIST` 仅可访问 `allowedTenantIds` 中租户。**所有管理端点统一经后端数据权限切面**：带 `tenantId` 参数（路径/查询/请求体）的端点越权返回 403；只带资源 ID 的端点按应用 / Agent ID 反查租户（含请求体 `appId` / `agentId`），多个来源任一越权即拒绝。全局列表端点按白名单收缩结果。无租户维度的全局端点仅受菜单权限控制。
+- 每个写操作落 `user.status` / `user.delete` / `user.grant` 管理审计（只记事件不记口令）。
+
 ## Durable 执行内核管理端点（管理端）
 
 Durable 统一执行内核（`yunxi.durable.enabled=true` 时装配）的管理面入口，复用 `/v1/admin/**` 认证与 RBAC；Durable 未启用时返回 404。会话 / 线程 / Turn / 事件查询以 `tenantId` 必填红线作用于租户键空间；工具执行结果不可确认（UNKNOWN）时经宿主证据对账恢复：

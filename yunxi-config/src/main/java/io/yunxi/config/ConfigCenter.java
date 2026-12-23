@@ -156,6 +156,19 @@ public interface ConfigCenter {
     }
 
     /**
+     * 原子条件插入管理员凭证：已存在返回 false 不覆盖（并发创建的 409 判定依据）。
+     * 管理员账号按用户名唯一，创建路径必须走本方法而非 {@link #registerAdminCredential(AdminCredential)}
+     * 的覆盖语义，防止重名创建把既有口令静默改掉。
+     */
+    boolean registerAdminCredentialIfAbsent(AdminCredential credential);
+
+    /** 返回全部平台管理员账号（含口令哈希；调用方不得将哈希暴露给服务层之外）。 */
+    List<AdminCredential> listAdminCredentials();
+
+    /** 移除管理员凭证（账号删除）：对本实例与共享后端永久生效。 */
+    void removeAdminCredential(String username);
+
+    /**
      * 注册（或覆盖）一条渠道身份绑定（同键重复写入最新胜出），是身份绑定的单一写入入口（共享真相源）。
      * 共享后端实现持久化到独立 kind（与租户 / 应用 / AgentSpec 快照隔离），保证多实例一致；
      * 非共享实现只在本实例生效。

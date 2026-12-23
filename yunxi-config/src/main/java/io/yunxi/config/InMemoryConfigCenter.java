@@ -224,6 +224,24 @@ public class InMemoryConfigCenter implements ConfigCenter {
         return Optional.ofNullable(adminCredentials.get(username));
     }
 
+    /** 原子条件插入管理员凭证：已存在返回 false 不覆盖。 */
+    @Override
+    public boolean registerAdminCredentialIfAbsent(io.yunxi.definition.AdminCredential credential) {
+        return adminCredentials.putIfAbsent(credential.username(), credential) == null;
+    }
+
+    /** 返回全部平台管理员账号（不可变快照）。 */
+    @Override
+    public List<io.yunxi.definition.AdminCredential> listAdminCredentials() {
+        return List.copyOf(adminCredentials.values());
+    }
+
+    /** 移除管理员凭证（若存在）。 */
+    @Override
+    public void removeAdminCredential(String username) {
+        adminCredentials.remove(username);
+    }
+
     /** 注册（覆盖）渠道身份绑定（按 tenantId:channel:externalUserKey 复合键覆盖，最新胜出）。 */
     @Override
     public void registerIdentityLink(IdentityLink link) {

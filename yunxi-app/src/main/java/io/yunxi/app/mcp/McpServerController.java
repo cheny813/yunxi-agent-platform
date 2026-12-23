@@ -7,6 +7,7 @@ import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -32,11 +33,15 @@ public class McpServerController {
     private final NacosMcpRegistrationSource source;
     /** 控制面管理审计出口：写操作留痕，与运行时审计分离。 */
     private final AdminAuditSink auditSink;
+    /** 目录能力变更事件出口：驱动订阅 Agent 重建并刷新长期记忆的能力真值。 */
+    private final ApplicationEventPublisher eventPublisher;
 
-    /** 注入 MCP 注册协调源与管理审计出口构造 REST 控制器。 */
-    public McpServerController(NacosMcpRegistrationSource source, AdminAuditSink auditSink) {
+    /** 注入 MCP 注册协调源、管理审计出口与能力变更事件出口构造 REST 控制器。 */
+    public McpServerController(NacosMcpRegistrationSource source, AdminAuditSink auditSink,
+            ApplicationEventPublisher eventPublisher) {
         this.source = source;
         this.auditSink = auditSink;
+        this.eventPublisher = eventPublisher;
     }
 
     /** MCP 列表投影：headers/env 掩码回显，绝不向管理端暴露明文凭证。 */
@@ -84,6 +89,7 @@ public class McpServerController {
         }
         source.register(cfg);
         emit("mcp.register", cfg.getName(), "SUCCESS", Map.of());
+        capabilityChanged(cfg.getName(), null);
         return ResponseEntity.ok().build();
     }
 
@@ -98,6 +104,7 @@ public class McpServerController {
         cfg.setEnabled(enabled);
         source.register(cfg);
         emit("mcp.enabled", name, "SUCCESS", Map.of("enabled", enabled));
+        capabilityChanged(name, enabled);
         return ResponseEntity.ok().build();
     }
 
@@ -110,6 +117,7 @@ public class McpServerController {
         }
         source.register(cfg);
         emit("mcp.refresh", name, "SUCCESS", Map.of());
+        capabilityChanged(name, null);
         return ResponseEntity.ok().build();
     }
 
@@ -126,7 +134,13 @@ public class McpServerController {
     public ResponseEntity<Void> unregister(@RequestParam("name") String name) {
         source.unregister(name);
         emit("mcp.unregister", name, "SUCCESS", Map.of());
+        capabilityChanged(name, null);
         return ResponseEntity.ok().build();
+    }
+
+    /** 发布目录能力变更：订阅该服务器的 Agent 重建后按新工具清单裁决过期记忆。 */
+    private void capabilityChanged(String name, Boolean enabled) {
+        eventPublisher.publishEvent(new McpCatalogChangedEvent(name, enabled));
     }
 
     /** MCP 是平台级配置，管理审计归到 system 租户下统一查询。 */

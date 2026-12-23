@@ -681,6 +681,45 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
         return readDirect(KIND_ADMIN_CREDENTIAL, username, AdminCredential.class);
     }
 
+    /** 原子条件插入管理员凭证：已存在返回 false 不覆盖（不进镜像，认证路径恒直读）。 */
+    @Override
+    public boolean registerAdminCredentialIfAbsent(AdminCredential credential) {
+        String json = write(credential);
+        String ts = java.time.Instant.now().toString();
+        try (SqlSession session = sqlSessionFactory.openSession(false)) {
+            ConfigCenterMapper mapper = session.getMapper(ConfigCenterMapper.class);
+            int inserted = mapper.insertIfAbsent(
+                    table, KIND_ADMIN_CREDENTIAL, credential.username(), json, ts);
+            if (inserted > 0) {
+                mapper.appendChange(table, KIND_ADMIN_CREDENTIAL, credential.username(), "INSERT", ts);
+            }
+            session.commit();
+            return inserted > 0;
+        } catch (RuntimeException e) {
+            throw new IllegalStateException("原子写入管理员凭证失败 username="
+                    + credential.username() + ": " + e.getMessage(), e);
+        }
+    }
+
+    /** 从后端权威存储直读全部管理员凭证（管理员凭证不做镜像，列表恒直读）。 */
+    @Override
+    public List<AdminCredential> listAdminCredentials() {
+        try (SqlSession session = sqlSessionFactory.openSession(true)) {
+            return session.getMapper(ConfigCenterMapper.class).loadAll(table, KIND_ADMIN_CREDENTIAL)
+                    .stream()
+                    .map(json -> parse(json, AdminCredential.class))
+                    .toList();
+        } catch (RuntimeException e) {
+            throw new IllegalStateException("列出管理员凭证失败: " + e.getMessage(), e);
+        }
+    }
+
+    /** 移除管理员凭证：删库（认证路径直读，删除即时全局生效）。 */
+    @Override
+    public void removeAdminCredential(String username) {
+        delete(KIND_ADMIN_CREDENTIAL, username);
+    }
+
     /** 按 appId 从快照取应用；不存在返回 empty。 */
     @Override
     public Optional<RegisteredApplication> getApplication(String appId) {

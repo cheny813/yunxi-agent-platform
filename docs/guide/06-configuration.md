@@ -1259,8 +1259,8 @@ yunxi:
 | `jwt` | `Authorization: Bearer <token>`（IdP 签发） | 生产/SaaS | `jwt-issuer` / `jwt-audience` / `jwt-jwks-url` 必须全配，否则拒绝启动 |
 
 **关键说明**：
-- 验签在 `UserIdCaptureFilter`（请求线程）完成，结果暂存请求属性供异步协议线程（AG-UI）安全回读；验签失败返回 empty，由上层按既有认证链路决定拒绝。
-- **认证方式仍为 HTTP Basic**（平台自身访问口令），identity.mode 管的是"应用调用方身份"，两者不冲突。
+- 验签结果由入口过滤器落到请求属性，`UserIdCaptureFilter`（请求线程）复用该结果，覆写 `tenant` / `user` / `app` / `org` / `site` 五类入站裸头并绑定完整 `InvocationContext`；异步协议（AG-UI / A2A）经请求属性或服务端快照跨线程读取同一份身份事实。已通过平台认证的请求若验签失败直接 401，不回退裸头（IM 渠道回调无平台认证上下文，真实性由框架回调验签保证，不受此闸门影响）。
+- 平台认证方式随模式变化：`dev` 模式由 HTTP Basic 提供平台认证；`jwt` 模式下验签通过的 Bearer JWT 同时构成平台认证，并可按管理员白名单授予管理面角色，Basic 在该模式被拒绝。配置凭据时须按实际身份模式选择。
 - **管理员口令存数据库**：真相源是配置中心 `admin_credential` kind 行（BCrypt 哈希，明文不落库）；`yunxi.security.user-password` 只作首启播种种子，库中已有凭证后该配置不再参与认证，管理端修改的口令重启后依然有效。库中无凭证且配置口令缺失时拒绝启动（fail-closed）。`yunxi.security.reset-admin-credential=true` 且配置口令齐备时，启动期覆盖库中凭证（口令找回通道）。
 - 凭据隔离：JWT 验签公钥从 IdP 的 JWKS URL 加载，不入库、不进源码。按 JWT 头部的 `kid` 动态选取公钥，IdP 密钥轮换后自动刷新（无需重启应用）。
 - 生产/SaaS 切勿用 `dev` 模式（裸头可伪造）；设 `YUNXI_IDENTITY_MODE=jwt` 并配齐 IdP 参数。

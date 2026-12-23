@@ -526,6 +526,10 @@ export interface BootstrapConfigGroup {
 
 export interface BootstrapConfigView {
   groups: BootstrapConfigGroup[]
+  /** 未解析到租户时的回落租户（与后端 TenantConfig.defaultTenant 同源）。 */
+  defaultTenant: string
+  /** 多租户轴是否启用。 */
+  tenantEnabled: boolean
   note: string
 }
 
@@ -584,4 +588,33 @@ export interface OrgWriteRequest {
   parentOrgId?: string
   nature?: string
   displayName?: string
+}
+
+export type AdminAccountStatus = 'ACTIVE' | 'DISABLED'
+export type AdminTenantScope = 'ALL' | 'LIST'
+
+/** 平台管理员账号摘要（列表回显；不携带口令哈希）。 */
+export interface AdminUserView {
+  username: string
+  status: AdminAccountStatus
+  updatedAt: string
+  menuPermissions: string[]
+  tenantScope: AdminTenantScope
+  allowedTenantIds: string[]
+}
+
+/** 当前登录管理员的授权信息（/v1/admin/users/me，不含口令哈希）。 */
+export interface AdminMe {
+  username: string
+  status: AdminAccountStatus
+  menuPermissions: string[]
+  tenantScope: AdminTenantScope
+  allowedTenantIds: string[]
+}
+
+/** 授权表单提交体：菜单权限码 + 租户数据域。 */
+export interface AdminGrantRequest {
+  menuPermissions: string[]
+  tenantScope: AdminTenantScope
+  allowedTenantIds: string[]
 }

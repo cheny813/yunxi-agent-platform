@@ -83,7 +83,7 @@ class DurableAdminControllerTest {
     private final AtomicReference<Signal> signal = new AtomicReference<>();
     private final ConfigCenter configCenter = mock(ConfigCenter.class);
     private final AgentLookup agentLookup = mock(AgentLookup.class);
-    private final AgentProvisioner agentProvisioner = mock(AgentProvisioner.class);
+    private final AgentCapabilityChangeNotifier capabilityNotifier = mock(AgentCapabilityChangeNotifier.class);
     private final HarnessAgent agent = mock(HarnessAgent.class);
     private final Toolkit toolkit = mock(Toolkit.class);
 
@@ -121,7 +121,7 @@ class DurableAdminControllerTest {
         when(toolkit.getToolNames()).thenReturn(Set.of("shell", "read_file"));
         mvc = MockMvcBuilders.standaloneSetup(new DurableAdminController(
                         runtimeProvider, metricsProvider, auditProvider,
-                        configCenter, agentLookup, agentProvisioner))
+                        configCenter, agentLookup, capabilityNotifier))
                 .setMessageConverters(new MappingJackson2HttpMessageConverter())
                 .build();
     }
@@ -215,7 +215,7 @@ class DurableAdminControllerTest {
     void runtimeAbsentYieldsNotFound() throws Exception {
         MockMvc disabled = MockMvcBuilders.standaloneSetup(new DurableAdminController(
                         providerOf(null), metricsProvider, auditProvider,
-                        configCenter, agentLookup, agentProvisioner))
+                        configCenter, agentLookup, capabilityNotifier))
                 .setMessageConverters(new MappingJackson2HttpMessageConverter())
                 .build();
         disabled.perform(get("/v1/admin/durable").param("tenantId", "tenant-a"))
@@ -435,7 +435,7 @@ class DurableAdminControllerTest {
     void respondWithoutRuntimeYieldsNotFound() throws Exception {
         MockMvc disabled = MockMvcBuilders.standaloneSetup(new DurableAdminController(
                         providerOf(null), metricsProvider, auditProvider,
-                        configCenter, agentLookup, agentProvisioner))
+                        configCenter, agentLookup, capabilityNotifier))
                 .setMessageConverters(new MappingJackson2HttpMessageConverter())
                 .build();
         disabled.perform(post("/v1/admin/durable/chat-1/threads/main/turns/turn-1"
@@ -475,7 +475,7 @@ class DurableAdminControllerTest {
         assertThat(rule.behavior()).isEqualTo(PermissionRuleBehavior.ALLOW);
         assertThat(rule.ruleContent()).isNull();
         assertThat(rule.createdBy()).isEqualTo("admin");
-        verify(agentProvisioner).reprovisionSingleAgent("agent-1");
+        verify(capabilityNotifier).notifyChanged("agent-1");
         assertThat(metrics.counters.get("durable.interaction.respond.accepted")).isEqualTo(1L);
         assertThat(audit.get().action()).isEqualTo("permission.rule.change");
         assertThat(audit.get().outcome()).isEqualTo("SUCCESS");
@@ -549,7 +549,7 @@ class DurableAdminControllerTest {
 
         verify(backend, never()).control(any(), any());
         verify(configCenter, never()).registerPermissionRuleset(any());
-        verify(agentProvisioner, never()).reprovisionSingleAgent(any());
+        verify(capabilityNotifier, never()).notifyChanged(any());
     }
 
     @Test
@@ -586,7 +586,7 @@ class DurableAdminControllerTest {
                 .andExpect(status().isConflict());
 
         verify(configCenter, never()).registerPermissionRuleset(any());
-        verify(agentProvisioner, never()).reprovisionSingleAgent(any());
+        verify(capabilityNotifier, never()).notifyChanged(any());
         assertThat(audit.get().outcome()).isEqualTo("FAILURE");
         assertThat(metrics.counters.get("durable.interaction.respond.rejected")).isEqualTo(1L);
     }

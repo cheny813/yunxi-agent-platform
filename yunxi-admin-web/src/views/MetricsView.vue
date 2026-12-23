@@ -1,9 +1,23 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted, onUnmounted } from 'vue'
 import { useMetrics } from '../composables/useMetrics'
 import { formatDateTime } from '../utils/format'
 
 const { snapshot, counters, gauges, pending, error, reload } = useMetrics()
+
+/** 进程内计数器随调用实时累加，页面停留期间每 10 秒自动刷新一次。 */
+const REFRESH_INTERVAL_MS = 10_000
+let timer: number | undefined
+
+onMounted(() => {
+  timer = window.setInterval(() => {
+    if (!document.hidden && !pending.value) void reload()
+  }, REFRESH_INTERVAL_MS)
+})
+
+onUnmounted(() => {
+  if (timer !== undefined) window.clearInterval(timer)
+})
 
 /** 关键指标：用量、拒绝数、配额触发数（对应设计文档的最小指标集）。 */
 const KEY_PATTERNS = [
@@ -51,12 +65,15 @@ const counterGroups = computed(() => {
       </div>
     </div>
 
-    <p class="hint">平台级聚合指标（用量、拒绝数、配额触发数等），不含租户明细。计数器按域分组展示，便于定位问题来源；详细指标可看 `/actuator/metrics`。</p>
+    <p class="hint">平台级聚合指标（用量、拒绝数、配额触发数等），不含租户明细。进程内累计、服务重启后归零，页面每 10 秒自动刷新；详细指标可看 `/actuator/metrics`。</p>
 
     <el-alert v-if="error" :title="error" type="error" show-icon class="alert" />
 
     <div v-loading="pending">
-      <el-empty v-if="!counters.length && !gauges.length && !pending" description="暂无指标数据" />
+      <el-empty
+        v-if="!counters.length && !gauges.length && !pending"
+        description="暂无指标数据：进程重启后归零，发起 Agent 调用后会自动刷新"
+      />
 
       <template v-else>
         <div class="section-title">关键指标</div>
