@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.agentscope.core.tool.mcp.McpClientWrapper;
 import io.modelcontextprotocol.spec.McpSchema;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -148,5 +149,18 @@ class InMemoryMcpDirectoryTest {
         assertEquals(1, dir.clientCacheSize());
         dir.unregister("web");
         assertEquals(0, dir.clientCacheSize(), "注销须释放底层真实连接");
+    }
+
+    @Test
+    void initializationTimeout_defaultsToFrameworkDefault() {
+        InMemoryMcpDirectory dir = new InMemoryMcpDirectory();
+        assertEquals(Duration.ofSeconds(30), dir.initializationTimeout(),
+                "默认初始化超时须与框架 McpClientBuilder 默认 30s 一致；5s 对本地冷启动 MCP 过紧会偶发初始化失败");
+    }
+
+    @Test
+    void initializationTimeout_injectableViaConstructor() {
+        InMemoryMcpDirectory dir = new InMemoryMcpDirectory(true, true, Duration.ofSeconds(45));
+        assertEquals(Duration.ofSeconds(45), dir.initializationTimeout());
     }
 }

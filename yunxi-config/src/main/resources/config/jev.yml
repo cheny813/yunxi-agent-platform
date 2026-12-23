@@ -12,8 +12,14 @@ yunxi:
 
     systemone:
       # SystemOne 判定服务端点（baseUrl 以 /v1 结尾时框架客户端自动拼 /systemone）。
-      base-url: ${JEV_SYSTEMONE_BASE_URL:https://llm-zcmgdecox0yio073.cn-beijing.maas.aliyuncs.com/compatible-mode/v1}
+      # 当前部署：内网 Ollama 决策端点（192.168.11.35 的 socat 容器把宿主 127.0.0.1:11434
+      # 暴露为 0.0.0.0:21434；模型 jeff-qwen35-08b 带 decision 能力，原生提供 /v1/systemone 契约）。
+      # 切换回 DashScope MaaS 商业决策模型时经 JEV_SYSTEMONE_BASE_URL / JEV_SYSTEMONE_MODEL 覆盖：
+      #   JEV_SYSTEMONE_BASE_URL=https://llm-zcmgdecox0yio073.cn-beijing.maas.aliyuncs.com/compatible-mode/v1
+      #   JEV_SYSTEMONE_MODEL=decision-model
+      base-url: ${JEV_SYSTEMONE_BASE_URL:http://192.168.11.35:21434/v1}
       # 判定服务部署名。
-      model: ${JEV_SYSTEMONE_MODEL:decision-model}
-      # 密钥经 DASHSCOPE_API_KEY 注入；remote-systemone 模式下缺失即启动失败（无合法降级场景）。
+      model: ${JEV_SYSTEMONE_MODEL:jeff-qwen35-08b:latest}
+      # 密钥：remote-systemone 模式下缺失即启动失败（无合法降级场景）。
+      # Ollama 决策端点不校验密钥，占位即可；DashScope MaaS 形态仍经 DASHSCOPE_API_KEY 注入真实密钥。
       api-key: ${DASHSCOPE_API_KEY:}

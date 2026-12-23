@@ -61,9 +61,12 @@ yunxi:
         context-window: 32768
       # 本地 Ollama 模型（需本机已拉取且 ollama 服务可达；模型名带 :latest 等标签原样透传）。
       # 本地模型只做决策 / 矢量，不参与对话生成（type 不得为 llm）。
+      # 决策模型 jeff-qwen35-08b 部署于内网 Ollama（见 jev.yml systemone.base-url 说明）；
+      # 解析该条目需 OLLAMA_BASE_URL=http://192.168.11.35:21434。当前判定/精排链路走
+      # remote-systemone 直连（jev.yml），本条目作为 defaults.decision 的目录声明存在。
       local-decision:
         provider: ollama
-        model: tev1:0.8b
+        model: jeff-qwen35-08b:latest
         type: decision
       clef-flash:
         provider: ollama

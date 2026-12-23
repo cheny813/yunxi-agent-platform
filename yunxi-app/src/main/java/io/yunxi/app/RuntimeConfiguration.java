@@ -262,12 +262,18 @@ public class RuntimeConfiguration {
         return new ModelCatalogTenantModelResolver(snapshot);
     }
 
-    /** 默认内存版 MCP 目录。跨 Agent 共享底层 MCP 客户端连接（clientCache），消灭 N×S 连接爆炸。 */
+    /**
+     * 默认内存版 MCP 目录。跨 Agent 共享底层 MCP 客户端连接（clientCache），消灭 N×S 连接爆炸。
+     * 客户端初始化超时可配（yunxi.mcp.initialization-timeout-seconds，默认 30s 与框架一致）；
+     * 本地冷启动 MCP（SSE 建连 + 初始化握手）在 5s 下会偶发失败，故不再使用 5s 硬编码。
+     */
     @Bean
     public McpDirectory mcpDirectory(
             @Value("${yunxi.mcp.client-cache.enabled:true}") boolean clientCacheEnabled,
-            @Value("${yunxi.mcp.client-cache.evict-on-unregister:true}") boolean evictOnUnregister) {
-        return new InMemoryMcpDirectory(clientCacheEnabled, evictOnUnregister);
+            @Value("${yunxi.mcp.client-cache.evict-on-unregister:true}") boolean evictOnUnregister,
+            @Value("${yunxi.mcp.initialization-timeout-seconds:30}") int initializationTimeoutSeconds) {
+        return new InMemoryMcpDirectory(clientCacheEnabled, evictOnUnregister,
+                Duration.ofSeconds(initializationTimeoutSeconds));
     }
 
     /** 跨实例启动协调闸门：并发启动时仅 leader 实例全量布建，降低启动风暴。 */

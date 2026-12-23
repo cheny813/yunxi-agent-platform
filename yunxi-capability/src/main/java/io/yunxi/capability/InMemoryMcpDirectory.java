@@ -16,6 +16,9 @@ import reactor.core.publisher.Mono;
  */
 public class InMemoryMcpDirectory implements McpDirectory {
 
+    /** 客户端初始化默认超时：与框架 {@code McpClientBuilder} 默认 30s 一致；5s 对本地冷启动 MCP 过紧会偶发初始化失败。 */
+    public static final Duration DEFAULT_INITIALIZATION_TIMEOUT = Duration.ofSeconds(30);
+
     /** MCP 服务器定义表：key=服务器名称，value=声明式定义。 */
     private final Map<String, McpServerSpec> specs = new ConcurrentHashMap<>();
 
@@ -33,6 +36,9 @@ public class InMemoryMcpDirectory implements McpDirectory {
     /** 真实客户端构建函数：默认走 buildRaw（McpClientBuilder），测试可注入替身。 */
     private final java.util.function.Function<McpServerSpec, McpClientWrapper> rawClientFactory;
 
+    /** 客户端初始化超时：构建真实 MCP 客户端时传给框架 {@code McpClientBuilder}。 */
+    private final Duration initializationTimeout;
+
     /** 默认构造：启用共享连接缓存，注销时驱逐连接。 */
     public InMemoryMcpDirectory() {
         this(true, true);
@@ -40,7 +46,12 @@ public class InMemoryMcpDirectory implements McpDirectory {
 
     /** 指定共享与驱逐开关的构造（真实客户端仍由 buildRaw 构建）。 */
     public InMemoryMcpDirectory(boolean clientCacheEnabled, boolean evictOnUnregister) {
-        this(clientCacheEnabled, evictOnUnregister, null);
+        this(clientCacheEnabled, evictOnUnregister, DEFAULT_INITIALIZATION_TIMEOUT, null);
+    }
+
+    /** 指定共享与驱逐开关及初始化超时的构造。 */
+    public InMemoryMcpDirectory(boolean clientCacheEnabled, boolean evictOnUnregister, Duration initializationTimeout) {
+        this(clientCacheEnabled, evictOnUnregister, initializationTimeout, null);
     }
 
     /** 测试用构造：注入真实客户端构建函数，替换 {@code McpClientBuilder} 真连行为。 */
@@ -48,9 +59,24 @@ public class InMemoryMcpDirectory implements McpDirectory {
             boolean clientCacheEnabled,
             boolean evictOnUnregister,
             java.util.function.Function<McpServerSpec, McpClientWrapper> rawClientFactory) {
+        this(clientCacheEnabled, evictOnUnregister, DEFAULT_INITIALIZATION_TIMEOUT, rawClientFactory);
+    }
+
+    /** 主构造：注入共享/驱逐开关、初始化超时与（可选）真实客户端构建函数。 */
+    public InMemoryMcpDirectory(
+            boolean clientCacheEnabled,
+            boolean evictOnUnregister,
+            Duration initializationTimeout,
+            java.util.function.Function<McpServerSpec, McpClientWrapper> rawClientFactory) {
         this.clientCacheEnabled = clientCacheEnabled;
         this.evictOnUnregister = evictOnUnregister;
+        this.initializationTimeout = initializationTimeout;
         this.rawClientFactory = rawClientFactory != null ? rawClientFactory : this::buildRaw;
+    }
+
+    /** 测试探针：当前生效的客户端初始化超时。 */
+    Duration initializationTimeout() {
+        return initializationTimeout;
     }
 
     /** 按名称写入（或覆盖）定义。 */
@@ -125,7 +151,7 @@ public class InMemoryMcpDirectory implements McpDirectory {
     /** 用 AgentScope-Java 的 McpClientBuilder 按传输类型构建并初始化真实客户端（STDIO / SSE）。 */
     private McpClientWrapper buildRaw(McpServerSpec spec) {
         McpClientBuilder builder = McpClientBuilder.create(spec.name())
-                .initializationTimeout(Duration.ofSeconds(5));
+                .initializationTimeout(initializationTimeout);
         if (spec.transport() == McpServerSpec.Transport.STDIO) {
             List<String> args = spec.args() != null ? spec.args() : List.of();
             if (spec.env() != null && !spec.env().isEmpty()) {
