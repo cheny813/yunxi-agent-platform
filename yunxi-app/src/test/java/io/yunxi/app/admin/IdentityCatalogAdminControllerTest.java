@@ -19,7 +19,7 @@ import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter;
+import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
@@ -41,7 +41,7 @@ class IdentityCatalogAdminControllerTest {
         when(auditProvider.getIfAvailable()).thenReturn(auditSink);
         mockMvc = MockMvcBuilders.standaloneSetup(
                         new IdentityCatalogAdminController(store, auditProvider))
-                .setMessageConverters(new MappingJackson2HttpMessageConverter())
+                .setMessageConverters(new JacksonJsonHttpMessageConverter())
                 .build();
     }
 

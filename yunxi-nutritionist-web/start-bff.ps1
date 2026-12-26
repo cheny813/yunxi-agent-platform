@@ -8,10 +8,19 @@ $webRoot = $PSScriptRoot
 $repoRoot = Split-Path -Parent $webRoot
 
 # ===== 应用凭证三头：在平台管理控制台（yunxi-admin-web，默认 http://localhost:5174/admin/）
-#       登记租户 → 注册应用 → 创建凭证后，把三项真实值填进下面的占位符。 =====
-$env:YUNXI_BFF_APP_ID  = "yunxi-nutritionist-web"
-$env:YUNXI_BFF_KEY_ID  = "7c3c603d-8bb3-4229-8e83-a1721d277c07"
-$env:YUNXI_BFF_SECRET  = "7KBwKHiCv0vOcDPy7MEIbO6p78-dFFhxPco-PZo00ak"
+#       登记租户 → 注册应用 → 创建凭证后，把三项真实值填进仓库根 local-dev-secrets.ps1。 =====
+# 真实值只写在 local-dev-secrets.ps1（gitignored，不随仓库发布、不进任何提交）：
+#   $BffAppId  = '<app-id>'
+#   $BffKeyId  = '<key-id>'
+#   $BffSecret = '<secret>'
+# 也可用同名环境变量传入（进程级，不落地）。
+$localSecretsPath = Join-Path $repoRoot 'local-dev-secrets.ps1'
+if (Test-Path -LiteralPath $localSecretsPath) {
+    . $localSecretsPath
+}
+$env:YUNXI_BFF_APP_ID = if ($BffAppId) { $BffAppId } else { $env:YUNXI_BFF_APP_ID }
+$env:YUNXI_BFF_KEY_ID = if ($BffKeyId) { $BffKeyId } else { $env:YUNXI_BFF_KEY_ID }
+$env:YUNXI_BFF_SECRET = if ($BffSecret) { $BffSecret } else { $env:YUNXI_BFF_SECRET }
 
 # 平台地址：默认 http://localhost:40001（java-bff 内置默认）；非默认端口时在下面一行解开注释。
 # $env:YUNXI_BFF_BASE_URL = "http://localhost:40001"
@@ -21,7 +30,7 @@ $required = @('YUNXI_BFF_APP_ID', 'YUNXI_BFF_KEY_ID', 'YUNXI_BFF_SECRET')
 foreach ($name in $required) {
   $item = Get-Item -Path "Env:$name" -ErrorAction SilentlyContinue
   if (-not $item -or [string]::IsNullOrWhiteSpace($item.Value) -or $item.Value -like "<*>") {
-    throw "凭证未配置：$name。请在本脚本顶部填入平台管理控制台签发的真实值（勿写入前端 .env）。"
+    throw "凭证未配置：$name。请在仓库根 local-dev-secrets.ps1（gitignored）写入平台管理控制台签发的真实值（勿写入前端 .env，也勿提交进仓库）。"
   }
 }
 
@@ -49,15 +58,23 @@ $bffOut = Join-Path $logDir "bff.out.log"
 $bffErr = Join-Path $logDir "bff.err.log"
 
 Write-Host "启动 Java BFF（端口 $Port），日志收口至：$logDir"
-# 统一交给 cmd.exe /c，由 cmd 的 PATHEXT 解析 mvn（可能是 mvn.cmd），规避 Start-Process 的 Win32 限制。
-$bffCmd = '/c mvn -f java-bff/pom.xml spring-boot:run > "' + $bffOut + '" 2> "' + $bffErr + '"'
-$bffProc = Start-Process -FilePath "cmd.exe" -WorkingDirectory $webRoot -ArgumentList $bffCmd -WindowStyle Hidden -PassThru
+# 后台进程用仓库统一的无控制台启动器（scripts\Start-DetachedProcess.ps1）：
+# Start-Process 会为 cmd.exe 新建一个可见控制台窗口，窗口被关闭 / 宿主被杀时系统向窗口内进程投递
+# CTRL_CLOSE_EVENT，JDK 映射为 SIGTERM，进程被连带杀掉；无控制台启动从根上排除该事件来源。
+# mvn 在 Windows 上是 mvn.cmd，不能直接 CreateProcess；由 helper 的 cmd 包装层承载。
+# 子进程继承父进程环境变量（CreateProcess 的 lpEnvironment 传 NULL），故上方注入的凭证能到达 BFF。
+. (Join-Path $repoRoot 'scripts\Start-DetachedProcess.ps1')
+$bffProcId = Start-DetachedProcess -FilePath 'mvn' `
+  -ArgumentList '-f', 'java-bff/pom.xml', 'spring-boot:run' `
+  -WorkingDirectory $webRoot `
+  -LogPath $bffOut `
+  -StdErrPath $bffErr
 
 # fail-fast：BFF 进程提前退出或超时未监听端口即中止。
 $deadline = (Get-Date).AddSeconds(120)
 $ready = $false
 while ((Get-Date) -lt $deadline) {
-  if ($bffProc.HasExited) { break }
+  if (-not (Get-Process -Id $bffProcId -ErrorAction SilentlyContinue)) { break }
   if (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue) {
     $ready = $true
     break
@@ -65,9 +82,9 @@ while ((Get-Date) -lt $deadline) {
   Start-Sleep -Seconds 2
 }
 if (-not $ready) {
-  if (-not $bffProc.HasExited) { Stop-Process -Id $bffProc.Id -Force -ErrorAction SilentlyContinue }
+  Stop-Process -Id $bffProcId -Force -ErrorAction SilentlyContinue
   throw "Java BFF 未在端口 $Port 就绪，已中止启动。请查看日志：$bffErr"
 }
 
-Write-Host "Java BFF 已就绪：http://localhost:$Port"
+Write-Host "Java BFF 已就绪：http://localhost:$Port（PID = $bffProcId）"
 Write-Host "实时查看日志：Get-Content -Tail 50 -Wait '$bffOut'"

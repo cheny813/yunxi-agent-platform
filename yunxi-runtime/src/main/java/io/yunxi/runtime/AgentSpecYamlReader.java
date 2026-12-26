@@ -1,10 +1,11 @@
 package io.yunxi.runtime;
 
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.exc.UnrecognizedPropertyException;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.StreamReadFeature;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.exc.UnrecognizedPropertyException;
+import tools.jackson.dataformat.yaml.YAMLMapper;
 import io.yunxi.definition.AgentSpec;
 import java.io.IOException;
 import java.io.InputStream;
@@ -31,9 +32,11 @@ import java.util.List;
 public final class AgentSpecYamlReader {
 
     /** 严格模式 YAML 解析器：遇未知字段或重复字段直接失败，避免人写配置静默失效。 */
-    private static final ObjectMapper MAPPER = new ObjectMapper(new YAMLFactory())
+    private static final ObjectMapper MAPPER = YAMLMapper.builder()
             .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, true)
-            .configure(JsonParser.Feature.STRICT_DUPLICATE_DETECTION, true);
+            .configure(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES, false)
+            .configure(StreamReadFeature.STRICT_DUPLICATE_DETECTION, true)
+            .build();
 
     private AgentSpecYamlReader() {
     }
@@ -49,6 +52,8 @@ public final class AgentSpecYamlReader {
             return MAPPER.readValue(in, AgentSpec.class);
         } catch (UnrecognizedPropertyException e) {
             throw new IOException(describeUnknownField(e), e);
+        } catch (JacksonException e) {
+            throw new IOException(e.getMessage(), e);
         }
     }
 

@@ -81,7 +81,7 @@ class JdbcBackedConfigCenterDirectReadTest {
         center.registerApplication(RegisteredApplication.active("app-1", "t-1"));
 
         // ApplicationStatus 序列化值非字面 "ACTIVE"，用 Jackson 构造完整 SUSPENDED JSON 写回真相源。
-        String suspendedJson = new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(
+        String suspendedJson = new tools.jackson.databind.ObjectMapper().writeValueAsString(
                 RegisteredApplication.active("app-1", "t-1").withStatus(
                         io.yunxi.definition.ApplicationStatus.SUSPENDED));
         execute("UPDATE yunxi_direct_config SET payload = '" + suspendedJson.replace("'", "''") + "' "

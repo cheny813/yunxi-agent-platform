@@ -1,7 +1,8 @@
 package io.yunxi.definition;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.dataformat.yaml.YAMLMapper;
 
 /**
  * {@link SpecCodec} 的 YAML 实现。使用 Jackson 的 YAML 工厂；AgentSpec 记录被原样序列化，
@@ -9,8 +10,11 @@ import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
  */
 public class YamlSpecCodec implements SpecCodec {
 
-    /** YAML 专用 ObjectMapper（AgentSpec 原样序列化，磁盘形态与契约形态一致）。 */
-    private final ObjectMapper mapper = new ObjectMapper(new YAMLFactory());
+    /** YAML 专用 ObjectMapper（严格拒绝未知字段，避免拼错的限制段静默失效）。 */
+    private final ObjectMapper mapper = YAMLMapper.builder()
+            .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+            .configure(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES, false)
+            .build();
 
     /** 把 AgentSpec 序列化为 YAML 文本；失败包装为 {@link IllegalArgumentException}。 */
     @Override

@@ -9,7 +9,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter;
+import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
@@ -47,7 +47,7 @@ class TenantQuotaAdminControllerTest {
         when(auditProvider.getIfAvailable()).thenReturn(adminAuditSink);
         mockMvc = MockMvcBuilders.standaloneSetup(
                         new TenantQuotaAdminController(configCenter, auditProvider))
-                .setMessageConverters(new MappingJackson2HttpMessageConverter())
+                .setMessageConverters(new JacksonJsonHttpMessageConverter())
                 .build();
     }
 

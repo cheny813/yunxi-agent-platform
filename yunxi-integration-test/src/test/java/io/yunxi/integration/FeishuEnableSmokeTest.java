@@ -7,13 +7,13 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.test.web.servlet.client.RestTestClient;
 import org.springframework.boot.test.web.server.LocalServerPort;
-import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
+import org.springframework.test.web.servlet.client.EntityExchangeResult;
 import org.springframework.test.context.TestPropertySource;
 
 import io.yunxi.app.YunxiApplication;
@@ -64,7 +64,7 @@ class FeishuEnableSmokeTest {
     @Test
     @DisplayName("飞书启用：网关启动后渠道已注册，回调验签失败返回 401（POST dispatch）")
     void feishu_enabled_channelRegistered_dispatch_returnsUnauthorized() {
-        TestRestTemplate anon = new TestRestTemplate();
+        RestTestClient anon = RestTestClient.bindToServer().baseUrl(baseUrl()).build();
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
         // 配了 encrypt-key → 渠道 isEncrypted()=true，控制器先验 X-Lark-Signature；非法签名即 401。
@@ -73,8 +73,12 @@ class FeishuEnableSmokeTest {
         headers.set("X-Lark-Request-Nonce", "1");
         String body = "{\"encrypt\":\"probe\"}";
         String url = baseUrl() + "/api/channels/feishu/" + CHANNEL_ID + "/callback";
-        ResponseEntity<String> resp = anon.postForEntity(url, new HttpEntity<>(body, headers), String.class);
+        EntityExchangeResult<String> resp = anon.method(HttpMethod.POST)
+        .uri(url)
+        .headers(h -> h.addAll(headers))
+        .body(body)
+        .exchange().expectBody(String.class).returnResult();
         // 404 = 渠道未注册（启用或接线失败）；401 = 已注册但签名错误（启用且接线成功）。
-        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(resp.getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED);
     }
 }

@@ -66,7 +66,7 @@
         </dependency>
         <!-- 定义加载：classpath:agent-definitions/**/*.yml 反序列化为 AgentDefinition（含编排门禁校验）。 -->
         <dependency>
-            <groupId>com.fasterxml.jackson.dataformat</groupId>
+            <groupId>tools.jackson.dataformat</groupId>
             <artifactId>jackson-dataformat-yaml</artifactId>
         </dependency>
         <!-- MyBatis 核心：技能使用事件 DAO 的 SQL 由 mapper XML 承载（不引 starter，保持数据源拓扑）。 -->

@@ -1,8 +1,8 @@
 package io.yunxi.ingress;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * @macroui/a2ui DSL 流末分流器（传输层）：从模型正文提取 &lt;macro-a2ui&gt; 哨兵块，

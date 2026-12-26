@@ -242,8 +242,8 @@ spec:
 ### 软件依赖
 
 ```bash
-# JDK 17
-sudo apt install openjdk-17-jdk
+# JDK 21
+sudo apt install openjdk-21-jdk
 
 # MySQL 8.0+
 sudo apt install mysql-server-8.0

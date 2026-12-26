@@ -9,7 +9,7 @@ import io.yunxi.runtime.tenant.TenantConfig;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter;
+import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter;
 import org.springframework.mock.env.MockEnvironment;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -28,7 +28,7 @@ class BootstrapConfigControllerTest {
         environment = new MockEnvironment();
         mockMvc = MockMvcBuilders.standaloneSetup(
                         new BootstrapConfigController(environment, TenantConfig.DISABLED))
-                .setMessageConverters(new MappingJackson2HttpMessageConverter())
+                .setMessageConverters(new JacksonJsonHttpMessageConverter())
                 .build();
     }
 
@@ -57,7 +57,7 @@ class BootstrapConfigControllerTest {
     void get_exposesConfiguredDefaultTenantFromTenantConfig() throws Exception {
         mockMvc = MockMvcBuilders.standaloneSetup(
                         new BootstrapConfigController(environment, new TenantConfig(true, "acme")))
-                .setMessageConverters(new MappingJackson2HttpMessageConverter())
+                .setMessageConverters(new JacksonJsonHttpMessageConverter())
                 .build();
 
         mockMvc.perform(get("/v1/admin/bootstrap-config"))

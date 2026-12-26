@@ -25,14 +25,15 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
-import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureRestTestClient;
+import org.springframework.test.web.servlet.client.RestTestClient;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
-import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
+import org.springframework.test.web.servlet.client.EntityExchangeResult;
 import org.springframework.test.context.TestPropertySource;
 import reactor.core.publisher.Flux;
 
@@ -46,6 +47,7 @@ import reactor.core.publisher.Flux;
  * 永久隔离成不可查死数据（「跑过调用却查不到轨迹」）。模型经 {@code @Primary} 桩替换，
  * 不依赖任何真实大模型或 API Key。</p>
  */
+@AutoConfigureRestTestClient
 @SpringBootTest(classes = {YunxiApplication.class, TraceIngestFullChainE2eTest.StubModelConfig.class},
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @TestPropertySource(properties = {
@@ -60,7 +62,7 @@ class TraceIngestFullChainE2eTest {
     private int port;
 
     @Autowired
-    private TestRestTemplate rest;
+    private RestTestClient rest;
 
     @Autowired
     private TraceStore traceStore;
@@ -115,11 +117,13 @@ class TraceIngestFullChainE2eTest {
         headers.setBasicAuth("admin", "test-secret");
         String body = "{\"protocol\":\"web\",\"agentId\":\"example-assistant\","
                 + "\"userId\":\"u-trace-e2e\",\"sessionId\":\"s-trace-e2e\",\"text\":\"你好\"}";
-        ResponseEntity<String> resp = rest.postForEntity(
-                "http://localhost:" + port + "/api/conversations",
-                new HttpEntity<>(body, headers), String.class);
-        assertFalse(resp.getStatusCode().is4xxClientError(),
-                "调用应触达 Agent 而非入口拒绝: " + resp.getBody());
+        EntityExchangeResult<String> resp = rest.method(HttpMethod.POST)
+        .uri("http://localhost:" + port + "/api/conversations")
+        .headers(h -> h.addAll(headers))
+        .body(body)
+        .exchange().expectBody(String.class).returnResult();
+        assertFalse(resp.getStatus().is4xxClientError(),
+                "调用应触达 Agent 而非入口拒绝: " + resp.getResponseBody());
 
         // userId 经四协议统一解析器归一为认证主体（Basic 场景为 admin），请求体 userId 不参与查询，
         // 故按租户查询后断言记录字段，而非在查询条件里预设 userId。

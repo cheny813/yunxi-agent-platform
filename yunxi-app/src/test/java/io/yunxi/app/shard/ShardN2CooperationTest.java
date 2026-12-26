@@ -4,10 +4,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 import com.alibaba.nacos.api.naming.NamingService;
 import com.alibaba.nacos.api.naming.pojo.Instance;
@@ -18,8 +19,10 @@ import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.test.web.client.MockRestServiceServer;
+import org.springframework.web.client.RestClient;
 
 /**
  * 分片协作语义单测：用 mock 模拟 N=2（双实例一致性哈希环，无 Nacos 在线依赖），
@@ -107,14 +110,18 @@ class ShardN2CooperationTest {
         meta.put("baseUrl", "http://inst-1:8080");
         ownerInst.setMetadata(meta);
         when(naming.getAllInstances(SERVICE)).thenReturn(List.of(ownerInst, i2));
-        RestTemplate rest = mock(RestTemplate.class);
-        ResponseEntity<String> ownerResp = ResponseEntity.ok("owner-body");
-        when(rest.exchange(eq("http://inst-1:8080/chat"), any(), any(), eq(String.class))).thenReturn(ownerResp);
+        RestClient.Builder clientBuilder = RestClient.builder();
+        MockRestServiceServer mockServer = MockRestServiceServer.bindTo(clientBuilder).build();
+        mockServer.expect(requestTo("http://inst-1:8080/chat"))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withSuccess("owner-body", MediaType.TEXT_PLAIN));
+        RestClient rest = clientBuilder.build();
 
         AgentForwardingRouter router2 = new AgentForwardingRouter(r2, naming, SERVICE, rest);
         ResponseEntity<String> forwarded = router2.forwardIfNeeded(a, "/chat", HttpMethod.POST, "{}", new HttpHeaders());
         assertEquals(HttpStatus.OK, forwarded.getStatusCode());
         assertEquals("owner-body", forwarded.getBody());
+        mockServer.verify();
 
         // inst-1 视角：owned → 本地处理（返回 null，不转发）
         AgentForwardingRouter router1 = new AgentForwardingRouter(r1, naming, SERVICE, rest);

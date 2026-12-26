@@ -1,7 +1,8 @@
 package io.yunxi.example.nutritionist.bff;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -120,7 +121,7 @@ public class SessionDirectory {
         try {
             Map<String, Map<String, SessionEntry>> loaded = objectMapper.readValue(path.toFile(), STORE_TYPE);
             scopes.putAll(loaded);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             log.warn("Unable to load session directory from configured path: {}", e.getMessage());
         }
     }
@@ -136,7 +137,7 @@ public class SessionDirectory {
                 Files.createDirectories(path.getParent());
             }
             objectMapper.writerWithDefaultPrettyPrinter().writeValue(path.toFile(), scopes);
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             log.warn("Unable to persist session directory: {}", e.getMessage());
         }
     }

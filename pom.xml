@@ -7,7 +7,7 @@
     <parent>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-starter-parent</artifactId>
-        <version>3.5.13</version>
+        <version>4.2.0</version>
         <relativePath/>
     </parent>
 
@@ -23,9 +23,9 @@
 
     <properties>
         <revision>2.1.0</revision>
-        <java.version>17</java.version>
-        <maven.compiler.source>17</maven.compiler.source>
-        <maven.compiler.target>17</maven.compiler.target>
+        <java.version>21</java.version>
+        <maven.compiler.source>21</maven.compiler.source>
+        <maven.compiler.target>21</maven.compiler.target>
         <agentscope.version>2.1.0-beta2</agentscope.version>
         <!-- A2UI 协议库版本：与 a2ui4j 实现的 A2UI 协议 v1.0 对齐，全仓唯一声明。 -->
         <a2ui4j.version>1.0.0-SNAPSHOT</a2ui4j.version>
@@ -78,20 +78,20 @@
                  版本冲突背景：agentscope-core 的 ToolValidator 与 a2ui4j 的 SpecSchemaValidator
                  均基于 networknt 2.x API（SpecificationVersion），1.x 会致运行时 ClassNotFound。 -->
 
-            <!-- Lombok：编译期注解处理（provided 作用域，不打包进运行时构件）。 -->
+            <!-- Lombok：编译期注解处理（provided 作用域，不打包进运行时构件），与 Spring Boot 4.2.0 BOM 对齐。 -->
             <dependency>
                 <groupId>org.projectlombok</groupId>
                 <artifactId>lombok</artifactId>
-                <version>1.18.34</version>
+                <version>1.18.48</version>
                 <scope>provided</scope>
             </dependency>
 
             <!-- 以下第三方依赖的版本未由 spring-boot / agentscope BOM 管理（或需钉在高于父 BOM 的版本），
                  统一在此锁定，避免各模块散落不同版本引发冲突。 -->
-            <!-- OpenTelemetry：钉在 1.61.0（高于 Spring Boot 3.5.13 管理的 1.49.0），与 AgentScope-Java 链路一致。 -->
-            <dependency><groupId>io.opentelemetry</groupId><artifactId>opentelemetry-api</artifactId><version>1.61.0</version></dependency>
-            <dependency><groupId>io.opentelemetry</groupId><artifactId>opentelemetry-context</artifactId><version>1.61.0</version></dependency>
-            <dependency><groupId>io.opentelemetry</groupId><artifactId>opentelemetry-sdk</artifactId><version>1.61.0</version></dependency>
+            <!-- OpenTelemetry：与 Spring Boot 4.2.0 管理的版本对齐，与 AgentScope-Java 链路一致。 -->
+            <dependency><groupId>io.opentelemetry</groupId><artifactId>opentelemetry-api</artifactId><version>1.68.0</version></dependency>
+            <dependency><groupId>io.opentelemetry</groupId><artifactId>opentelemetry-context</artifactId><version>1.68.0</version></dependency>
+            <dependency><groupId>io.opentelemetry</groupId><artifactId>opentelemetry-sdk</artifactId><version>1.68.0</version></dependency>
             <!-- 韧性：熔断 / 限流原语（Spring Boot 父 BOM 不管理 resilience4j）。 -->
             <dependency><groupId>io.github.resilience4j</groupId><artifactId>resilience4j-circuitbreaker</artifactId><version>2.2.0</version></dependency>
             <dependency><groupId>io.github.resilience4j</groupId><artifactId>resilience4j-ratelimiter</artifactId><version>2.2.0</version></dependency>
@@ -113,7 +113,7 @@
         <dependency><groupId>com.xuxueli</groupId><artifactId>xxl-job-core</artifactId><version>3.3.2</version></dependency>
         <dependency><groupId>com.mchange</groupId><artifactId>c3p0</artifactId><version>0.9.5.4</version></dependency>
         <!-- MyBatis：持久化 SQL 统一由 mapper XML 承载，替代散落在 Java 中的 JDBC 字符串。
-             版本显式锁定（Spring Boot 3.5.x 不管理 mybatis 版本）；只引核心，不引 starter——
+             版本显式锁定（Spring Boot 4.2.x 不管理 mybatis 版本）；只引核心，不引 starter——
              各 DAO 复用各自既有 DataSource，保持数据源拓扑不变。 -->
         <dependency><groupId>org.mybatis</groupId><artifactId>mybatis</artifactId><version>3.5.19</version></dependency>
         </dependencies>

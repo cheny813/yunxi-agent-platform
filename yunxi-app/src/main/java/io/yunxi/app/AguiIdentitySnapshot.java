@@ -1,6 +1,6 @@
 package io.yunxi.app;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
+import tools.jackson.core.JacksonException;
 import io.agentscope.core.agent.RuntimeContext;
 import io.yunxi.runtime.Json;
 import io.yunxi.runtime.tenant.InvocationContext;
@@ -23,7 +23,7 @@ final class AguiIdentitySnapshot {
     static String serialize(InvocationContext identity) {
         try {
             return Json.objectMapper().writeValueAsString(identity);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("AG-UI identity snapshot serialization failed", e);
         }
     }
@@ -41,7 +41,7 @@ final class AguiIdentitySnapshot {
         }
         try {
             return Json.objectMapper().readValue(snapshot, InvocationContext.class);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("AG-UI identity snapshot deserialization failed", e);
         }
     }

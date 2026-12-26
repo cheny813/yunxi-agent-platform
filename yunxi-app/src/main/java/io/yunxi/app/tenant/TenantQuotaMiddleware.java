@@ -381,7 +381,7 @@ public class TenantQuotaMiddleware implements MiddlewareBase {
             if (rt == null) {
                 return null;
             }
-            return rt.execute(script, List.of(key), args);
+            return rt.execute(script, List.of(key), (Object[]) args);
         } catch (RuntimeException e) {
             log.warn("[TenantQuota] Redis 计数失败，fail-open 跳过闸门 key={}：{}", key, e.getMessage());
             return null;

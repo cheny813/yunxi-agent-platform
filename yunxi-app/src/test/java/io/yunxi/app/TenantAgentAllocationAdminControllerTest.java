@@ -39,7 +39,7 @@ class TenantAgentAllocationAdminControllerTest {
         center.registerTenantAllocation(new TenantAgentAllocation(Map.of("t1", Set.of("a1", "a2")), Set.of()));
 
         ResponseEntity<List<AgentSpec.Identity>> resp = controller(center).listAgents("t1");
-        assertEquals(200, resp.getStatusCodeValue());
+        assertEquals(200, resp.getStatusCode().value());
         assertEquals(Set.of("a1", "a2"),
                 resp.getBody().stream().map(AgentSpec.Identity::agentId).collect(Collectors.toSet()));
     }
@@ -55,7 +55,7 @@ class TenantAgentAllocationAdminControllerTest {
                 "t1", 1, "admin", "2026-12-13T00:00:00Z", "2026-12-13T00:00:00Z", null));
 
         ResponseEntity<List<AgentSpec.Identity>> resp = controller(center).listAgents("t1");
-        assertEquals(200, resp.getStatusCodeValue());
+        assertEquals(200, resp.getStatusCode().value());
         assertEquals(Set.of("a1", customId),
                 resp.getBody().stream().map(AgentSpec.Identity::agentId).collect(Collectors.toSet()));
     }
@@ -68,7 +68,7 @@ class TenantAgentAllocationAdminControllerTest {
         center.registerAgentSpec(spec("a3"));
 
         ResponseEntity<List<AgentSpec.Identity>> resp = controller(center).listAgents("t-unknown");
-        assertEquals(200, resp.getStatusCodeValue());
+        assertEquals(200, resp.getStatusCode().value());
         assertEquals(Set.of("a1", "a2", "a3"),
                 resp.getBody().stream().map(AgentSpec.Identity::agentId).collect(Collectors.toSet()));
     }

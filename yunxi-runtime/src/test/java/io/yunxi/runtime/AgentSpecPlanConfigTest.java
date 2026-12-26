@@ -1,8 +1,8 @@
 package io.yunxi.runtime;
 
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.dataformat.yaml.YAMLMapper;
 import io.yunxi.definition.AgentSpec;
 import org.junit.jupiter.api.Test;
 
@@ -18,8 +18,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class AgentSpecPlanConfigTest {
 
-    private static final ObjectMapper YAML = new ObjectMapper(new YAMLFactory())
-            .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+    private static final ObjectMapper YAML = YAMLMapper.builder()
+            .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
+            .build();
 
     @Test
     void parsesPlanTaskListTrue() throws Exception {

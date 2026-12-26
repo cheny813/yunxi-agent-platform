@@ -1,7 +1,6 @@
 package io.yunxi.app;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -52,7 +51,7 @@ public class RedisScheduledRequestStore implements ScheduledRequestStore {
         }
         try {
             redis.opsForHash().put(HASH_KEY, agentId, mapper.writeValueAsString(request));
-        } catch (JsonProcessingException | RuntimeException e) {
+        } catch (RuntimeException e) {
             log.warn("[Scheduler] Redis 调度请求写入失败，fail-open agentId={}: {}", agentId, e.getMessage());
         }
     }
@@ -67,7 +66,7 @@ public class RedisScheduledRequestStore implements ScheduledRequestStore {
         try {
             Object json = redis.opsForHash().get(HASH_KEY, agentId);
             return json == null ? null : mapper.readValue(json.toString(), ScheduledJobRequest.class);
-        } catch (JsonProcessingException | RuntimeException e) {
+        } catch (RuntimeException e) {
             log.warn("[Scheduler] Redis 调度请求读取失败，fail-open agentId={}: {}", agentId, e.getMessage());
             return null;
         }
@@ -102,7 +101,7 @@ public class RedisScheduledRequestStore implements ScheduledRequestStore {
                 consumer.accept(entry.getKey().toString(),
                         mapper.readValue(entry.getValue().toString(), ScheduledJobRequest.class));
             }
-        } catch (JsonProcessingException | RuntimeException e) {
+        } catch (RuntimeException e) {
             log.warn("[Scheduler] Redis 调度请求遍历失败，fail-open: {}", e.getMessage());
         }
     }

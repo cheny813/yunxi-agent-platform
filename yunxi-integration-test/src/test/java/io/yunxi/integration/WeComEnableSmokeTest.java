@@ -7,13 +7,13 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.test.web.servlet.client.RestTestClient;
 import org.springframework.boot.test.web.server.LocalServerPort;
-import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
+import org.springframework.test.web.servlet.client.EntityExchangeResult;
 import org.springframework.test.context.TestPropertySource;
 
 import io.yunxi.app.YunxiApplication;
@@ -64,24 +64,30 @@ class WeComEnableSmokeTest {
     @Test
     @DisplayName("企微启用：网关启动后渠道已注册，回调验签失败返回 401（POST dispatch）")
     void wecom_enabled_channelRegistered_dispatch_returnsUnauthorized() {
-        TestRestTemplate anon = new TestRestTemplate();
+        RestTestClient anon = RestTestClient.bindToServer().baseUrl(baseUrl()).build();
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_XML);
         String body = "<xml><Encrypt>probe</Encrypt></xml>";
         String url = baseUrl() + "/api/channels/wecom/" + CHANNEL_ID + "/callback"
                 + "?msg_signature=probe&timestamp=1&nonce=1";
-        ResponseEntity<String> resp = anon.postForEntity(url, new HttpEntity<>(body, headers), String.class);
+        EntityExchangeResult<String> resp = anon.method(HttpMethod.POST)
+        .uri(url)
+        .headers(h -> h.addAll(headers))
+        .body(body)
+        .exchange().expectBody(String.class).returnResult();
         // 404 = 渠道未注册（启用或接线失败）；401 = 已注册但签名错误（启用且接线成功）。
-        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(resp.getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED);
     }
 
     @Test
     @DisplayName("企微启用：网关启动后渠道已注册，URL 校验握手验签失败返回 401（GET verify）")
     void wecom_enabled_channelRegistered_verify_returnsUnauthorized() {
-        TestRestTemplate anon = new TestRestTemplate();
+        RestTestClient anon = RestTestClient.bindToServer().baseUrl(baseUrl()).build();
         String url = baseUrl() + "/api/channels/wecom/" + CHANNEL_ID + "/callback"
                 + "?msg_signature=probe&timestamp=1&nonce=1&echostr=probe";
-        ResponseEntity<String> resp = anon.getForEntity(url, String.class);
-        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        EntityExchangeResult<String> resp = anon.method(HttpMethod.GET)
+        .uri(url)
+        .exchange().expectBody(String.class).returnResult();
+        assertThat(resp.getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED);
     }
 }

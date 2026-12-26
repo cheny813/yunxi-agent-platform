@@ -1,6 +1,6 @@
 package io.yunxi.runtime;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * 平台 JSON 编解码单一真相源。

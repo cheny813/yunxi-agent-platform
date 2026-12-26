@@ -29,12 +29,12 @@ jobs:
         run: python scripts/architecture-guard/ownership_declaration_check.py
 
   build:
-    name: Maven Build (JDK 17)
+    name: Maven Build (JDK 21)
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        java: [17, 21]
+        java: [21]
     steps:
       - name: Checkout
         uses: actions/checkout@v4

@@ -2,7 +2,7 @@ package io.yunxi.example.nutritionist.bff;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import io.yunxi.example.nutritionist.bff.SessionDirectory.SessionEntry;
 import java.nio.file.Files;
 import java.nio.file.Path;

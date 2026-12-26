@@ -78,7 +78,7 @@ public class JevBeanConfiguration {
     @Bean
     public io.yunxi.app.observability.JdbcJevDecisionWriter jdbcJevDecisionWriter(
             ObjectProvider<javax.sql.DataSource> dataSourceProvider,
-            com.fasterxml.jackson.databind.ObjectMapper mapper) {
+            tools.jackson.databind.ObjectMapper mapper) {
         javax.sql.DataSource dataSource = dataSourceProvider.getIfAvailable();
         if (dataSource == null) {
             return null;

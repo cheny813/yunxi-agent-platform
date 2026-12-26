@@ -1,7 +1,7 @@
 package io.yunxi.intelligence.muse.tool;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 import io.agentscope.core.tool.Tool;
 import io.agentscope.core.tool.ToolParam;
 import io.yunxi.intelligence.muse.engine.SelfEvolutionEngine;

@@ -3,7 +3,7 @@ package io.yunxi.integration;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import io.yunxi.app.observability.RedisAuditSink;
 import io.yunxi.observability.AuditEvent;
 import java.time.Instant;

@@ -22,12 +22,12 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.web.client.TestRestTemplate;
-import org.springframework.http.HttpEntity;
+import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureRestTestClient;
+import org.springframework.test.web.servlet.client.RestTestClient;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
+import org.springframework.test.web.servlet.client.EntityExchangeResult;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
@@ -42,6 +42,7 @@ import org.springframework.test.context.DynamicPropertySource;
  *     <li>合法业务错误（POST /api/conversations 缺 agentId）→ 业务 4xx（而非 401）。</li>
  * </ul>
  */
+@AutoConfigureRestTestClient
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class JwtErrorDispatchE2eTest {
 
@@ -53,7 +54,7 @@ class JwtErrorDispatchE2eTest {
     private static HttpServer jwksServer;
 
     @Autowired
-    private TestRestTemplate restTemplate;
+    private RestTestClient restTemplate;
 
     @BeforeAll
     static void startJwksServer() throws Exception {
@@ -112,9 +113,11 @@ class JwtErrorDispatchE2eTest {
     void notFoundWithBearer_stays404() throws Exception {
         HttpHeaders headers = new HttpHeaders();
         headers.set(HttpHeaders.AUTHORIZATION, bearer());
-        ResponseEntity<String> response = restTemplate.exchange(
-                "/definitely-not-exists-e2e", HttpMethod.GET, new HttpEntity<>(headers), String.class);
-        assertThat(response.getStatusCode().value()).isEqualTo(404);
+        EntityExchangeResult<String> response = restTemplate.method(HttpMethod.GET)
+        .uri("/definitely-not-exists-e2e")
+        .headers(h -> h.addAll(headers))
+        .exchange().expectBody(String.class).returnResult();
+        assertThat(response.getStatus().value()).isEqualTo(404);
     }
 
     @Test
@@ -122,10 +125,12 @@ class JwtErrorDispatchE2eTest {
         HttpHeaders headers = new HttpHeaders();
         headers.set(HttpHeaders.AUTHORIZATION, bearer());
         headers.setContentType(MediaType.APPLICATION_JSON);
-        ResponseEntity<String> response = restTemplate.exchange(
-                "/api/conversations", HttpMethod.POST,
-                new HttpEntity<>("{bad json", headers), String.class);
-        assertThat(response.getStatusCode().value()).isEqualTo(400);
+        EntityExchangeResult<String> response = restTemplate.method(HttpMethod.POST)
+        .uri("/api/conversations")
+        .headers(h -> h.addAll(headers))
+        .body("{bad json")
+        .exchange().expectBody(String.class).returnResult();
+        assertThat(response.getStatus().value()).isEqualTo(400);
     }
 
     @Test
@@ -133,9 +138,11 @@ class JwtErrorDispatchE2eTest {
         HttpHeaders headers = new HttpHeaders();
         headers.set(HttpHeaders.AUTHORIZATION, bearer());
         headers.setContentType(MediaType.APPLICATION_JSON);
-        ResponseEntity<String> response = restTemplate.exchange(
-                "/api/conversations", HttpMethod.POST,
-                new HttpEntity<>("{}", headers), String.class);
-        assertThat(response.getStatusCode().value()).isNotEqualTo(401);
+        EntityExchangeResult<String> response = restTemplate.method(HttpMethod.POST)
+        .uri("/api/conversations")
+        .headers(h -> h.addAll(headers))
+        .body("{}")
+        .exchange().expectBody(String.class).returnResult();
+        assertThat(response.getStatus().value()).isNotEqualTo(401);
     }
 }

@@ -2,6 +2,7 @@ package io.yunxi.app.observability;
 
 import io.yunxi.observability.TraceStore;
 import io.yunxi.runtime.tenant.TenantConfig;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
@@ -18,17 +19,18 @@ import org.springframework.stereotype.Component;
 @Order(1)
 public class TraceStoreTenantEnrichmentPostProcessor implements BeanPostProcessor {
 
-    /** 多租户轴配置，提供空租户归属的默认租户标识。 */
-    private final TenantConfig tenantConfig;
+    /** 多租户轴配置提供者：延迟到 TraceStore 实例化时解析，避免 BPP 构造期提前触发 @Configuration 装配。 */
+    private final ObjectProvider<TenantConfig> tenantConfigProvider;
 
-    public TraceStoreTenantEnrichmentPostProcessor(TenantConfig tenantConfig) {
-        this.tenantConfig = tenantConfig;
+    public TraceStoreTenantEnrichmentPostProcessor(ObjectProvider<TenantConfig> tenantConfigProvider) {
+        this.tenantConfigProvider = tenantConfigProvider;
     }
 
     @Override
     public Object postProcessAfterInitialization(Object bean, String beanName) {
         if (bean instanceof TraceStore && !(bean instanceof TenantEnrichingTraceStore)) {
-            return new TenantEnrichingTraceStore((TraceStore) bean, tenantConfig.defaultTenant());
+            return new TenantEnrichingTraceStore((TraceStore) bean,
+                    tenantConfigProvider.getObject().defaultTenant());
         }
         return bean;
     }

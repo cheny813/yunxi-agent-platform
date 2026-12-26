@@ -8,7 +8,6 @@ import io.yunxi.runtime.tenant.TenantIdentityResolver;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpMethod;
-import org.springframework.boot.actuate.autoconfigure.security.servlet.EndpointRequest;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -105,7 +104,6 @@ public class SecurityConfig {
                 .csrf(AbstractHttpConfigurer::disable)
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers(EndpointRequest.to("health")).permitAll()
                         .requestMatchers("/actuator/health").permitAll()
                         // IM 渠道回调端点：真实性由框架 DingTalkCallbackCrypto 验签保证（非法签名控制器返回 401），
                         // 不挂 HTTP Basic，避免机器人无法携带凭证；其余端点仍需认证。

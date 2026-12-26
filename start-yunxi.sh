@@ -134,32 +134,49 @@ fi
 
 # 启动命令：优先用已构建的 fat jar（含全部依赖，不依赖本地仓库的旧模块 jar）；
 # 找不到 jar 时回退 spring-boot:run（此时要求此前已 mvn install）。
+# 统一为命令数组，前台与后台共用同一份定义，不存在两套启动形态。
 EXEC_JAR="$(ls -t "$SCRIPT_DIR"/yunxi-app/target/yunxi-app-*-exec.jar 2>/dev/null | head -1 || true)"
 
-launch_backend() {
-    if [[ -n "$EXEC_JAR" ]]; then
-        echo "==> 使用 fat jar 启动: $(basename "$EXEC_JAR")"
-        java -jar "$EXEC_JAR" --server.port="$PORT"
-    else
-        echo "==> 未找到 fat jar，回退 spring-boot:run（需已 mvn install）"
-        mvn -o -pl yunxi-app spring-boot:run -Dspring-boot.run.arguments="--server.port=$PORT"
-    fi
-}
+if [[ -n "$EXEC_JAR" ]]; then
+    echo "==> 使用 fat jar 启动: $(basename "$EXEC_JAR")"
+    BACKEND_CMD=(java -jar "$EXEC_JAR" "--server.port=$PORT")
+else
+    echo "==> 未找到 fat jar，回退 spring-boot:run（需已 mvn install）"
+    BACKEND_CMD=(mvn -o -pl yunxi-app spring-boot:run "-Dspring-boot.run.arguments=--server.port=$PORT")
+fi
 
 # 前台控制台模式：日志实时可见（Ctrl+C 停止）。
 if [[ $CONSOLE -eq 1 ]]; then
     echo "==> 前台启动后端（端口 $PORT，日志输出到控制台，Ctrl+C 停止）..."
     echo "    管理员口令: $YUNXI_SECURITY_USER_PASSWORD"
-    launch_backend
+    "${BACKEND_CMD[@]}"
     exit 0
 fi
+
+# 后台启动：脱离当前会话与控制终端。
+# 终端关闭 / SSH 断开 / 会话注销时，shell 收到 SIGHUP 并连带终止同一会话的后台作业，
+# 后端 JVM 随之被杀、端口瞬间释放（表现为“后端莫名消失”）。
+# setsid 创建新会话，新会话没有控制终端，从根上排除该事件来源；
+# 无 setsid 时退化为 nohup（忽略 SIGHUP）；stdin 接 /dev/null 防止进程等待输入而挂起。
+# 启动 PID 写入全局变量 DETACHED_PID（不用命令替换，避免子 shell 额外包裹）。
+start_detached() {
+    local log_path="$1"
+    shift
+    if command -v setsid >/dev/null 2>&1; then
+        setsid "$@" > "$log_path" 2>&1 < /dev/null &
+    else
+        nohup "$@" > "$log_path" 2>&1 < /dev/null &
+    fi
+    DETACHED_PID=$!
+    disown "$DETACHED_PID" 2>/dev/null || true
+}
 
 # 后台启动后端，日志写入 tmp/app<Port>.log。
 echo "==> 正在启动后端（端口 $PORT）..."
 BACKEND_LOG="$SCRIPT_DIR/tmp/app$PORT.log"
 mkdir -p "$(dirname "$BACKEND_LOG")"
-launch_backend > "$BACKEND_LOG" 2>&1 &
-BACKEND_PID=$!
+start_detached "$BACKEND_LOG" "${BACKEND_CMD[@]}"
+BACKEND_PID="$DETACHED_PID"
 echo "后端 PID = $BACKEND_PID；日志: $BACKEND_LOG"
 
 # 轮询健康检查，直到就绪或超时。
@@ -184,7 +201,7 @@ if [[ $WEB -eq 1 ]]; then
     (
         cd "$SCRIPT_DIR/yunxi-nutritionist-web"
         [[ -d node_modules ]] || npm install
-        nohup npm run dev > "$SCRIPT_DIR/tmp/web5173.log" 2>&1 &
+        start_detached "$SCRIPT_DIR/tmp/web5173.log" npm run dev
     )
     echo "    前端: http://localhost:5173（日志: tmp/web5173.log）"
 fi

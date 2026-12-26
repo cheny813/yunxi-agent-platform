@@ -26,7 +26,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter;
+import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -62,7 +62,7 @@ class IdentityLinkImportEndpointTest {
         mockMvc = MockMvcBuilders.standaloneSetup(
                         new IdentityLinkAdminController(configCenter, auditSinkProvider,
                                 List.of(staticSource), service, adminAuditProvider, identityResolver))
-                .setMessageConverters(new MappingJackson2HttpMessageConverter())
+                .setMessageConverters(new JacksonJsonHttpMessageConverter())
                 .build();
     }
 
@@ -261,7 +261,7 @@ class IdentityLinkImportEndpointTest {
         MockMvc bare = MockMvcBuilders.standaloneSetup(
                         new IdentityLinkAdminController(configCenter, auditSinkProvider,
                                 List.of(staticSource), service, absentProvider, identityResolver))
-                .setMessageConverters(new MappingJackson2HttpMessageConverter())
+                .setMessageConverters(new JacksonJsonHttpMessageConverter())
                 .build();
         when(configCenter.getIdentityLink(any(), any(), any())).thenReturn(Optional.empty());
         when(staticSource.fetch()).thenReturn(List.of(link("dingtalk", "u1", "user-001")));
@@ -312,7 +312,7 @@ class IdentityLinkImportEndpointTest {
         return MockMvcBuilders.standaloneSetup(
                         new IdentityLinkAdminController(configCenter, auditSinkProvider,
                                 List.of(staticSource), service, adminAuditProvider(), scopedResolver))
-                .setMessageConverters(new MappingJackson2HttpMessageConverter())
+                .setMessageConverters(new JacksonJsonHttpMessageConverter())
                 .build();
     }
 

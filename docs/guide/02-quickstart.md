@@ -2,7 +2,7 @@
 
 本指南帮助你在 30 分钟内启动并运行 yunxi Agent Platform。
 
-> **完整启动路径速览**（Windows）：① 装 a2ui4j + 克隆主仓（[下载与构建](#下载与构建)）→ ② `docker compose -f deploy/infra/docker-compose.yml up -d` → ③ `.\start-yunxi.ps1 -Web`（一键打包、启动后端**和**前端）→ ④ 浏览器打开 `http://localhost:5173`。
+> **完整启动路径速览**（Windows）：① 装 a2ui4j + 克隆主仓（[下载与构建](#下载与构建)）→ ② `docker compose -f deploy/infra/docker-compose.yml up -d` → ③ `.\start-yunxi.ps1`（打包、启动后端 `40001`）与 `yunxi-nutritionist-web\start-web.ps1`（前端 Vite `5180`，不含 Java BFF `8081`）→ ④ 浏览器打开 `http://localhost:5180/pages/recipe-make.html`。
 > 脚本会自动注入模型端点 / 管理员口令 / 编码变量；裸跑 `mvn spring-boot:run` 缺这些变量会导致对话 401 或模型调用失败，详见 [启动服务](#启动服务)。
 
 ## 你将学到
@@ -43,7 +43,7 @@
 
 ### 系统要求
 
-- **JDK**: 17 或更高版本
+- **JDK**: 21（不支持低于 21）
 - **Maven**: 3.8 或更高版本
 - **Docker Desktop**：用于一键启动数据库、缓存、向量库等基础设施（推荐）
 - **数据库（可选）**: 仅当运行 `mcp-nutrition` MCP 服务时需要 MySQL 8.0+（平台运行时数据走 Redis，无需数据库）
@@ -55,7 +55,7 @@
 
 | 组件 | 作用 | 替代方案 |
 |------|------|----------|
-| JDK 17 | Java 运行环境 | 不支持低于 17 |
+| JDK 21 | Java 运行环境 | 不支持低于 21 |
 | Maven | 项目构建 | Gradle |
 | MySQL | 数据持久化 | PostgreSQL |
 | Redis | 缓存、会话 | 内存模式（开发） |
@@ -215,7 +215,7 @@ yunxi Agent Platform 已整合为单体服务（yunxi-app，端口 40001）。**
 
 # 常用参数（可组合）：
 .\start-yunxi.ps1 -Fast                       # 已打包过则跳过 mvn 打包，直接启动
-.\start-yunxi.ps1 -Web                        # 后端就绪后一并拉起前端 dev server（http://localhost:5173）
+.\start-yunxi.ps1 -Web                        # 后端就绪后一并拉起前端 dev server（备用入口 http://localhost:5173）
 .\start-yunxi.ps1 -Console                    # 前台启动，日志直出控制台（Ctrl+C 停止）
 .\start-yunxi.ps1 -Port 8080                  # 自定义后端端口
 .\start-yunxi.ps1 -DashscopeKey "sk-你的Key"  # 临时传入模型密钥（进程内，不落地）
@@ -229,6 +229,17 @@ yunxi Agent Platform 已整合为单体服务（yunxi-app，端口 40001）。**
 - 启动完成打印后端地址与管理员口令（默认 dev 口令 `yunxi-dev-pass` 仅作首启播种种子，写入数据库后可在管理控制台「账号安全」页修改；忘记口令时设 `YUNXI_SECURITY_RESET_ADMIN_CREDENTIAL=true` 重启覆盖库中凭证）；
 - 停止后端：`Get-NetTCPConnection -LocalPort 40001 | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force }`。
 
+**本地端口分工（默认）**：
+
+| 端口 | 进程 | 启动入口 | 说明 |
+|------|------|----------|------|
+| `40001` | `yunxi-app` 平台后端 | `.\start-yunxi.ps1`（`-Port` 可改） | 四协议 / 管理 API / `/actuator/health` |
+| `5180` | 营养师前端 Vite（主入口） | `yunxi-nutritionist-web\start-web.ps1` / `start-web.sh`（`--strictPort`） | 智能配餐工作台 `http://localhost:5180/pages/recipe-make.html`（落地页 `http://localhost:5180/`）；仅页面与模块转译，`/api` `/v1` `/js` `/bff` 代理到 `8081` |
+| `8081` | 营养师 Java BFF | `yunxi-nutritionist-web\start-bff.ps1` / `start-bff.sh` | 注入应用凭证、签发终端用户断言、转发到 `40001`；`YUNXI_BFF_PORT` 可改 |
+| `5174` | 管理控制台 Vite | `yunxi-admin-web\start-web.ps1` / `start-web.sh` | `http://localhost:5174/admin/`；`/v1` `/api` `/actuator` 代理到 `40001` |
+
+> 营养师前端统一以 `5180` 为主入口；`start-yunxi.ps1 -Web` 或 `npm run dev` 可用 Vite 默认端口 `5173` 拉起同一前端作备用入口，两者不是两个服务。浏览器始终访问 Vite 端口，请求经其代理到 Java BFF（8081），再由 BFF 转发到平台后端（40001）。`-Web` 不会启动 BFF，未单独启动 BFF 时页面能打开但代理路径会失败。管理控制台固定 5174，与前端不共用端口。
+
 ### 方式二：手动 Maven 启动（Linux / macOS / 不依赖脚本时）
 
 ```bash
@@ -241,18 +252,21 @@ mvn spring-boot:run -pl yunxi-app      # 默认端口 40001；自定义加 -Dspr
 
 ### 体验前端（yunxi-nutritionist-web，可选）
 
-前端是 **独立 Vite 工程 + 自有 Node BFF**（后端 JAR 不含页面），监听 `http://localhost:5173`，对应平台侧 `resident-nutrition-assistant` Agent。两种启动方式：
+前端是 **独立 Vite 工程 + 独立 Java BFF**（后端 JAR 不含页面），对应平台侧 `resident-nutrition-assistant` Agent。端口取决于启动入口：
 
-1. **随后端一并拉起（Windows 推荐）**：`.\start-yunxi.ps1 -Web` —— 自动 `npm install` 并拉起 BFF dev server，脚本会在结束时打印前端地址。
-2. **单独启动**：
+1. **单独启动（推荐，主入口）**：
    ```powershell
+   # 1) 先启动 Java BFF（端口 8081，需配置应用凭证，详见 yunxi-nutritionist-web/start-bff.ps1）
    cd yunxi-nutritionist-web
-   npm install
-   npm run dev          # BFF + Vite middleware，http://localhost:5173
-   # 或直接用仓库脚本（自动释放 5173）：.\start-yunxi-web.ps1
-   ```
+   powershell -File .\start-bff.ps1
 
-**前置条件**：浏览器只访问本工程的同源 BFF，由 BFF 注入应用凭证后把 `/api` / `/v1` / `/js` 转发到后端（默认 `localhost:40001`），**后端必须先启动**；凭证不下发浏览器。dev 未配置应用凭证时回退 Basic 演示凭据，生产 `npm start` 缺少凭证直接启动失败。可用 `BACKEND_HOST` / `BACKEND_PORT` / `YUNXI_BACKEND_URL` 覆盖后端地址。用 `http://localhost:5173`（不是 https）；不加 `-Web` 时 5173 连不上是预期，不是后端故障。详见 [`yunxi-nutritionist-web/README.md`](../../yunxi-nutritionist-web/README.md)。
+   # 2) 再启动 Vite（端口 5180，固定 strictPort）
+   powershell -File .\start-web.ps1
+   ```
+   浏览器打开 `http://localhost:5180/pages/recipe-make.html`。
+2. **随后端一并拉起 Vite（备用入口，Windows）**：`.\start-yunxi.ps1 -Web` —— 自动 `npm install` 并在默认 `5173` 启动 Vite；**不会启动 Java BFF**。
+
+**前置条件**：浏览器只访问 Vite 端口（主入口 `5180`，备用入口 `5173`），由 Vite 将 `/api` `/v1` `/js` `/bff` 代理到 Java BFF（默认 `localhost:8081`），BFF 注入应用凭证后转发到平台后端（默认 `localhost:40001`），**后端与 BFF 必须先启动**；凭证不下发浏览器。BFF 缺少 `YUNXI_BFF_APP_ID` / `YUNXI_BFF_KEY_ID` / `YUNXI_BFF_SECRET` 时直接启动失败，不存在 dev Basic 回退。可用 `YUNXI_BFF_BASE_URL` 覆盖上游后端地址。用 `http`（不是 `https`）访问 `http://localhost:5180/pages/recipe-make.html`；未启动 `-Web` 或 `npm run dev` 时 5173 连不上是预期，不是后端故障。详见 [`yunxi-nutritionist-web/README.md`](../../yunxi-nutritionist-web/README.md)。
 
 ---
 
@@ -336,7 +350,7 @@ curl.exe -N -X POST http://localhost:40001/api/conversations/stream `
 
 **Q: 启动失败，提示端口被占用？**
 
-A: 用脚本启动会**自动结束**占用目标端口的旧实例，无需手动处理；脚本加 `-Port 8080` 可换端口。手动启动时改 `yunxi-config/src/main/resources/config/server.yml` 的 `server.port`（统一配置中心，非各模块 `application.yml`）。前端 5173 占用由 `start-yunxi-web.ps1` 或 `-Web` 自动清理。
+A: 用脚本启动会**自动结束**占用目标端口的旧实例，无需手动处理；脚本加 `-Port 8080` 可换端口。手动启动时改 `yunxi-config/src/main/resources/config/server.yml` 的 `server.port`（统一配置中心，非各模块 `application.yml`）。前端 5173/5180 占用由 `yunxi-nutritionist-web/start-web.ps1` 或 `start-yunxi.ps1 -Web` 自动清理。
 
 **Q: 后端起来了，但页面能打开、对话报 401？**
 
@@ -352,7 +366,15 @@ A: 平台默认连接 MySQL（ConfigCenter 库 `yunxi_agent_platform`），先�
 
 **Q: Redis 连接失败？**
 
-A: 检查 Redis 容器是否启动，密码与 `yunxi-config/src/main/resources/config/redis.yml` 是否一致（Spring Boot 3.x 前缀 `spring.data.redis`）。
+A: 检查 Redis 容器是否启动，密码与 `yunxi-config/src/main/resources/config/redis.yml` 是否一致（Spring Boot 4.x 前缀 `spring.data.redis`）。
+
+**Q: 日志出现 `SystemOne 精排调用失败，回退规则式` 和 `Operator called default onErrorDropped`，是不是启动失败？**
+
+A: 不是，这是打开远程 SystemOne 精排后的设计内降级。配置职责分开：**精排唯一开关**在 `yunxi-config/src/main/resources/config/models.yml` 的 `fine-ranking.enabled`（默认 `false`，沿用规则式候选顺序）；`jev.yml` 的 `judge-mode`（默认 `local-chat`，不装配 `JevClient`）是 JEV 判定内核的接入模式，供护栏 / 意图判定 / 精排共用，不是精排开关。启用 `impl=systemone` 精排时，把 `fine-ranking.enabled` 改为 `true`（或 `YUNXI_MODELS_AUTO_FINE_RANKING_ENABLED=true`），并把 `judge-mode` 改为 `remote-systemone`（或 `YUNXI_JEV_JUDGE_MODE=remote-systemone` 提供 `JevClient`，否则精排降级为恒等规则式，需本地精排时应显式设 `impl=chat`）；端点与超时见 `jev.yml`（`JEV_SYSTEMONE_BASE_URL` / `JEV_SYSTEMONE_MODEL`，`yunxi.jev.systemone.timeout-ms` 默认 5000ms）。打开后判定服务不可达或超时会打印 `WARN SystemOne 精排调用失败，回退规则式（agent=...）：... JevException: System One request timed out after 5000ms`；`SystemOneFineRankingScorer` 捕获异常后返回空重排结果，自动选型沿用规则式候选顺序，不影响启动与对话。同一异步判定链路上无下游承接的异常会触发 Reactor 默认丢弃钩子，打印 `ERROR reactor.core.publisher.Operators: Operator called default onErrorDropped`，与上述超时同源，同样不是启动失败；此时应检查 JEV 端点可达性或调大超时。
+
+**Q: 前端到底该访问 5173、5180 还是 8081？**
+
+A: 浏览器只访问 Vite 端口，主入口是 `yunxi-nutritionist-web/start-web.ps1` 对应的 `5180`，打开 `http://localhost:5180/pages/recipe-make.html`；`start-yunxi.ps1 -Web` 或 `npm run dev` 对应的 `5173` 是同一前端的备用入口；`8081` 是 Java BFF 的内部端口，由 Vite 代理 `/api` `/v1` `/js` `/bff` 到它，再由 BFF 转发到后端 `40001`，不直接给浏览器访问。管理控制台 `yunxi-admin-web` 固定 `5174`，访问 `/admin/`。
 
 ---
 

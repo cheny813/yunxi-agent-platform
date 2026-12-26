@@ -1,7 +1,7 @@
 package io.yunxi.app.im;
 
 import com.fasterxml.jackson.annotation.JsonAutoDetect;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import io.yunxi.runtime.Json;
 import io.agentscope.extensions.channel.weixin.WeixinInboxClaim;
 import io.agentscope.extensions.channel.weixin.WeixinInboxMessage;

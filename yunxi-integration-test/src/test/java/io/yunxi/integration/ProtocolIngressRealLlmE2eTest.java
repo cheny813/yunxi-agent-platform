@@ -12,9 +12,10 @@ import org.junit.jupiter.api.TestInstance;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureRestTestClient;
+import org.springframework.test.web.servlet.client.EntityExchangeResult;
+import org.springframework.test.web.servlet.client.RestTestClient;
 import org.springframework.boot.test.web.server.LocalServerPort;
-import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
@@ -43,6 +44,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * <p>注：web / A2A / AG-UI 的「授权内真实执行」遵循同一门控套路，可类比扩展；本类先以 Chat Completions
  * 这一最干净的 HTTP 执行入口给出可实跑的范本。</p>
  */
+@AutoConfigureRestTestClient
 @SpringBootTest(classes = YunxiApplication.class, webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @TestPropertySource(properties = {
         "yunxi.security.user-name=admin",
@@ -58,7 +60,7 @@ public class ProtocolIngressRealLlmE2eTest {
     private int port;
 
     @Autowired
-    private TestRestTemplate rest;
+    private RestTestClient rest;
 
     @Autowired
     private ConfigCenter configCenter;
@@ -105,13 +107,17 @@ public class ProtocolIngressRealLlmE2eTest {
         headers.set("X-Tenant-Id", "test-tenant");
         String body = "{\"model\":\"example-assistant\","
                 + "\"messages\":[{\"role\":\"user\",\"content\":\"请用一句话介绍你自己。\"}],\"stream\":false}";
-        org.springframework.http.ResponseEntity<String> resp = rest.exchange(
-                baseUrl() + "/v1/chat/completions",
-                HttpMethod.POST, new HttpEntity<>(body, headers), String.class);
+        EntityExchangeResult<String> resp = rest.method(HttpMethod.POST)
+                .uri(baseUrl() + "/v1/chat/completions")
+                .headers(h -> h.addAll(headers))
+                .body(body)
+                .exchange()
+                .expectBody(String.class)
+                .returnResult();
 
         // 授权内 → 不应被拒绝（非 404）；真实大模型返回 → 200 且响应含 choices/content（非空执行结果）。
-        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
-        String body1 = resp.getBody();
+        assertThat(resp.getStatus()).isEqualTo(HttpStatus.OK);
+        String body1 = resp.getResponseBody();
         assertThat(body1).isNotNull();
         assertThat(body1).contains("choices");
         assertThat(body1).contains("content");
@@ -128,9 +134,13 @@ public class ProtocolIngressRealLlmE2eTest {
         headers.set("X-Tenant-Id", "test-tenant");
         String body = "{\"model\":\"example-assistant\","
                 + "\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":false}";
-        org.springframework.http.ResponseEntity<String> resp = rest.exchange(
-                baseUrl() + "/v1/chat/completions",
-                HttpMethod.POST, new HttpEntity<>(body, headers), String.class);
-        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        EntityExchangeResult<String> resp = rest.method(HttpMethod.POST)
+                .uri(baseUrl() + "/v1/chat/completions")
+                .headers(h -> h.addAll(headers))
+                .body(body)
+                .exchange()
+                .expectBody(String.class)
+                .returnResult();
+        assertThat(resp.getStatus()).isEqualTo(HttpStatus.NOT_FOUND);
     }
 }

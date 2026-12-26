@@ -3,6 +3,7 @@ package io.yunxi.definition;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
@@ -110,5 +111,20 @@ class YamlSpecCodecTest {
         AgentSpec spec = codec.decode(yaml);
         assertNotNull(spec);
         assertNull(spec.intent(), "旧 YAML 不声明 intent 段时必须反序列化为 null 且不报错");
+    }
+
+    @Test
+    void decode_unknownField_rejectedInsteadOfSilentlyDropped() {
+        String yaml = """
+                identity:
+                  agentId: agent-demo
+                  name: Demo Agent
+                  description: demo
+                permission:
+                  denyTools: [Write]
+                """;
+
+        assertThrows(IllegalArgumentException.class, () -> codec.decode(yaml),
+                "拼错字段名（denyTools）必须拒绝，避免限制段静默失效");
     }
 }

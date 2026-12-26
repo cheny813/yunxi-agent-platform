@@ -5,7 +5,7 @@ import io.yunxi.runtime.tenant.TenantConfig;
 import io.yunxi.runtime.tenant.TenantResolver;
 import io.agentscope.core.event.AgentEvent;
 import io.yunxi.runtime.Settle;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.util.Enumeration;
 import java.util.HashMap;
@@ -215,7 +215,7 @@ public class ConversationController {
             String surfaceId = request.getSessionId() == null || request.getSessionId().isBlank()
                     ? "main"
                     : request.getSessionId();
-            com.fasterxml.jackson.databind.JsonNode payload = a2uiStreamProcessor.split(finalText, surfaceId);
+            tools.jackson.databind.JsonNode payload = a2uiStreamProcessor.split(finalText, surfaceId);
             if (payload != null) {
                 emitter.send(SseEmitter.event().name("a2ui-message").data(payload));
             }
@@ -232,7 +232,7 @@ public class ConversationController {
      */
     private void sendMacroDslMessage(SseEmitter emitter, String finalText, ConversationRequest request) {
         try {
-            com.fasterxml.jackson.databind.JsonNode payload = macroDslStreamProcessor.split(finalText);
+            tools.jackson.databind.JsonNode payload = macroDslStreamProcessor.split(finalText);
             if (payload != null) {
                 emitter.send(SseEmitter.event().name("macro-dsl").data(payload));
             }

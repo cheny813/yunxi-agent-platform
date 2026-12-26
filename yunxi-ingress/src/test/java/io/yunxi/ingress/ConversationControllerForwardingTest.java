@@ -9,7 +9,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import io.yunxi.runtime.ProtocolUserIdResolver;
 import io.yunxi.runtime.Settle;
 import io.yunxi.runtime.tenant.TenantConfig;

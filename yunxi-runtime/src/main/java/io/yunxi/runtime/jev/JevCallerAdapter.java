@@ -1,9 +1,9 @@
 package io.yunxi.runtime.jev;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 import io.agentscope.extensions.judge.jev.Answer;
 import io.agentscope.extensions.judge.jev.NoulAnswer;
 import io.agentscope.extensions.judge.jev.Question;
@@ -67,7 +67,7 @@ public final class JevCallerAdapter implements Function<SystemOneRequest, Mono<S
     }
 
     /** 构造 prompt：把结构化请求以 JSON 呈现，要求模型只回同构 JSON；不夹带业务判定口径。 */
-    private String buildPrompt(SystemOneRequest request) throws JsonProcessingException {
+    private String buildPrompt(SystemOneRequest request) throws JacksonException {
         ObjectNode payload = MAPPER.createObjectNode();
         payload.put("instruction", "你是结构化判定器。只输出一个 JSON 对象，不要解释、不要 markdown。");
         payload.put("response_format", "{\"model\":string,\"answers\":{<question_id>:{\"type\":\"noul\",\"noul\":0..1}或{\"type\":\"score\",\"score\":0..3}}}");
@@ -92,7 +92,7 @@ public final class JevCallerAdapter implements Function<SystemOneRequest, Mono<S
         JsonNode root;
         try {
             root = MAPPER.readTree(stripFences(raw));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return Mono.error(new IllegalArgumentException("invalid JEV model JSON", e));
         }
         if (root == null || !root.isObject() || !root.has("answers") || !root.get("answers").isObject()) {
@@ -100,9 +100,7 @@ public final class JevCallerAdapter implements Function<SystemOneRequest, Mono<S
         }
         Map<String, Answer> answers = new LinkedHashMap<>();
         JsonNode answersNode = root.get("answers");
-        var fields = answersNode.fields();
-        while (fields.hasNext()) {
-            var field = fields.next();
+        for (Map.Entry<String, JsonNode> field : answersNode.properties()) {
             JsonNode answer = field.getValue();
             if (answer == null) {
                 return Mono.error(new IllegalArgumentException("null answer for question: " + field.getKey()));

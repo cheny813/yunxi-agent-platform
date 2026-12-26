@@ -22,12 +22,12 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.web.client.TestRestTemplate;
-import org.springframework.http.HttpEntity;
+import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureRestTestClient;
+import org.springframework.test.web.servlet.client.RestTestClient;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.ResponseEntity;
+import org.springframework.test.web.servlet.client.EntityExchangeResult;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
@@ -35,6 +35,7 @@ import org.springframework.test.context.DynamicPropertySource;
  * cluster + jwt 形态下 `/api/**` 的 Bearer 认证回归：合法 JWT（含 exp / tenant / sub claim）
  * 经真实 JWKS 验签后不得被认证层拒绝为 401。覆盖 cluster 配置与单实例配置的执行路径差异。
  */
+@AutoConfigureRestTestClient
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class ClusterJwtApiAccessE2eTest {
 
@@ -46,7 +47,7 @@ class ClusterJwtApiAccessE2eTest {
     private static HttpServer jwksServer;
 
     @Autowired
-    private TestRestTemplate restTemplate;
+    private RestTestClient restTemplate;
 
     @BeforeAll
     static void startJwksServer() throws Exception {
@@ -113,13 +114,15 @@ class ClusterJwtApiAccessE2eTest {
         HttpHeaders headers = new HttpHeaders();
         headers.set(HttpHeaders.AUTHORIZATION, bearer());
 
-        ResponseEntity<String> response = restTemplate.exchange(
-                "/api/mcp/servers", HttpMethod.GET, new HttpEntity<>(headers), String.class);
+        EntityExchangeResult<String> response = restTemplate.method(HttpMethod.GET)
+        .uri("/api/mcp/servers")
+        .headers(h -> h.addAll(headers))
+        .exchange().expectBody(String.class).returnResult();
 
-        assertThat(response.getStatusCode())
+        assertThat(response.getStatus())
                 .as("cluster+jwt 下 /api/** 带合法 Bearer 不得被认证层拒绝"
-                        + "；响应体=" + response.getBody()
-                        + "；WWW-Authenticate=" + response.getHeaders().getFirst(HttpHeaders.WWW_AUTHENTICATE))
+                        + "；响应体=" + response.getResponseBody()
+                        + "；WWW-Authenticate=" + response.getResponseHeaders().getFirst(HttpHeaders.WWW_AUTHENTICATE))
                 .isNotEqualTo(HttpStatus.UNAUTHORIZED);
     }
 }

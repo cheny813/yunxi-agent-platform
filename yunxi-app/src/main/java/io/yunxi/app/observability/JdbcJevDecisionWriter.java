@@ -1,7 +1,7 @@
 package io.yunxi.app.observability;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 import io.yunxi.observability.AuditEvent;
 import io.yunxi.runtime.jev.JevDecisionRow;
 import java.time.Instant;
@@ -57,7 +57,7 @@ public final class JdbcJevDecisionWriter {
             try (SqlSession session = sqlSessionFactory.openSession(true)) {
                 session.getMapper(JevDecisionMapper.class).insert(row);
             }
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             log.warn("[JEV决策] 分数序列化失败，跳过落库: {}", e.getMessage());
         } catch (RuntimeException e) {
             log.warn("[JEV决策] 落库失败，fail-open 跳过: {}", e.getMessage());
@@ -75,7 +75,7 @@ public final class JdbcJevDecisionWriter {
     }
 
     /** 序列化 scores：null 返回空 JSON 对象 "{}"。 */
-    private String serialize(Object value) throws JsonProcessingException {
+    private String serialize(Object value) throws JacksonException {
         return value == null ? "{}" : mapper.writeValueAsString(value);
     }
 }

@@ -1,8 +1,8 @@
 package io.yunxi.intelligence.muse.storage;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 import io.agentscope.harness.agent.filesystem.remote.store.BaseStore;
 import io.agentscope.harness.agent.filesystem.remote.store.StoreItem;
 import java.nio.charset.StandardCharsets;
@@ -76,7 +76,7 @@ public class S3BaseStore implements BaseStore {
         try {
             Map<String, Object> value = mapper.readValue(json, new TypeReference<>() { });
             return new StoreItem(key, value, readVersion(versionObjectKey(namespace, key)));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new RuntimeException("Failed to decode S3 item: " + key, e);
         }
     }
@@ -90,7 +90,7 @@ public class S3BaseStore implements BaseStore {
             putString(dataObjectKey(namespace, key), mapper.writeValueAsString(value));
             String versionKey = versionObjectKey(namespace, key);
             putString(versionKey, String.valueOf(readVersion(versionKey) + 1));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new RuntimeException("Failed to encode S3 item: " + key, e);
         }
     }
@@ -110,7 +110,7 @@ public class S3BaseStore implements BaseStore {
             putString(dataObjectKey(namespace, key), mapper.writeValueAsString(value));
             putString(versionKey, String.valueOf(expectedVersion + 1));
             return true;
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new RuntimeException("Failed to encode S3 item: " + key, e);
         }
     }
@@ -144,7 +144,7 @@ public class S3BaseStore implements BaseStore {
                 String itemKey = dataKey.substring(prefix.length(), dataKey.length() - JSON_SUFFIX.length());
                 String versionKey = versionObjectKeyFromDataKey(dataKey);
                 items.add(new StoreItem(itemKey, value, readVersion(versionKey)));
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 throw new RuntimeException("Failed to decode S3 item: " + dataKey, e);
             }
         }

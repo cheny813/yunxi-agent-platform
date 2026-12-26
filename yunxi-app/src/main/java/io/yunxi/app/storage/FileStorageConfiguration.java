@@ -1,6 +1,6 @@
 package io.yunxi.app.storage;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import io.agentscope.harness.agent.filesystem.remote.store.BaseStore;
 import io.agentscope.harness.agent.filesystem.remote.store.InMemoryStore;
 import io.yunxi.intelligence.muse.storage.BaseStoreSkillContentStore;

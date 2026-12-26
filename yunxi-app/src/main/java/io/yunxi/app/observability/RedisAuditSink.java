@@ -1,7 +1,7 @@
 package io.yunxi.app.observability;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 import io.yunxi.observability.AuditEvent;
 import io.yunxi.observability.AuditSink;
 import org.slf4j.Logger;
@@ -46,11 +46,9 @@ public class RedisAuditSink implements AuditSink {
     /** 平台 Redis 模板延迟提供者。 */
     private final ObjectProvider<StringRedisTemplate> redisProvider;
 
-    /** 注入序列化器与 Redis 提供者构造审计汇点；序列化器自注册 JSR310 模块以正确处理 Instant。 */
+    /** 注入序列化器与 Redis 提供者构造审计汇点；Jackson 3 原生支持 java.time（Instant）。 */
     public RedisAuditSink(ObjectMapper mapper, ObjectProvider<StringRedisTemplate> redisProvider) {
-        // 审计事件含 Instant：裸 ObjectMapper 无 JSR310 模块会静默序列化失败（fail-open 丢审计），
-        // 这里按 classpath 可用性自注册，保证任何装配路径都能正确落审计。
-        this.mapper = mapper.copy().registerModule(new com.fasterxml.jackson.datatype.jsr310.JavaTimeModule());
+        this.mapper = mapper;
         this.redisProvider = redisProvider;
     }
 
@@ -67,7 +65,7 @@ public class RedisAuditSink implements AuditSink {
             redis.opsForList().leftPush(key, json);
             redis.opsForList().trim(key, 0, MAX_ENTRIES - 1);
             redis.expire(key, TTL);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             log.warn("[Audit] 审计事件序列化失败，跳过: {}", e.getMessage());
         } catch (RuntimeException e) {
             log.warn("[Audit] Redis 审计写入失败，fail-open 跳过: {}", e.getMessage());

@@ -9,7 +9,7 @@ import io.yunxi.observability.ScheduledRunRecord;
 import java.time.Instant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter;
+import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
@@ -31,7 +31,7 @@ class ScheduledRunQueryControllerTest {
         store.record(new ScheduledRunRecord("agent-2", "t1", "scheduled:agent-2", "t1",
                 "EXECUTION_ERROR", "EXECUTION_ERROR", "boom", null, now, now));
         mockMvc = MockMvcBuilders.standaloneSetup(new ScheduledRunQueryController(store))
-                .setMessageConverters(new MappingJackson2HttpMessageConverter())
+                .setMessageConverters(new JacksonJsonHttpMessageConverter())
                 .build();
     }
 

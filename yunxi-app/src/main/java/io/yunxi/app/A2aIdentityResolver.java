@@ -1,6 +1,6 @@
 package io.yunxi.app;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
+import tools.jackson.core.JacksonException;
 import io.yunxi.runtime.Json;
 import io.yunxi.runtime.tenant.InvocationContext;
 import java.util.Map;
@@ -42,7 +42,7 @@ final class A2aIdentityResolver {
     static String serialize(InvocationContext identity) {
         try {
             return Json.objectMapper().writeValueAsString(identity);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("A2A identity snapshot serialization failed", e);
         }
     }
@@ -50,7 +50,7 @@ final class A2aIdentityResolver {
     private static InvocationContext deserialize(String snapshot) {
         try {
             return Json.objectMapper().readValue(snapshot, InvocationContext.class);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("A2A identity snapshot deserialization failed", e);
         }
     }

@@ -17,3 +17,8 @@ yunxi:
           url: http://localhost:40110/mcp/sse
           enabled: false
           description: Text2SQL MCP 服务（两步法自然语言转 SQL，对应 yunxi-mcp-servers/mcp-text2sql；启用前需先拉起该服务并配置数据库与 LLM）
+        - name: elderly-meal-goods-mcp
+          transport: sse
+          url: http://127.0.0.1:40603/mcp/sse
+          enabled: false
+          description: 老年餐商品与食材信息 MCP 服务（按短时数据域令牌检索机构商品候选；需先拉起对应 MCP 服务再启用）

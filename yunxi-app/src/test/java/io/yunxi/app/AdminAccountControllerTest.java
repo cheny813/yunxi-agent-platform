@@ -35,7 +35,7 @@ class AdminAccountControllerTest {
         // standalone MockMvc 默认无 Jackson 转换器，须显式装配，@RequestBody 与 Map 响应才能按 JSON 编解码。
         mockMvc = MockMvcBuilders.standaloneSetup(new AdminAccountController(service,
                         org.mockito.Mockito.mock(org.springframework.beans.factory.ObjectProvider.class)))
-                .setMessageConverters(new org.springframework.http.converter.json.MappingJackson2HttpMessageConverter())
+                .setMessageConverters(new org.springframework.http.converter.json.JacksonJsonHttpMessageConverter())
                 .build();
     }
 

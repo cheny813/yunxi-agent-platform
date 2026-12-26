@@ -22,7 +22,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
 
 /**
  * 分片路由真实环境 e2e：对接真实 Nacos 服务发现，
@@ -141,7 +141,7 @@ class ShardRoutingNacosE2eTest {
         InstanceIdentity idB = () -> NODE_B;
         resolverA = new NacosBackedShardResolver(namingService, idA, SERVICE, VNODES);
         resolverB = new NacosBackedShardResolver(namingService, idB, SERVICE, VNODES);
-        routerB = new AgentForwardingRouter(resolverB, namingService, SERVICE, new RestTemplate());
+        routerB = new AgentForwardingRouter(resolverB, namingService, SERVICE, RestClient.create());
     }
 
     @AfterEach

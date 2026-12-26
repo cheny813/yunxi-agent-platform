@@ -1,7 +1,7 @@
 package io.yunxi.ingress;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import io.a2ui4j.core.codec.A2uiCodec;
 import io.a2ui4j.core.dispatch.RendererToAgentHandler;
 import io.a2ui4j.core.message.CallAgentFunction;

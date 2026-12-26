@@ -161,11 +161,13 @@ class ConversationControllerTransportTest {
         org.junit.jupiter.api.Assertions.assertTrue(sends[0] >= 2,
                 "静默期应持续下发心跳帧（无事件也保活），实际下发 " + sends[0] + " 次");
 
-        int before = sends[0];
         sink.tryEmitComplete();
         Mockito.verify(emitter, Mockito.timeout(1000)).complete();
+        // 等待终止瞬间的在途心跳排空后再采样，避免把终止前已触发的帧误判为终止后下发。
+        Thread.sleep(60);
+        int afterCompletion = sends[0];
         Thread.sleep(150);
-        org.junit.jupiter.api.Assertions.assertEquals(before, sends[0],
+        org.junit.jupiter.api.Assertions.assertEquals(afterCompletion, sends[0],
                 "源终止后心跳必须停止，不再向已完成连接下发任何帧");
     }
 

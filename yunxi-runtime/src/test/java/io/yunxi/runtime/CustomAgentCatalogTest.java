@@ -90,8 +90,8 @@ class CustomAgentCatalogTest {
     /** 旧持久化行（无 rawYaml 键）反序列化为 null，不拒载——存量数据兼容。 */
     @Test
     void jacksonDeserializesLegacyJsonWithoutRawYaml() throws Exception {
-        com.fasterxml.jackson.databind.ObjectMapper mapper =
-                new com.fasterxml.jackson.databind.ObjectMapper();
+        tools.jackson.databind.ObjectMapper mapper =
+                new tools.jackson.databind.ObjectMapper();
         String legacyJson = "{\"agentId\":\"custom.t1.a\",\"spec\":{\"identity\":{\"agentId\":"
                 + "\"custom.t1.a\",\"name\":\"n\",\"description\":\"d\"}},\"status\":\"DRAFT\","
                 + "\"tenantId\":\"t1\",\"version\":0,\"createdBy\":\"admin\","

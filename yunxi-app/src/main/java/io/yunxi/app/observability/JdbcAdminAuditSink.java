@@ -1,7 +1,7 @@
 package io.yunxi.app.observability;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 import io.yunxi.observability.AdminAuditEvent;
 import io.yunxi.observability.AdminAuditQuery;
 import io.yunxi.observability.AdminAuditSink;
@@ -64,7 +64,7 @@ public final class JdbcAdminAuditSink implements AdminAuditSink, AutoCloseable {
             try (SqlSession session = sqlSessionFactory.openSession(true)) {
                 session.getMapper(AdminAuditMapper.class).insert(table, AdminAuditRow.from(event, payloadJson));
             }
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             log.warn("[管理审计] payload 序列化失败，事件丢弃: {}", e.getMessage());
         } catch (RuntimeException e) {
             log.warn("[管理审计] 落库失败，事件丢弃: {}", e.getMessage());
@@ -96,8 +96,8 @@ public final class JdbcAdminAuditSink implements AdminAuditSink, AutoCloseable {
             return Map.of();
         }
         try {
-            return mapper.readValue(json, new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {});
-        } catch (JsonProcessingException e) {
+            return mapper.readValue(json, new tools.jackson.core.type.TypeReference<Map<String, Object>>() {});
+        } catch (JacksonException e) {
             log.warn("[管理审计] payload 反序列化失败，降级为空: {}", e.getMessage());
             return Map.of();
         }

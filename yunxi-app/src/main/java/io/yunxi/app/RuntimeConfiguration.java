@@ -83,7 +83,7 @@ import io.yunxi.app.observability.TraceStoreSpanProcessor;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
 import io.agentscope.spring.boot.agui.common.AguiProperties;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import io.agentscope.harness.agent.filesystem.remote.store.BaseStore;
@@ -333,7 +333,8 @@ public class RuntimeConfiguration {
      * 可选精排器（双通道，按 {@code yunxi.models.auto.fine-ranking.impl} 二选一）：
      * {@code systemone}（默认）经框架 JEV 客户端直连 SystemOne 判定服务（商业决策模型，见 jev.yml）；
      * {@code chat} 经 chat 契约用本地决策模型（model-id，须支持 chat/completions）。
-     * 两通道实现同一 {@link FineRankingScorer} 接口；判定不可用或打分失败一律自动回退规则式。
+     * 两通道实现同一 {@link FineRankingScorer} 接口；判定不可用或打分失败一律回退规则式。
+     * {@code impl=systemone} 但无 {@link JevClient} 时同样降级为恒等规则式，不隐式切换到 chat 通道。
      */
     @Bean
     @ConditionalOnProperty(prefix = "yunxi.models.auto.fine-ranking", name = "enabled", havingValue = "true")
@@ -348,10 +349,10 @@ public class RuntimeConfiguration {
         }
         JevClient client = jevClientProvider.getIfAvailable();
         if (client == null) {
-            // 仅 judge-mode=local-chat 时无 SystemOne 客户端：回退 chat 通道并提示配置组合。
+            // judge-mode=local-chat 时无 SystemOne 客户端：配置组合不匹配，恒等降级而非隐式改走 chat 通道。
             log.warn("fine-ranking.impl=systemone 但 judge-mode!=remote-systemone（无 SystemOne 客户端），"
-                    + "精排回退 chat 通道（model-id={}）", modelId);
-            return new Telev1FineRankingScorer(ModelRegistry::resolve, modelId);
+                    + "精排降级为恒等规则式；如需本地精排请显式设置 impl=chat（model-id={}）", modelId);
+            return new RuleBasedFineRankingScorer();
         }
         return new SystemOneFineRankingScorer(client);
     }
@@ -449,7 +450,7 @@ public class RuntimeConfiguration {
                     "${yunxi.audit.admin-table:yunxi_admin_audit}") String table) {
         // 审计 payload 仅简单 Map，独立 ObjectMapper 不依赖 Spring 定制 bean（精简测试上下文也能装配）。
         return new io.yunxi.app.observability.JdbcAdminAuditSink(
-                dataSource, new com.fasterxml.jackson.databind.ObjectMapper(), table);
+                dataSource, new tools.jackson.databind.ObjectMapper(), table);
     }
 
     /**
@@ -1140,13 +1141,13 @@ public class RuntimeConfiguration {
      */
     @Bean
     @ConditionalOnProperty(name = "yunxi.cluster.mode", havingValue = "cluster")
-    public RestTemplate forwardingRestTemplate(
+    public RestClient forwardingRestClient(
             @Value("${yunxi.shard.forward.connect-timeout-ms:3000}") int connectTimeout,
             @Value("${yunxi.shard.forward.read-timeout-ms:10000}") int readTimeout) {
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(connectTimeout);
         factory.setReadTimeout(readTimeout);
-        return new RestTemplate(factory);
+        return RestClient.builder().requestFactory(factory).build();
     }
 
     /**

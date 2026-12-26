@@ -1,6 +1,6 @@
 package io.yunxi.intelligence;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import io.agentscope.core.model.ModelRegistry;
 import io.agentscope.extensions.judge.jev.JevClient;
 import io.yunxi.capability.ModelResolver;

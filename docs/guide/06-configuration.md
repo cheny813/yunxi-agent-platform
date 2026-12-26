@@ -1023,13 +1023,13 @@ yunxi:
 
 | 键 | 默认 | 说明 |
 |---|---|---|
-| `yunxi.jev.judge-mode` | `remote-systemone` | `remote-systemone` 直连 SystemOne 判定服务（商业决策模型，契约 choice / noul / score + 校准置信度，不经 chat 契约）；`local-chat` 经 chat 契约用本地占位决策模型模拟（开发 / 无数据外发场景） |
+| `yunxi.jev.judge-mode` | `local-chat` | 判定内核接入模式，不是精排开关：`local-chat` 默认不装配 `JevClient`、不连远程判定服务，经 chat 契约用本地占位决策模型模拟（本机开发 / 无数据外发场景）；`remote-systemone` 直连 SystemOne 判定服务（商业决策模型，契约 choice / noul / score + 校准置信度，不经 chat 契约） |
 | `yunxi.jev.judge-model` | `ollama:tev1:0.8b` | 仅 `local-chat` 模式生效：chat 判定模型 id（须带 provider 前缀，支持 chat/completions） |
-| `yunxi.jev.systemone.base-url` | DashScope MaaS 判定服务端点（可用 `JEV_SYSTEMONE_BASE_URL` 覆盖） | 仅 `remote-systemone` 模式生效：baseUrl 以 `/v1` 结尾时框架客户端自动拼 `/systemone` |
-| `yunxi.jev.systemone.model` | `decision-model`（可用 `JEV_SYSTEMONE_MODEL` 覆盖） | 判定服务部署名 |
+| `yunxi.jev.systemone.base-url` | `http://192.168.11.35:21434/v1`（可用 `JEV_SYSTEMONE_BASE_URL` 覆盖） | 仅 `remote-systemone` 模式生效：baseUrl 以 `/v1` 结尾时框架客户端自动拼 `/systemone` |
+| `yunxi.jev.systemone.model` | `jeff-qwen35-08b:latest`（可用 `JEV_SYSTEMONE_MODEL` 覆盖） | 判定服务部署名 |
 | `yunxi.jev.systemone.api-key` | `${DASHSCOPE_API_KEY:}` | 判定服务密钥；`remote-systemone` 模式下缺失即启动失败（判定护栏密钥缺失无合法降级场景） |
 
-注意：商业决策模型 `decision-model` 是 SystemOne 判定服务，不暴露 chat/completions。三类决策链路的通道选择：JEV 判定内核恒走 SystemOne 契约（remote-systemone 时直连商业模型）；意图 LLM 分类（`yunxi.intent.classifier.impl`，默认 `jev`）与自动选型精排（`yunxi.models.auto.fine-ranking.impl`，默认 `systemone`）默认走 SystemOne 商业模型通道，`local` / `chat` 为 chat 契约的本地模型通道（换模型须选支持 chat 契约的模型）。判定与评测结果写 PostgreSQL `yunxi_jev_decision`（DDL 见 `deploy/infra/init/jev-decision-schema.sql`，只存脱敏摘要）。真实判定服务连通性验证（门控）：`mvn test -Dtest=JevRemoteSystemOneRealModelTest,JevDecisionChannelsRealModelTest -Dyunxi.jev.it=true`（需 `DASHSCOPE_API_KEY`）。详见《Yunxi Agent 平台实战》专题 B。
+注意：商业决策模型是 SystemOne 判定服务，不暴露 chat/completions。三类决策链路的通道选择：JEV 判定内核恒走 SystemOne 契约（`remote-systemone` 时直连商业模型，`local-chat` 时走本地 chat 模拟）；意图 LLM 分类（`yunxi.intent.classifier.impl`，默认 `jev`）按 `judge-mode` 选用共享判定客户端或本地 chat 适配器；**自动选型精排的唯一开关在 `models.yml` 的 `yunxi.models.auto.fine-ranking.enabled`（默认 `false`）**，`impl=systemone` 还需 `judge-mode=remote-systemone` 提供 `JevClient`，否则降级为恒等规则式（需本地精排时显式设 `impl=chat`）。判定与评测结果写 PostgreSQL `yunxi_jev_decision`（DDL 见 `deploy/infra/init/jev-decision-schema.sql`，只存脱敏摘要）。真实判定服务连通性验证（门控）：`mvn test -Dtest=JevRemoteSystemOneRealModelTest,JevDecisionChannelsRealModelTest -Dyunxi.jev.it=true`（需 `DASHSCOPE_API_KEY`）。
 
 ### 语义与状态
 

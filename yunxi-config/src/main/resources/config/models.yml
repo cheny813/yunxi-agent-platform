@@ -86,13 +86,16 @@ yunxi:
       llm: qwen3
       decision: local-decision
       embedding: local-embedding
-    # 自动选型精排（可选增强）：决策模型不可用或打分失败时自动回退规则式。
+    # 自动选型精排（精排唯一开关，默认关闭）：关闭时沿用规则式候选顺序，不调用判定服务。
+    # 打开方式：改 enabled 为 true，或设环境变量 YUNXI_MODELS_AUTO_FINE_RANKING_ENABLED=true；
+    # impl=systemone 依赖 jev.yml 的 judge-mode=remote-systemone 提供 JevClient（否则降级为恒等规则式）；
+    # 需要本地 chat 精排时须显式设 impl=chat。
     # impl 二选一：
     #   systemone —— 直连商业决策模型（见 jev.yml），候选逻辑名即闭集选项，按校准概率降序产出偏好序列；
     #   chat      —— 经 chat 契约用本地决策模型（model-id 须支持 chat/completions，调用带 think=false）。
     # 两通道语义对齐（最优提首 + 缺失按原序补位），对自动选型透明可替换。
     auto:
       fine-ranking:
-        enabled: true
+        enabled: false
         impl: systemone
         model-id: ollama:tev1:0.8b

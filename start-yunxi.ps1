@@ -64,6 +64,9 @@ function Stop-ProcessByPort {
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 Set-Location $scriptDir
 
+# 后台进程启动器（无控制台 + 日志重定向），供后端与前端共用。
+. (Join-Path $scriptDir 'scripts\Start-DetachedProcess.ps1')
+
 # 大模型密钥：本脚本随仓库发布，不得携带任何真实密钥。密钥来源（按优先级）：
 #   1. 脚本参数 -DashscopeKey 显式传入（变量传递，不落地、不持久化）；
 #   2. 仓库根 local-dev-secrets.ps1（gitignored，本地自行创建：
@@ -140,13 +143,17 @@ if (-not $Fast) {
 
 # 启动命令：优先用已构建的 fat jar（含全部依赖，不依赖本地仓库的旧模块 jar）；
 # 找不到 jar 时才回退 spring-boot:run（此时要求此前已 mvn install）。
+# 统一以「可执行文件 + 参数数组」表达，前台与后台共用同一份定义，不存在两套启动形态。
 $execJar = Get-ChildItem -Path (Join-Path $PSScriptRoot 'yunxi-app\target') -Filter 'yunxi-app-*-exec.jar' -ErrorAction SilentlyContinue |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1
 if ($execJar) {
-    $launchCmd = "java -jar `"$($execJar.FullName)`" --server.port=$Port"
+    $launchExe = 'java.exe'
+    $launchArgs = @('-jar', $execJar.FullName, "--server.port=$Port")
     Write-Host "==> 使用 fat jar 启动: $($execJar.Name)"
 } else {
-    $launchCmd = "mvn -o -pl yunxi-app spring-boot:run -Dspring-boot.run.arguments=--server.port=$Port"
+    # mvn 在 Windows 上是 mvn.cmd，不能直接 CreateProcess；由 helper 的 cmd 包装层承载。
+    $launchExe = 'mvn'
+    $launchArgs = @('-o', '-pl', 'yunxi-app', 'spring-boot:run', "-Dspring-boot.run.arguments=--server.port=$Port")
     Write-Host "==> 未找到 fat jar，回退 spring-boot:run（需已 mvn install）"
 }
 
@@ -154,17 +161,22 @@ if ($execJar) {
 if ($Console) {
     Write-Host "==> 前台启动后端（端口 $Port，日志输出到控制台，Ctrl+C 停止）..."
     Write-Host "    管理员口令: $env:YUNXI_SECURITY_USER_PASSWORD"
-    cmd /c $launchCmd
+    & $launchExe @launchArgs
     exit $LASTEXITCODE
 }
 
 # 后台启动后端，日志写入 tmp\app<Port>.log。
+# 后台进程不挂任何控制台：Windows 会为 Start-Process 启动的 cmd.exe 新建一个可见控制台窗口，
+# 该窗口被关闭 / 宿主被杀 / 会话注销时，系统向窗口内进程投递 CTRL_CLOSE_EVENT，
+# JDK 把它映射为 SIGTERM；若 JVM 此时连 SIGTERM handler 线程都创建不出来，shutdown hook 不执行，
+# 进程被直接抹掉、端口瞬间释放（表现为“后端莫名消失”）。DETACHED_PROCESS 从根上排除该事件来源。
 Write-Host "==> 正在启动后端（端口 $Port）..."
 $backendLog = Join-Path $PSScriptRoot "tmp\app$Port.log"
-New-Item -ItemType Directory -Force -Path (Split-Path $backendLog) | Out-Null
-$arg = "$launchCmd > `"$backendLog`" 2>&1"
-$backendProc = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', $arg -PassThru
-Write-Host "后端 PID = $($backendProc.Id)；日志: $backendLog"
+$backendProcId = Start-DetachedProcess -FilePath $launchExe `
+    -ArgumentList $launchArgs `
+    -WorkingDirectory $PSScriptRoot `
+    -LogPath $backendLog
+Write-Host "后端 PID = $backendProcId；日志: $backendLog"
 
 # 轮询健康检查，直到就绪或超时。
 Write-Host "==> 等待后端就绪（轮询 /actuator/health）..."
@@ -187,10 +199,18 @@ if ($Web) {
     Stop-ProcessByPort -TargetPort 5173
     $feDir = Join-Path $PSScriptRoot 'yunxi-nutritionist-web'
     Push-Location $feDir
-    if (-not (Test-Path node_modules)) { cmd /c 'npm install' }
-    $frontendProc = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', 'npm run dev' -PassThru
-    Pop-Location
-    Write-Host "前端 PID = $($frontendProc.Id)；请访问 http://localhost:5173"
+    try {
+        if (-not (Test-Path node_modules)) { cmd /c 'npm install' }
+    } finally {
+        Pop-Location
+    }
+    $frontendLog = Join-Path $PSScriptRoot "tmp\web5173.log"
+    # npm 在 Windows 上是 npm.cmd，不能直接 CreateProcess；由 helper 的 cmd 包装层承载。
+    $frontendProcId = Start-DetachedProcess -FilePath 'npm' `
+        -ArgumentList 'run', 'dev' `
+        -WorkingDirectory $feDir `
+        -LogPath $frontendLog
+    Write-Host "前端 PID = $frontendProcId；请访问 http://localhost:5173（日志: $frontendLog）"
 }
 
 Write-Host ''

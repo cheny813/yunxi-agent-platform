@@ -1,7 +1,7 @@
 package io.yunxi.intelligence;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import io.agentscope.core.message.Msg;
 import io.agentscope.core.model.GenerateOptions;
 import io.agentscope.core.model.Model;
@@ -201,7 +201,7 @@ public class LocalDecisionIntentClassifier implements IntentClassifier {
             Map<String, String> entities = new LinkedHashMap<>();
             JsonNode entityNode = node.path("entities");
             if (entityNode.isObject()) {
-                entityNode.fieldNames().forEachRemaining(name -> {
+                entityNode.propertyNames().forEach(name -> {
                     JsonNode v = entityNode.get(name);
                     if (v.isValueNode() && !v.isNull()) {
                         entities.put(name, v.asText());

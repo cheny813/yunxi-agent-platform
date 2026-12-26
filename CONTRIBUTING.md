@@ -97,7 +97,7 @@
 ## 开发环境
 
 ### 环境要求
-- JDK 17+
+- JDK 21
 - Maven 3.8+
 - Redis 6.0+（应用必需：会话状态 / 轨迹 / 跨实例锁）
 - PostgreSQL 19（应用必需：ConfigCenter / 调度 / 审计 / JEV / 技能存储等平台自有持久化；连接参数见 `POSTGRES_JDBC_URL` 等环境变量）

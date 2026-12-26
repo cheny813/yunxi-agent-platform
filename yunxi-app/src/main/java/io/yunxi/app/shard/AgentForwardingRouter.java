@@ -6,18 +6,16 @@ import com.alibaba.nacos.api.naming.pojo.Instance;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
 import io.yunxi.ingress.ShardForwarder;
 
 /**
@@ -39,13 +37,13 @@ public class AgentForwardingRouter implements ShardForwarder {
     /** 本平台在 Nacos 注册的服务名。 */
     private final String serviceName;
     /** 转发 HTTP 客户端：执行一次性与流式转发。 */
-    private final RestTemplate forwardingClient;
+    private final RestClient forwardingClient;
 
     /** 注入分片解析器、Nacos 服务、服务名与转发客户端构造路由器。 */
     public AgentForwardingRouter(AgentShardResolver resolver,
             NamingService namingService,
             @Value("${yunxi.shard.service-name:yunxi-runtime}") String serviceName,
-            RestTemplate forwardingClient) {
+            RestClient forwardingClient) {
         this.resolver = resolver;
         this.namingService = namingService;
         this.serviceName = serviceName;
@@ -70,8 +68,9 @@ public class AgentForwardingRouter implements ShardForwarder {
             return null; // owner 不可达 / 未注册，fail-open 本地兜底
         }
         try {
-            return forwardingClient.exchange(
-                    baseUrl + path, method, new HttpEntity<>(body, headers), String.class);
+            return prepare(baseUrl, path, method, body, headers)
+                    .retrieve()
+                    .toEntity(String.class);
         } catch (Exception e) {
             return null; // 转发异常，fail-open 本地兜底（不 5xx）
         }
@@ -84,8 +83,8 @@ public class AgentForwardingRouter implements ShardForwarder {
      * 可能已部分写入，调用方不应再本地兜底）。
      *
      * <p>与 {@link #forwardIfNeeded} 同源：复用 {@code resolver} 分片真相、{@code resolveOwnerBaseUrl} owner 寻址、
-     * {@code forwardingClient}（仅超时配置不同，流式读取不加 read-timeout 截断——由 owner 流关闭驱动完成）。
-     * {@code body} 经 {@link Supplier} 惰性获取，仅在实际转发时读取，避免 owned 路径提前消费请求体。</p>
+     * {@code forwardingClient} 及其超时配置。{@code body} 经 {@link Supplier} 惰性获取，仅在实际转发时读取，
+     * 避免 owned 路径提前消费请求体。</p>
      */
     public boolean forwardStreamTo(OutputStream out, String agentId, String path, HttpMethod method,
             Supplier<String> bodySupplier, HttpHeaders headers) {
@@ -100,27 +99,29 @@ public class AgentForwardingRouter implements ShardForwarder {
         if (baseUrl == null) {
             return false; // owner 不可达 / 未注册，fail-open 本地兜底
         }
-        try {
-            String body = bodySupplier.get();
-            forwardingClient.execute(baseUrl + path, method,
-                    request -> {
-                        if (body != null && !body.isEmpty()) {
-                            request.getBody().write(body.getBytes(StandardCharsets.UTF_8));
-                        }
-                        copyRequestHeaders(headers, request);
-                    },
-                    response -> {
-                        try (InputStream in = response.getBody()) {
-                            pumpResponseToStream(in, out);
-                        } catch (IOException e) {
-                            throw new RuntimeException(e);
-                        }
-                        return null;
-                    });
-        } catch (RuntimeException e) {
-            throw e; // 已可能部分写入 out，抛出交由调用方不兜底
-        }
+        String body = bodySupplier.get();
+        prepare(baseUrl, path, method, body, headers)
+                .exchange((request, response) -> {
+                    try (InputStream in = response.getBody()) {
+                        pumpResponseToStream(in, out);
+                    } catch (IOException e) {
+                        throw new RuntimeException(e);
+                    }
+                    return null;
+                });
         return true;
+    }
+
+    /** 构建转发请求：透传入站头，仅在请求体非空时设置 body，避免 null 触发 NPE 或空串补默认 Content-Type。 */
+    private RestClient.RequestBodySpec prepare(String baseUrl, String path, HttpMethod method,
+            String body, HttpHeaders headers) {
+        RestClient.RequestBodySpec spec = forwardingClient.method(method)
+                .uri(baseUrl + path)
+                .headers(h -> copyRequestHeaders(headers, h));
+        if (body != null && !body.isEmpty()) {
+            spec.body(body);
+        }
+        return spec;
     }
 
     /** 以 8KB 缓冲把 owner 响应流原样泵送到目标输出流并 flush。 */
@@ -134,20 +135,18 @@ public class AgentForwardingRouter implements ShardForwarder {
     }
 
     /** 透传入站头到转发请求，跳过由客户端重算的 content-length / transfer-encoding。 */
-    private void copyRequestHeaders(HttpHeaders source, org.springframework.http.client.ClientHttpRequest request) {
-        HttpHeaders target = request.getHeaders();
+    private void copyRequestHeaders(HttpHeaders source, HttpHeaders target) {
         if (source == null) {
             return;
         }
-        for (Map.Entry<String, List<String>> entry : source.entrySet()) {
-            String name = entry.getKey();
+        source.forEach((name, values) -> {
             if ("content-length".equalsIgnoreCase(name) || "transfer-encoding".equalsIgnoreCase(name)) {
-                continue; // 跳过重算的 hop-by-hop 头
+                return; // 跳过重算的 hop-by-hop 头
             }
-            for (String value : entry.getValue()) {
+            for (String value : values) {
                 target.add(name, value);
             }
-        }
+        });
     }
 
     /** 按 owner 实例 ID 从 Nacos 查 baseUrl metadata，缺失推导 http://{ip}:{port}；不可达返回 null。 */

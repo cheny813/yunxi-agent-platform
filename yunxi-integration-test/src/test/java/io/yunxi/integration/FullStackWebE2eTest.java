@@ -10,14 +10,15 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureRestTestClient;
+import org.springframework.test.web.servlet.client.RestTestClient;
 import org.springframework.boot.test.web.server.LocalServerPort;
-import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
+import org.springframework.web.client.RestClient;
+import org.springframework.test.web.servlet.client.EntityExchangeResult;
 import org.springframework.test.context.TestPropertySource;
 
 /**
@@ -32,6 +33,7 @@ import org.springframework.test.context.TestPropertySource;
  * <p>本测试通过随机端口拉起完整 Spring Boot 应用（含四协议入口、执行门面、Agent 布建），
  * 是单元测试无法覆盖的跨组件 / 跨协议深层验证。</p>
  */
+@AutoConfigureRestTestClient
 @SpringBootTest(classes = YunxiApplication.class, webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @TestPropertySource(properties = {
         "yunxi.security.user-name=admin",
@@ -47,7 +49,7 @@ class FullStackWebE2eTest {
     private int port;
 
     @Autowired
-    private TestRestTemplate rest;
+    private RestTestClient rest;
 
     private String baseUrl() {
         return "http://localhost:" + port;
@@ -60,32 +62,38 @@ class FullStackWebE2eTest {
         return headers;
     }
 
-    private ResponseEntity<String> postWeb(String agentId, String sessionId, String text) {
+    private EntityExchangeResult<String> postWeb(String agentId, String sessionId, String text) {
         String body = String.format(
                 "{\"protocol\":\"web\",\"agentId\":\"%s\",\"userId\":\"u-e2e\",\"sessionId\":\"%s\",\"text\":\"%s\"}",
                 agentId, sessionId, text);
-        return rest.postForEntity(baseUrl() + "/api/conversations",
-                new HttpEntity<>(body, authHeaders()), String.class);
+        return rest.method(HttpMethod.POST)
+        .uri(baseUrl() + "/api/conversations")
+        .headers(h -> h.addAll(authHeaders()))
+        .body(body)
+        .exchange().expectBody(String.class).returnResult();
     }
 
     @Test
     @DisplayName("Web 入口：未认证返回 401（入口安全统一生效）")
     void web_requiresAuthentication() {
-        TestRestTemplate anon = new TestRestTemplate();
+        RestTestClient anon = RestTestClient.bindToServer().baseUrl(baseUrl()).build();
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
         String body = "{\"protocol\":\"web\",\"agentId\":\"example-assistant\","
                 + "\"userId\":\"u\",\"sessionId\":\"s\",\"text\":\"hi\"}";
-        ResponseEntity<String> resp = anon.postForEntity(
-                baseUrl() + "/api/conversations", new HttpEntity<>(body, headers), String.class);
-        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        EntityExchangeResult<String> resp = anon.method(HttpMethod.POST)
+        .uri(baseUrl() + "/api/conversations")
+        .headers(h -> h.addAll(headers))
+        .body(body)
+        .exchange().expectBody(String.class).returnResult();
+        assertThat(resp.getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED);
     }
 
     @Test
     @DisplayName("Web 入口：未知 Agent 经认证后结算为 NO_AGENT (404)")
     void web_unknownAgent_resolvesNoAgent() {
-        ResponseEntity<String> resp = postWeb("missing-agent", "s-unknown", "hi");
-        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        EntityExchangeResult<String> resp = postWeb("missing-agent", "s-unknown", "hi");
+        assertThat(resp.getStatus()).isEqualTo(HttpStatus.NOT_FOUND);
     }
 
     @Test
@@ -95,15 +103,14 @@ class FullStackWebE2eTest {
         // 这比原先 completeWithError 抛裸异常、客户端只能拿到无根因的 500 更可诊断。该场景不依赖真实大模型。
         String body = "{\"protocol\":\"web\",\"agentId\":\"missing-agent\",\"userId\":\"u-e2e\","
                 + "\"sessionId\":\"s-stream-unknown\",\"text\":\"hi\"}";
-        String raw = rest.getRestTemplate().execute(
-                baseUrl() + "/api/conversations/stream",
-                HttpMethod.POST,
-                request -> {
-                    request.getHeaders().setContentType(MediaType.APPLICATION_JSON);
-                    request.getHeaders().setBasicAuth(USER, PASS);
-                    request.getBody().write(body.getBytes(StandardCharsets.UTF_8));
-                },
-                response -> {
+        String raw = RestClient.create().method(HttpMethod.POST)
+                .uri(baseUrl() + "/api/conversations/stream")
+                .headers(headers -> {
+                    headers.setContentType(MediaType.APPLICATION_JSON);
+                    headers.setBasicAuth(USER, PASS);
+                })
+                .body(body)
+                .exchange((request, response) -> {
                     assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
                     try (InputStream in = response.getBody()) {
                         return new String(in.readAllBytes(), StandardCharsets.UTF_8);
@@ -119,11 +126,11 @@ class FullStackWebE2eTest {
     @EnabledIfSystemProperty(named = "real.llm", matches = "true")
     @DisplayName("Web 入口：example-assistant 经真实大模型返回非空回复")
     void web_realLlm_round1() {
-        ResponseEntity<String> resp = postWeb("example-assistant", "s-web-real-1",
+        EntityExchangeResult<String> resp = postWeb("example-assistant", "s-web-real-1",
                 "你好，请用一句话介绍你自己。");
-        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(resp.getBody()).contains("\"status\"").contains("\"text\"");
-        assertThat(resp.getBody()).doesNotContain("\"status\":\"NO_AGENT\"");
+        assertThat(resp.getStatus()).isEqualTo(HttpStatus.OK);
+        assertThat(resp.getResponseBody()).contains("\"status\"").contains("\"text\"");
+        assertThat(resp.getResponseBody()).doesNotContain("\"status\":\"NO_AGENT\"");
     }
 
     @Test
@@ -131,11 +138,11 @@ class FullStackWebE2eTest {
     @DisplayName("Web 入口：同一 sessionId 多轮对话复用上下文")
     void web_realLlm_multiTurn() {
         postWeb("example-assistant", "s-web-multi", "请记住：我的幸运数字是 7。");
-        ResponseEntity<String> resp2 = postWeb("example-assistant", "s-web-multi",
+        EntityExchangeResult<String> resp2 = postWeb("example-assistant", "s-web-multi",
                 "我刚才告诉你的幸运数字是多少？");
-        assertThat(resp2.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(resp2.getBody()).contains("\"text\"");
-        assertThat(resp2.getBody()).doesNotContain("\"status\":\"NO_AGENT\"");
+        assertThat(resp2.getStatus()).isEqualTo(HttpStatus.OK);
+        assertThat(resp2.getResponseBody()).contains("\"text\"");
+        assertThat(resp2.getResponseBody()).doesNotContain("\"status\":\"NO_AGENT\"");
     }
 
     @Test
@@ -144,15 +151,14 @@ class FullStackWebE2eTest {
     void web_realLlm_streaming() {
         String body = "{\"protocol\":\"web\",\"agentId\":\"example-assistant\",\"userId\":\"u-e2e\","
                 + "\"sessionId\":\"s-web-stream\",\"text\":\"你好\"}";
-        Integer length = rest.getRestTemplate().execute(
-                baseUrl() + "/api/conversations/stream",
-                HttpMethod.POST,
-                request -> {
-                    request.getHeaders().setContentType(MediaType.APPLICATION_JSON);
-                    request.getHeaders().setBasicAuth(USER, PASS);
-                    request.getBody().write(body.getBytes(StandardCharsets.UTF_8));
-                },
-                response -> {
+        Integer length = RestClient.create().method(HttpMethod.POST)
+                .uri(baseUrl() + "/api/conversations/stream")
+                .headers(headers -> {
+                    headers.setContentType(MediaType.APPLICATION_JSON);
+                    headers.setBasicAuth(USER, PASS);
+                })
+                .body(body)
+                .exchange((request, response) -> {
                     assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
                     try (InputStream in = response.getBody()) {
                         byte[] data = in.readAllBytes();
@@ -170,9 +176,12 @@ class FullStackWebE2eTest {
         String body = "{\"model\":\"example-assistant\","
                 + "\"messages\":[{\"role\":\"user\",\"content\":\"你好，请用一句话介绍你自己。\"}],"
                 + "\"stream\":false}";
-        ResponseEntity<String> resp = rest.postForEntity(
-                baseUrl() + "/v1/chat/completions", new HttpEntity<>(body, authHeaders()), String.class);
-        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(resp.getBody()).contains("\"choices\"");
+        EntityExchangeResult<String> resp = rest.method(HttpMethod.POST)
+        .uri(baseUrl() + "/v1/chat/completions")
+        .headers(h -> h.addAll(authHeaders()))
+        .body(body)
+        .exchange().expectBody(String.class).returnResult();
+        assertThat(resp.getStatus()).isEqualTo(HttpStatus.OK);
+        assertThat(resp.getResponseBody()).contains("\"choices\"");
     }
 }

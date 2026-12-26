@@ -1,8 +1,8 @@
 package io.yunxi.app.observability;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 import io.yunxi.observability.TraceQuery;
 import io.yunxi.observability.TraceRecord;
 import io.yunxi.observability.TraceStore;
@@ -102,7 +102,7 @@ public final class JdbcTraceStore implements TraceStore, AutoCloseable {
             if (!queue.offer(TraceStoreRow.from(record, spansJson))) {
                 log.warn("[Trace] 落库写队列已满（容量{}），轨迹丢弃: traceId={}", QUEUE_CAPACITY, record.traceId());
             }
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             log.warn("[Trace] spans 序列化失败，轨迹丢弃: traceId={}: {}", record.traceId(), e.getMessage());
         }
     }
@@ -156,7 +156,7 @@ public final class JdbcTraceStore implements TraceStore, AutoCloseable {
         try (SqlSession session = sqlSessionFactory.openSession(true)) {
             TraceStoreRow row = session.getMapper(TraceStoreMapper.class).findById(table, traceId);
             return row == null ? null : row.toRecord(parseSpans(row.spansJson()));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             log.warn("[Trace] spans 反序列化失败，降级为空轨迹: traceId={}: {}", traceId, e.getMessage());
             return null;
         } catch (RuntimeException e) {
@@ -187,7 +187,7 @@ public final class JdbcTraceStore implements TraceStore, AutoCloseable {
     }
 
     /** spans JSON 反序列化；失败 WARN 并降级为空列表，不让单条坏数据阻断整个查询。 */
-    private List<Map<String, Object>> parseSpans(String json) throws JsonProcessingException {
+    private List<Map<String, Object>> parseSpans(String json) throws JacksonException {
         if (json == null || json.isBlank()) {
             return List.of();
         }

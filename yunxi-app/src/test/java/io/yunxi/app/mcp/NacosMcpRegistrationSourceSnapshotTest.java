@@ -12,7 +12,7 @@ import static org.mockito.Mockito.when;
 
 import com.alibaba.nacos.api.NacosFactory;
 import com.alibaba.nacos.api.config.ConfigService;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import io.yunxi.capability.InMemoryMcpDirectory;
 import io.yunxi.capability.McpDirectory;
 import java.util.List;

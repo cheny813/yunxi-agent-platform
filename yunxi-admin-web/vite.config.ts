@@ -18,7 +18,7 @@ export default defineConfig({
     outDir: 'dist',
     emptyOutDir: true,
   },
-  // 管理端固定 5174，避免与营养师 BFF 的 5173 冲突；strictPort 防止静默跳端口。
+  // 管理端固定 5174，避免与营养师前端的 5173/5180 冲突；strictPort 防止静默跳端口。
   server: { port: 5174, strictPort: true, proxy: PROXY },
   preview: { port: 5174, strictPort: true, proxy: PROXY },
 })

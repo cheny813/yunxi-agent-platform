@@ -40,7 +40,7 @@ class AdminUserWriteControllerTest {
         mockMvc = MockMvcBuilders.standaloneSetup(new AdminUserController(service,
                         org.mockito.Mockito.mock(org.springframework.beans.factory.ObjectProvider.class),
                         guard, resolver))
-                .setMessageConverters(new org.springframework.http.converter.json.MappingJackson2HttpMessageConverter())
+                .setMessageConverters(new org.springframework.http.converter.json.JacksonJsonHttpMessageConverter())
                 .build();
     }
 

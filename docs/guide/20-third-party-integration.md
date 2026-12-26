@@ -164,7 +164,7 @@ curl -u admin:<口令> -X DELETE \
 
 ## 20.7 Java BFF 示例与断言头
 
-`yunxi-nutritionist-web/java-bff/` 是独立 Spring Boot 工程（默认端口 8081，独立 pom、不进平台 reactor），把 `/api`、`/v1`、`/js` 原样转发到平台并注入应用凭证三头，同时剥离浏览器自带的认证头与伪造凭证头。前端 Vite 开发服务器（默认 5173）把这些路径连同 `/bff` 一起代理到该 BFF，浏览器不直接持有平台凭证。完整运行说明见该目录的 `README.md`。
+`yunxi-nutritionist-web/java-bff/` 是独立 Spring Boot 工程（默认端口 8081，独立 pom、不进平台 reactor），把 `/api`、`/v1`、`/js` 原样转发到平台并注入应用凭证三头，同时剥离浏览器自带的认证头与伪造凭证头。前端 Vite 开发服务器（主入口 `5180`，`-Web` 或 `npm run dev` 备用 `5173`）把这些路径连同 `/bff` 一起代理到该 BFF，浏览器不直接持有平台凭证。完整运行说明见该目录的 `README.md`。
 
 该示例默认开启终端用户断言：BFF 从 `X-End-User` 头读取终端用户标识（缺省 `demo-user`），按 `appId=...&userId=...&exp=...` 规范串用应用 secret 计算 HMAC-SHA256，签发短期 `X-Yunxi-End-User` 头；关闭断言时只注入凭证三头。业务系统应把真实用户 id 放进 `X-End-User`，并让同一会话的请求携带稳定取值。
 

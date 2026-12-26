@@ -28,7 +28,7 @@
 			<artifactId>yunxi-config</artifactId>
 		</dependency>
         <dependency>
-            <groupId>com.fasterxml.jackson.core</groupId>
+            <groupId>tools.jackson.core</groupId>
             <artifactId>jackson-databind</artifactId>
         </dependency>
         <!-- S3 兼容对象存储 SDK：版本由父 pom 的 aws-sdk.version 唯一锁定（全仓一处声明）。 -->

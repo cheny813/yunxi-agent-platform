@@ -1,7 +1,7 @@
 # yunxi Agent Platform
 
-[![Java](https://img.shields.io/badge/Java-17%2B-orange)](https://openjdk.org/)
-[![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.5-brightgreen)](https://spring.io/projects/spring-boot)
+[![Java](https://img.shields.io/badge/Java-21%2B-orange)](https://openjdk.org/)
+[![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.2-brightgreen)](https://spring.io/projects/spring-boot)
 [![AgentScope-Java](https://img.shields.io/badge/AgentScope--Java-2.1.0--beta2-blueviolet)](https://github.com/agentscope-ai/agentscope-java)
 [![Maven](https://img.shields.io/badge/Maven-3.8%2B-red)](https://maven.apache.org/)
 [![License](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
@@ -71,7 +71,7 @@ yunxi Agent Platform 是基于 [AgentScope-Java](https://github.com/agentscope-a
 
 ### 环境要求
 
-JDK 17+ · Maven 3.8+ · Docker Desktop（基础设施，基础对话验证可省略）· Ollama / OpenAI API（LLM 后端，可选一种）· Node 18+（仅前端，可选）
+JDK 21 · Maven 3.8+ · Docker Desktop（基础设施，基础对话验证可省略）· Ollama / OpenAI API（LLM 后端，可选一种）· Node 18+（仅前端，可选）
 
 ### 第一步：获取 yunxi
 
@@ -142,6 +142,8 @@ mvn spring-boot:run -pl yunxi-app
 
 本地模型只承担专项节点，不承载对话生成：`yunxi.models.catalog` 中 `type=decision` 的条目用于意图分类等本地决策，`type=embedding` 的条目用于向量检索；两者均**不能**作为对话 / 推理主模型，对话与推理一律走远程（见 `defaults.llm`）。若需离线专用，只可在专项决策 / 检索节点按名引用这些本地模型，不可设为 agent 的 `primary`。模型标签按实际部署环境拉取的镜像填写，无需与示例一致。
 
+> **SystemOne 精排与判定内核配置（默认关闭，本机开箱即用）**：精排的唯一开关在 `yunxi-config/src/main/resources/config/models.yml` 的 `yunxi.models.auto.fine-ranking.enabled`（默认 `false`，自动选型沿用规则式候选顺序）；`jev.yml` 的 `yunxi.jev.judge-mode` 是**判定内核接入模式**（默认 `local-chat`，不装配 `JevClient`、不连远程判定服务，供 JEV 护栏 / 意图判定 / 精排共用，不是精排开关）。需要 `impl=systemone` 的商业决策模型精排时，把 `fine-ranking.enabled` 改为 `true`（或设 `YUNXI_MODELS_AUTO_FINE_RANKING_ENABLED=true`）并把 `judge-mode` 改为 `remote-systemone`（或设 `YUNXI_JEV_JUDGE_MODE=remote-systemone`，为精排提供 `JevClient`；否则精排降级为恒等规则式，需本地精排时应显式设 `impl=chat`）；端点与超时在 `jev.yml` 配置（`JEV_SYSTEMONE_BASE_URL` / `JEV_SYSTEMONE_MODEL` / `yunxi.jev.systemone.timeout-ms`，默认 5000ms）。打开后若判定服务不可达或超时，会打印 `WARN SystemOne 精排调用失败，回退规则式（agent=...）：... JevException: System One request timed out after 5000ms`，可能伴随 `ERROR reactor.core.publisher.Operators: Operator called default onErrorDropped`（Reactor 对异步判定链路上无下游承接的异常信号调用的默认丢弃钩子）；此时 `SystemOneFineRankingScorer` 返回空重排结果，自动选型沿用规则式候选顺序，不影响启动与对话。
+
 ### 第五步：启动 yunxi 应用
 
 ```powershell
@@ -153,6 +155,17 @@ mvn spring-boot:run -pl yunxi-app
 ```
 
 启动成功日志末行打印 `Started YunxiApplication`；健康检查 `http://localhost:40001/actuator/health` 返回 `{"status":"UP"}`。如需 Web 界面，按下文「体验前端示例」启动 `yunxi-nutritionist-web`。
+
+**本地端口一览（默认）**：
+
+| 端口 | 进程 | 启动方式 | 职责与访问地址 |
+|------|------|----------|----------------|
+| `40001` | `yunxi-app` 平台后端 | `.\start-yunxi.ps1`（`-Port` 可改） | 四协议 / 管理 API / 健康检查，`http://localhost:40001/actuator/health` |
+| `5180` | 营养师前端 Vite（主入口） | `yunxi-nutritionist-web\start-web.ps1` / `start-web.sh`（`--strictPort`） | 智能配餐工作台 `http://localhost:5180/pages/recipe-make.html`（落地页 `http://localhost:5180/`）；仅服务页面，`/api` `/v1` `/js` `/bff` 代理到 Java BFF `8081` |
+| `8081` | 营养师 Java BFF | `yunxi-nutritionist-web\start-bff.ps1` / `start-bff.sh` | 注入应用凭证并转发到后端 `40001`；`YUNXI_BFF_PORT` 可改 |
+| `5174` | 管理控制台 Vite | `yunxi-admin-web\start-web.ps1` / `start-web.sh` | `http://localhost:5174/admin/`；`/v1` `/api` `/actuator` 代理到后端 `40001` |
+
+> 营养师前端统一以 `5180` 为主入口；`start-yunxi.ps1 -Web` 或 `npm run dev` 仍可用 Vite 默认端口 `5173` 拉起同一前端作备用入口，两者不是两个服务。浏览器只访问 Vite 端口，请求经 Vite 代理到 `8081` 的 Java BFF，再由 BFF 转发到 `40001` 后端；代理路径在 BFF 未启动时会失败，因此单独使用前端前需先启动 BFF 并配置应用凭证。
 
 > **后端日志位置**：默认后台模式把运行日志写入 `tmp/app40001.log`（控制台只显示启动包装信息，不含应用运行日志）。实时跟踪：
 > ```powershell
@@ -189,14 +202,14 @@ npm --prefix yunxi-admin-web run dev   # http://localhost:5174/admin/
 
 ### 体验前端示例（yunxi-nutritionist-web，可选）
 
-`yunxi-nutritionist-web` 是基于 Vite 的**纯前端工程**，`yunxi-nutritionist-web/java-bff/` 是**独立 Spring Boot 工程**（独立 pom，不进平台 Maven reactor），两者职责分离。前端监听 `http://localhost:5173`，BFF 默认监听 `http://localhost:8081`；对应平台侧已定义的 `nutritionist` 业务 Agent。
+`yunxi-nutritionist-web` 是基于 Vite 的**纯前端工程**，`yunxi-nutritionist-web/java-bff/` 是**独立 Spring Boot 工程**（独立 pom，不进平台 Maven reactor），两者职责分离。主入口是模块脚本 `yunxi-nutritionist-web/start-web.ps1`（固定 `5180`，浏览器打开 `http://localhost:5180/pages/recipe-make.html`）；`start-yunxi.ps1 -Web` 或 `npm run dev` 可用 Vite 默认 `5173` 作备用入口；Java BFF 默认 `http://localhost:8081`；对应平台侧已定义的 `resident-nutrition-assistant` 业务 Agent。
 
-1. **随后端一并拉起**（推荐）：先导出 BFF 环境变量 `YUNXI_BFF_APP_ID` / `YUNXI_BFF_KEY_ID` / `YUNXI_BFF_SECRET`，再执行 `start-yunxi.ps1 -Web`，脚本会拉起 Java BFF 与 Vite。
-2. **独立启动**：分别在 `java-bff/` 执行 `mvn spring-boot:run`、在 `yunxi-nutritionist-web/` 执行 `npm install && npm run dev`。`npm run dev` **只启动 Vite**，代理路径需要 BFF 已就绪。
+1. **独立启动（推荐）**：分别在 `java-bff/` 执行 `start-bff.ps1`（端口 `8081`，需先配 `YUNXI_BFF_APP_ID` / `YUNXI_BFF_KEY_ID` / `YUNXI_BFF_SECRET`），在 `yunxi-nutritionist-web/` 执行 `start-web.ps1`（固定 `5180`，`--strictPort`）或 `start-web.sh`。`start-web` **只启动 Vite**，代理路径需要 BFF 已就绪。
+2. **随后端一并拉起 Vite（备用入口）**：执行 `start-yunxi.ps1 -Web`，脚本在 `5173` 拉起前端 Vite（不会启动 Java BFF）；需另行启动并配置 BFF，页面代理才能通。
 
 **前置条件**：后端（`yunxi-app`，端口 40001）必须先启动；应用凭证在平台管理控制台创建，凭证身份归属租户由平台注册表决定。凭证只注入 Java BFF 进程环境，前端仓库不再提供 `.env` / `.env.example`，也不存在 Basic 回退；BFF 缺少凭证立即启动失败。可用 `YUNXI_BFF_BASE_URL` 覆盖上游地址。
 
-生产形态：`npm run build` 产出 `dist/`，由 Nginx/CDN 等静态层托管并把 `/api`、`/v1`、`/js`、`/bff` 路由到 Java BFF；BFF 不托管静态页面。用 `http`（不是 `https`）本地访问 `http://localhost:5173`。页面说明见 [`yunxi-nutritionist-web/README.md`](yunxi-nutritionist-web/README.md)，BFF 独立运行说明见 [`java-bff/README.md`](yunxi-nutritionist-web/java-bff/README.md)，接入细节见 [20. 第三方应用接入](docs/guide/20-third-party-integration.md)。
+生产形态：`npm run build` 产出 `dist/`，由 Nginx/CDN 等静态层托管并把 `/api`、`/v1`、`/js`、`/bff` 路由到 Java BFF；BFF 不托管静态页面。用 `http`（不是 `https`）本地访问 `http://localhost:5180/pages/recipe-make.html`（备用入口为 `http://localhost:5173/`）。页面说明见 [`yunxi-nutritionist-web/README.md`](yunxi-nutritionist-web/README.md)，BFF 独立运行说明见 [`java-bff/README.md`](yunxi-nutritionist-web/java-bff/README.md)，接入细节见 [20. 第三方应用接入](docs/guide/20-third-party-integration.md)。
 
 ### 发送第一条消息（Web 协议，非流式）
 
@@ -304,7 +317,7 @@ curl.exe -N -X POST http://localhost:40001/agui/run/example-assistant `
 | **yunxi-a2ui** | A2UI 生成式 UI 协议适配层：把 a2ui4j catalog prompt 经框架原生扩展点注入 Agent，解析并校验模型响应中的 A2UI 块后分发给宿主；默认关闭、显式启用 | a2ui4j, agentscope-core |
 | **yunxi-app** | 启动入口：整合所有平面（端口 40001） | Spring Boot |
 | **yunxi-integration-test** | 集成测试 | JUnit, Testcontainers |
-| **yunxi-nutritionist-web** | 非 Maven 独立工程：参考业务前端 + 自有 Node BFF，对应平台 nutritionist Agent，演示浏览器不持密的第三方接入 | Vite, Node BFF |
+| **yunxi-nutritionist-web** | 非 Maven 独立工程：参考业务前端（Vite，主入口 5180 / 备用 5173）+ 独立 Java BFF（8081），对应平台 `resident-nutrition-assistant` Agent，演示浏览器不持密的第三方接入 | Vite, Java BFF |
 | **yunxi-admin-web** | 管理控制台（控制面 UI）：应用注册 / 凭证管理 / 系统状态，独立前端部署（前后端分离，不随后端 jar 分发） | Vue 3, Vite, Element Plus |
 
 ## 详细文档

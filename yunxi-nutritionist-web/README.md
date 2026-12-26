@@ -4,7 +4,7 @@
 
 ## 组成与边界
 
-- **前端**：`index.html` / `pages/recipe-make.html`，Vite 开发服务器默认 `http://localhost:5173`；浏览器只访问页面与同源代理路径，不读取任何凭证环境变量。仓库不再提供 `.env` / `.env.example`。
+- **前端**：`index.html` / `pages/recipe-make.html`，Vite 开发服务器默认 `http://localhost:5180`；浏览器只访问页面与同源代理路径，不读取任何凭证环境变量。仓库不再提供 `.env` / `.env.example`。
 - **Java BFF**：`java-bff/` 是独立 Spring Boot 工程，默认 `http://localhost:8081`。它把 `/api`、`/v1`、`/js` 原样转发到平台（默认 `http://localhost:40001`），从自身进程环境读取应用凭证并注入 `X-Yunxi-App-Id` / `X-Yunxi-Key-Id` / `X-Yunxi-Secret`（M2M 身份），三项缺一即启动失败。它还从 `X-End-User` 读取终端用户、按平台规范串签发短期 `X-Yunxi-End-User` 断言（HMAC-SHA256），剥离浏览器自带的认证头与伪造凭证头，SSE 逐帧透传。独立运行说明见 [`java-bff/README.md`](java-bff/README.md)。
 - **平台管理面**：`yunxi-admin-web`（Vue 应用）用于登记租户、注册应用、创建与轮换凭证。平台应用注册表是凭证身份与租户归属的真相源，BFF 环境变量只是运行时注入通道。
 
@@ -53,14 +53,14 @@ dev 与 prod 遵守同一契约。
 
 ## 本地启动
 
-前置条件：平台已启动（默认 `http://localhost:40001`），本机有 JDK 17+、Maven、Node.js，且应用凭证三头已在平台管理面注册。
+前置条件：平台已启动（默认 `http://localhost:40001`），本机有 JDK 21、Maven、Node.js，且应用凭证三头已在平台管理面注册。
 
 **前后端分开启动**（凭证注入收口在后端启动脚本，前端脚本不读任何凭证）：
 
 ```powershell
 # Windows：脚本顶部已填本仓开发用凭证；自行部署时先替换为控制台签发的三头凭证
 powershell -File .\start-bff.ps1              # Java BFF，端口 8081（后台）
-powershell -File .\start-web.ps1              # Vite 前端，端口 5173（另开终端，后台）
+powershell -File .\start-web.ps1              # Vite 前端，端口 5180（另开终端，后台）
 # 想在当前控制台直接看日志（与 admin-web 同形态，Ctrl+C 停止）：
 powershell -File .\start-bff.ps1 -Console
 powershell -File .\start-web.ps1 -Console
@@ -69,16 +69,16 @@ powershell -File .\start-web.ps1 -Console
 ```bash
 # Linux / macOS
 ./start-bff.sh                       # Java BFF，端口 8081
-./start-web.sh                       # Vite 前端，端口 5173（另开终端）
+./start-web.sh                       # Vite 前端，端口 5180（另开终端）
 ```
 
 `start-bff.ps1` / `start-bff.sh` 顶部携带 `YUNXI_BFF_APP_ID` / `YUNXI_BFF_KEY_ID` / `YUNXI_BFF_SECRET` 三个环境变量赋值（本仓开发用值已填；自行部署须替换为管理控制台签发的真实值，空值或残留 `<...>` 占位符即 fail-fast 拒启，勿把凭证写进前端 `.env`）。凭证轮换时必须**同时**替换 keyId 与 secret——明文 secret 与 keyId 成对签发，只换一个会导致后端验签 401。平台不在默认 40001 端口时解开脚本中 `YUNXI_BFF_BASE_URL` 一行。
 
-`start-web.ps1` / `start-web.sh` 只启动 Vite：释放 5173 端口（仅停止可识别为本仓前端的进程），把 `/api` `/v1` `/js` `/bff` 代理到 Java BFF（默认 `http://localhost:8081`）；BFF 未启动时代理路径会失败。默认后台启动，日志写入仓库根 `logs/nutritionist-web/`；`-Console` 前台启动，日志直接输出到控制台（Ctrl+C 停止）。
+`start-web.ps1` / `start-web.sh` 只启动 Vite：释放 5180 端口（仅停止可识别为本仓前端的进程），把 `/api` `/v1` `/js` `/bff` 代理到 Java BFF（默认 `http://localhost:8081`）；BFF 未启动时代理路径会失败。默认后台启动，日志写入仓库根 `logs/nutritionist-web/`；`-Console` 前台启动，日志直接输出到控制台（Ctrl+C 停止）。
 
 直接运行 `npm run dev` 等价于 `start-web`（只起前端）。
 
-浏览器打开 `http://localhost:5173/pages/recipe-make.html`。dev 时 Vite 把 `/api`、`/v1`、`/js`、`/bff` 代理到 Java BFF（8081），BFF 再转发到平台。
+浏览器打开 `http://localhost:5180/pages/recipe-make.html`。dev 时 Vite 把 `/api`、`/v1`、`/js`、`/bff` 代理到 Java BFF（8081），BFF 再转发到平台。
 
 ## 第三方应用接入
 

@@ -8,13 +8,14 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureRestTestClient;
+import org.springframework.test.web.servlet.client.RestTestClient;
 import org.springframework.boot.test.web.server.LocalServerPort;
-import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
+import org.springframework.test.web.servlet.client.EntityExchangeResult;
 import org.springframework.test.context.TestPropertySource;
 
 import io.yunxi.app.YunxiApplication;
@@ -29,6 +30,7 @@ import io.yunxi.app.YunxiApplication;
  * 携带错误签名的探测翻转回 401（框架 HmacSHA256 验签），证明 GitHubChannel 已注册进 GitHubChannelRegistry、
  * GitHubWebhookController 端点已暴露且验签闸门生效。
  */
+@AutoConfigureRestTestClient
 @SpringBootTest(classes = YunxiApplication.class, webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @TestPropertySource(properties = {
         // SecurityConfig 拒绝空口令启动，复用与 ProtocolIngressE2eTest 相同的测试口令。
@@ -49,7 +51,7 @@ class GitHubEnableSmokeTest {
     private int port;
 
     @Autowired
-    private TestRestTemplate rest;
+    private RestTestClient rest;
 
     @AfterAll
     static void cleanup() {
@@ -73,8 +75,12 @@ class GitHubEnableSmokeTest {
         headers.set("X-GitHub-Event", "ping");
         headers.set("X-GitHub-Delivery", "smoke-delivery");
         String body = "{\"zen\":\"smoke\"}";
-        ResponseEntity<String> resp = rest.postForEntity(url, new HttpEntity<>(body, headers), String.class);
-        assertThat(resp.getStatusCode())
+        EntityExchangeResult<String> resp = rest.method(HttpMethod.POST)
+        .uri(url)
+        .headers(h -> h.addAll(headers))
+        .body(body)
+        .exchange().expectBody(String.class).returnResult();
+        assertThat(resp.getStatus())
                 .as("已注册的 GitHub 渠道，错误签名 webhook 应被验签拦截为 401")
                 .isEqualTo(HttpStatus.UNAUTHORIZED);
     }

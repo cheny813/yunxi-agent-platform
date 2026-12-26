@@ -39,7 +39,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter;
+import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import reactor.core.publisher.Mono;
@@ -92,7 +92,7 @@ class DurableHitlRuleLedgerE2eTest {
                                     configCenter, lookup, capabilityNotifier),
                             new PermissionRuleAdminController(configCenter, capabilityNotifier,
                                     staticProvider(new RecordingSink(audit)), staticProvider(metrics)))
-                    .setMessageConverters(new MappingJackson2HttpMessageConverter())
+                    .setMessageConverters(new JacksonJsonHttpMessageConverter())
                     .build();
             runtime.start();
 
@@ -171,7 +171,7 @@ class DurableHitlRuleLedgerE2eTest {
                             new DurableAdminController(staticProvider(runtime),
                                     staticProvider(metrics), staticProvider(new RecordingSink(audit)),
                                     configCenter, lookup, mock(AgentCapabilityChangeNotifier.class)))
-                    .setMessageConverters(new MappingJackson2HttpMessageConverter())
+                    .setMessageConverters(new JacksonJsonHttpMessageConverter())
                     .build();
             runtime.start();
 

@@ -1,7 +1,7 @@
 package io.yunxi.app.admin;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 import io.yunxi.observability.TraceQuery;
 import io.yunxi.observability.TraceRecord;
 import io.yunxi.observability.TraceReplayEvent;
@@ -110,7 +110,7 @@ public class TraceQueryController {
     private static String json(Object value) {
         try {
             return JSON.writeValueAsString(value);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("轨迹回放事件序列化失败", e);
         }
     }

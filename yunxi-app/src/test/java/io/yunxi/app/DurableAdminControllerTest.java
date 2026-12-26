@@ -64,7 +64,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.MediaType;
-import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter;
+import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
@@ -122,7 +122,7 @@ class DurableAdminControllerTest {
         mvc = MockMvcBuilders.standaloneSetup(new DurableAdminController(
                         runtimeProvider, metricsProvider, auditProvider,
                         configCenter, agentLookup, capabilityNotifier))
-                .setMessageConverters(new MappingJackson2HttpMessageConverter())
+                .setMessageConverters(new JacksonJsonHttpMessageConverter())
                 .build();
     }
 
@@ -216,7 +216,7 @@ class DurableAdminControllerTest {
         MockMvc disabled = MockMvcBuilders.standaloneSetup(new DurableAdminController(
                         providerOf(null), metricsProvider, auditProvider,
                         configCenter, agentLookup, capabilityNotifier))
-                .setMessageConverters(new MappingJackson2HttpMessageConverter())
+                .setMessageConverters(new JacksonJsonHttpMessageConverter())
                 .build();
         disabled.perform(get("/v1/admin/durable").param("tenantId", "tenant-a"))
                 .andExpect(status().isNotFound());
@@ -436,7 +436,7 @@ class DurableAdminControllerTest {
         MockMvc disabled = MockMvcBuilders.standaloneSetup(new DurableAdminController(
                         providerOf(null), metricsProvider, auditProvider,
                         configCenter, agentLookup, capabilityNotifier))
-                .setMessageConverters(new MappingJackson2HttpMessageConverter())
+                .setMessageConverters(new JacksonJsonHttpMessageConverter())
                 .build();
         disabled.perform(post("/v1/admin/durable/chat-1/threads/main/turns/turn-1"
                         + "/interactions/i-1/respond")
