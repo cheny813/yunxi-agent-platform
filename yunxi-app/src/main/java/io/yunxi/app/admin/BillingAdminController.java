@@ -4,8 +4,8 @@ import io.yunxi.app.billing.BillService;
 import io.yunxi.app.billing.PriceService;
 import io.yunxi.app.billing.UsageLedgerStore;
 import io.yunxi.definition.Bill;
-import io.yunxi.definition.TokenClass;
-import io.yunxi.definition.TokenPrice;
+import io.yunxi.definition.PriceMetric;
+import io.yunxi.definition.PriceVersion;
 import io.yunxi.definition.UsageRecord;
 import io.yunxi.observability.AdminAuditEvent;
 import io.yunxi.observability.AdminAuditSink;
@@ -62,26 +62,26 @@ public class BillingAdminController {
         this.auditSinkProvider = auditSinkProvider;
     }
 
-    /** 价目写入请求体（modelId 为模型目录逻辑名，空表示租户默认兜底价）。 */
-    public record PriceRequest(String modelId, BigDecimal pricePerMillion, String validFrom) {
+    /** 价目写入请求体（modelId 为模型目录逻辑名，空表示租户默认兜底价；pricePerUnit 单位由指标决定）。 */
+    public record PriceRequest(String modelId, BigDecimal pricePerUnit, String validFrom) {
     }
 
     /** 写入一条价目版本：关闭同键旧版本 + 插入新版本；参数非法返回 400。 */
-    @PutMapping("/prices/{tenantId}/{tokenClass}")
+    @PutMapping("/prices/{tenantId}/{priceMetric}")
     public ResponseEntity<Object> putPrice(@PathVariable String tenantId,
-            @PathVariable String tokenClass, @RequestBody PriceRequest request) {
-        TokenClass parsed;
+            @PathVariable String priceMetric, @RequestBody PriceRequest request) {
+        PriceMetric parsed;
         try {
-            parsed = TokenClass.valueOf(tokenClass.trim().toUpperCase(java.util.Locale.ROOT));
+            parsed = PriceMetric.valueOf(priceMetric.trim().toUpperCase(java.util.Locale.ROOT));
         } catch (RuntimeException e) {
-            return ResponseEntity.badRequest().body(Map.of("error", "invalid_token_class"));
+            return ResponseEntity.badRequest().body(Map.of("error", "invalid_price_metric"));
         }
-        if (request == null || request.pricePerMillion() == null
-                || request.pricePerMillion().signum() < 0
+        if (request == null || request.pricePerUnit() == null
+                || request.pricePerUnit().signum() < 0
                 || request.validFrom() == null || request.validFrom().isBlank()) {
             return ResponseEntity.badRequest().body(Map.of(
                     "error", "invalid_request",
-                    "message", "pricePerMillion（非负）与 validFrom 必填"));
+                    "message", "pricePerUnit（非负）与 validFrom 必填"));
         }
         String modelId = request.modelId() == null ? "" : request.modelId().trim();
         if (!modelId.isEmpty() && !MODEL_ID_PATTERN.matcher(modelId).matches()) {
@@ -89,25 +89,29 @@ public class BillingAdminController {
                     "error", "invalid_request", "message", "modelId 含非法字符"));
         }
         try {
-            prices.write(tenantId, modelId, parsed, request.pricePerMillion(), request.validFrom());
+            prices.write(tenantId, modelId, parsed, request.pricePerUnit(), request.validFrom());
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest().body(Map.of("error", "invalid_request", "message", e.getMessage()));
         }
-        emitAudit(AUDIT_PRICE_CHANGE, tenantId, Map.of(
-                "tenantId", tenantId, "modelId", modelId, "tokenClass", parsed.name(),
-                "pricePerMillion", request.pricePerMillion(), "validFrom", request.validFrom()));
-        return ResponseEntity.ok(Map.of(
-                "tenantId", tenantId, "modelId", modelId, "tokenClass", parsed.name(),
-                "pricePerMillion", request.pricePerMillion(), "validFrom", request.validFrom()));
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("tenantId", tenantId);
+        response.put("modelId", modelId);
+        response.put("priceMetric", parsed.name());
+        response.put("unitSize", parsed.unitSize());
+        response.put("unitLabel", parsed.unitLabel());
+        response.put("pricePerUnit", request.pricePerUnit());
+        response.put("validFrom", request.validFrom());
+        emitAudit(AUDIT_PRICE_CHANGE, tenantId, response);
+        return ResponseEntity.ok(response);
     }
 
-    /** 列出价目历史；modelId / tokenClass 均可选过滤。 */
+    /** 列出价目历史；modelId / priceMetric 均可选过滤。 */
     @GetMapping("/prices/{tenantId}")
-    public List<TokenPrice> listPrices(@PathVariable String tenantId,
+    public List<PriceVersion> listPrices(@PathVariable String tenantId,
             @RequestParam(required = false) String modelId,
-            @RequestParam(required = false) String tokenClass) {
-        TokenClass parsed = tokenClass == null || tokenClass.isBlank()
-                ? null : TokenClass.valueOf(tokenClass.trim().toUpperCase(java.util.Locale.ROOT));
+            @RequestParam(required = false) String priceMetric) {
+        PriceMetric parsed = priceMetric == null || priceMetric.isBlank()
+                ? null : PriceMetric.valueOf(priceMetric.trim().toUpperCase(java.util.Locale.ROOT));
         String model = modelId == null ? null : modelId.trim();
         return prices.history(tenantId, model, parsed);
     }
@@ -151,13 +155,25 @@ public class BillingAdminController {
     public ResponseEntity<Object> queryUsage(@PathVariable String tenantId,
             @RequestParam(required = false, defaultValue = "") String orgId,
             @RequestParam(required = false, defaultValue = "") String modelId,
+            @RequestParam(required = false, defaultValue = "") String sceneCode,
+            @RequestParam(required = false, defaultValue = "") String costBearerType,
+            @RequestParam(required = false, defaultValue = "") String costBearerId,
+            @RequestParam(required = false, defaultValue = "") String chargeMode,
             @RequestParam String from,
             @RequestParam String to) {
         if (from.isBlank() || to.isBlank() || from.compareTo(to) >= 0) {
             return ResponseEntity.badRequest().body(Map.of("error", "invalid_request",
                     "message", "账期 from 须早于 to（定宽 ISO-8601）"));
         }
-        List<UsageRecord> rows = ledger.query(tenantId, orgId, modelId.trim(), from, to);
+        boolean hasNewFilters = !sceneCode.isBlank() || !costBearerType.isBlank()
+                || !costBearerId.isBlank() || !chargeMode.isBlank();
+        List<UsageRecord> rows = hasNewFilters
+                ? ledger.query(io.yunxi.app.billing.UsageQueryFilter
+                        .forTenant(tenantId, orgId, "", from, to)
+                        .withModelId(modelId.trim())
+                        .withChargeMode(chargeMode.trim())
+                        .withDimensions(sceneCode.trim(), costBearerType.trim(), costBearerId.trim()))
+                : ledger.query(tenantId, orgId, modelId.trim(), from, to);
         return ResponseEntity.ok(rows);
     }
 

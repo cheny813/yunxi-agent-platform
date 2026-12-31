@@ -47,9 +47,11 @@ public class BillService {
             return existing; // 幂等：同账期 + scope 已存在，直接返回既有快照。
         }
 
-        List<io.yunxi.definition.UsageRecord> usages = ledger.query(tenantId, scopeOrg, "", from, to);
+        List<io.yunxi.definition.UsageRecord> usages = ledger.query(
+                UsageQueryFilter.forTenant(tenantId, scopeOrg, "", from, to)
+                        .withChargeMode(io.yunxi.definition.ChargeMode.CUSTOMER_BILLABLE.name()));
         Bill computed = BillingCalculator.build(tenantId, scopeOrg, from, to, usages,
-                (t, modelId, tokenClass, occurredAt) -> prices.resolve(t, modelId, tokenClass, occurredAt));
+                (t, modelId, priceMetric, occurredAt) -> prices.resolve(t, modelId, priceMetric, occurredAt));
         return store.createBillIfAbsent(computed, UsageLedgerStore.fixedWidth(Instant.now()));
     }
 

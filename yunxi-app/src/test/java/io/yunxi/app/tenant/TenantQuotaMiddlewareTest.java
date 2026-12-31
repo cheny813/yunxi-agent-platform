@@ -381,6 +381,19 @@ class TenantQuotaMiddlewareTest {
     }
 
     @Test
+    void zeroTokenCall_stillSettlesCallBasedCost() {
+        // 按次计价时零 token 调用仍有金额（4 元/千次 = 4000 微元），不能因 token 增量为 0 跳过结算；
+        // 默认预留 1_000_000 微元，结算差额 4_000 − 1_000_000 = −996_000。
+        tenantQuota(new TenantQuotaConfig("t1", null, null, null, null, 600_000L, null));
+        TenantContext.set("t1", io.yunxi.definition.TenantStatus.ACTIVE);
+        TenantQuotaMiddleware m = costMiddleware(500_000L, null);
+        when(priceService.resolveCostMicros(eq("t1"), any(), eq(0L), eq(0L), any())).thenReturn(4_000L);
+        ModelCallEndEvent end = new ModelCallEndEvent("r0", new ChatUsage(0, 0, 0.0));
+        assertThat(run(m, Flux.just(end))).hasSize(1);
+        verify(redis, atLeast(1)).execute(any(), anyList(), eq("-996000"));
+    }
+
+    @Test
     void multipleModelCalls_accumulateThenSettleOnce() {
         // 单次 Agent 调用的多个模型调用事件：金额累计后统一结算一次（两个事件 10_976 + 6_880 微元）。
         tenantQuota(new TenantQuotaConfig("t1", null, null, null, null, 600_000L, null));

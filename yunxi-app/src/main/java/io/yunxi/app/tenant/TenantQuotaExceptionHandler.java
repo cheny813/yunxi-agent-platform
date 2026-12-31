@@ -38,4 +38,18 @@ public class TenantQuotaExceptionHandler {
         }
         return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).body(body);
     }
+
+    /** 直调场景/预算桶超限统一映射 429，错误码 ai_budget_exceeded 供调用方与 AI 诊断规则识别。 */
+    @ExceptionHandler(io.yunxi.app.billing.AiBudgetExceededException.class)
+    public ResponseEntity<Map<String, Object>> handleAiBudgetExceeded(
+            io.yunxi.app.billing.AiBudgetExceededException e) {
+        log.warn("[AiBudget] 预算超限：key={} type={} limit={}", e.budgetKey(), e.limitType(), e.limit());
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("code", "ai_budget_exceeded");
+        body.put("budgetKey", e.budgetKey());
+        body.put("limitType", e.limitType());
+        body.put("limit", e.limit());
+        body.put("message", e.getMessage() == null ? "budget exceeded" : e.getMessage());
+        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).body(body);
+    }
 }

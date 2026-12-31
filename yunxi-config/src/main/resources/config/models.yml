@@ -39,7 +39,8 @@ yunxi:
         api-key-env: OPENAI_API_KEY
         base-url-env: OPENAI_BASE_URL
         type: llm
-      # 多模态（图文 + 视频）对话模型：图片 / 视频请求的自动选型分支（键含点号，须括号记法，见上）。
+      # 多模态（图文 + 视频）对话模型：图片 / 视频请求的自动选型主分支，具备 vision/video/fast。
+      # 已实测支持「图片 + 目标菜名 → MATCH/MISMATCH」闭集判定（香菇油菜图 MATCH、麻婆豆腐 MISMATCH）。
       "[qwen3.8-omni-flash]":
         provider: openai
         model: qwen3.8-omni-flash
@@ -49,6 +50,17 @@ yunxi:
         cost-tier: standard
         strengths: [vision, video, fast]
         context-window: 131072
+      # 多模态视觉备选模型：仅图文（无视频），供自动选型池冗余与主模型不可用时人工切换。
+      # 已实测闭集判定结果与 qwen3.8-omni-flash 一致。
+      qwen3-vl-plus:
+        provider: openai
+        model: qwen3-vl-plus
+        api-key-env: DASHSCOPE_API_KEY
+        base-url-env: OPENAI_BASE_URL
+        type: llm
+        cost-tier: standard
+        strengths: [vision]
+        context-window: 32768
       # 多模态翻译（图文 + 多语）对话模型：多语言输入的自动选型分支。
       qwen-mt-uni:
         provider: openai

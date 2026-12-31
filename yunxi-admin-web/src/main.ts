@@ -5,5 +5,8 @@ import 'element-plus/dist/index.css'
 import './styles/theme.css'
 import App from './App.vue'
 import { router } from './router'
+import { initAdminTelemetry } from './monitoring/telemetry'
 
-createApp(App).use(ElementPlus, { locale: zhCn }).use(router).mount('#app')
+const app = createApp(App)
+initAdminTelemetry(app)
+app.use(ElementPlus, { locale: zhCn }).use(router).mount('#app')

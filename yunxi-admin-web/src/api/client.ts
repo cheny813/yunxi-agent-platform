@@ -6,12 +6,15 @@ import type {
   AdminUserView,
   Bill,
   OrgQuotaConfig,
-  TokenClass,
-  TokenPrice,
+  PriceMetric,
+  PriceVersion,
   UsageRecord,
   AgentRuleView,
   Application,
+  ApplicationApprovalResult,
   ApplicationCredential,
+  ApplicationRegistrationRequest,
+  ClaimTokenResult,
   CredentialCreateResult,
   CustomAgentVersionView,
   CustomAgentView,
@@ -50,6 +53,11 @@ import type {
   TenantRecord,
   TenantStatus,
   TenantQuotaConfig,
+  TraceDiagnosisResult,
+  DiagnosisProblemPage,
+  AiBudgetConfig,
+  AiScenePolicy,
+  AiCostSummary,
   TraceRecord,
   TraceReplayEvent,
   TraceReplayResult,
@@ -63,10 +71,22 @@ export class ApiError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    readonly traceId: string | null = null,
   ) {
     super(message)
     this.name = 'ApiError'
   }
+}
+
+function extractResponseTraceId(response: Response): string | null {
+  const direct = response.headers.get('x-yunxi-trace-id')
+  if (direct && direct.trim()) return direct.trim()
+  const tp = response.headers.get('traceparent')
+  if (tp) {
+    const parts = tp.split('-')
+    if (parts.length >= 4 && parts[1].length === 32) return parts[1]
+  }
+  return null
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -94,7 +114,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     if (response.status === 401 && typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('yunxi-admin-unauthorized'))
     }
-    throw new ApiError(response.status, `${response.status} ${detail}`.trim())
+    throw new ApiError(response.status, `${response.status} ${detail}`.trim(), extractResponseTraceId(response))
   }
   if (response.status === 204) {
     return undefined as T
@@ -125,7 +145,7 @@ async function requestText(path: string, init?: RequestInit): Promise<string> {
     if (response.status === 401 && typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('yunxi-admin-unauthorized'))
     }
-    throw new ApiError(response.status, `${response.status} ${detail}`.trim())
+    throw new ApiError(response.status, `${response.status} ${detail}`.trim(), extractResponseTraceId(response))
   }
   return response.text()
 }
@@ -168,6 +188,27 @@ export const adminApi = {
       request<Application>(`/v1/admin/applications/${enc(appId)}/status`, {
         method: 'PATCH',
         body: JSON.stringify({ status }),
+      }),
+  },
+
+  applicationRequests: {
+    list: () => request<ApplicationRegistrationRequest[]>('/v1/admin/application-requests'),
+    approve: (
+      requestId: string,
+      dto: { tenantId: string; newTenantDisplayName?: string; endUserAssertionEnabled?: boolean },
+    ) =>
+      request<ApplicationApprovalResult>(
+        `/v1/admin/application-requests/${enc(requestId)}/approve`,
+        { method: 'POST', body: JSON.stringify(dto) },
+      ),
+    reject: (requestId: string, reason: string) =>
+      request<ApplicationRegistrationRequest>(
+        `/v1/admin/application-requests/${enc(requestId)}/reject`,
+        { method: 'POST', body: JSON.stringify({ reason }) },
+      ),
+    reissueClaim: (requestId: string) =>
+      request<ClaimTokenResult>(`/v1/admin/application-requests/${enc(requestId)}/reissue-claim`, {
+        method: 'POST',
       }),
   },
 
@@ -271,6 +312,8 @@ export const adminApi = {
       to?: string
       offset?: number
       limit?: number
+      status?: string
+      hasErrorOnly?: boolean
     }) => {
       const qs = new URLSearchParams()
       qs.set('tenantId', params.tenantId)
@@ -280,14 +323,39 @@ export const adminApi = {
       if (params.to) qs.set('to', params.to)
       if (params.offset !== undefined) qs.set('offset', String(params.offset))
       if (params.limit !== undefined) qs.set('limit', String(params.limit))
+      if (params.status) qs.set('status', params.status)
+      if (params.hasErrorOnly) qs.set('hasErrorOnly', 'true')
       return request<TraceSummary[]>(`/v1/admin/traces?${qs.toString()}`)
     },
     get: (traceId: string, tenantId: string) =>
       request<TraceRecord>(`/v1/admin/traces/${enc(traceId)}?tenantId=${enc(tenantId)}`),
+    diagnose: (traceId: string, tenantId: string, forceRefresh = false) =>
+      request<TraceDiagnosisResult>(
+        `/v1/admin/traces/${enc(traceId)}/diagnosis?tenantId=${enc(tenantId)}&forceRefresh=${forceRefresh}`,
+        { method: 'POST' },
+      ),
     replay: (traceId: string, tenantId: string) =>
       requestText(`/v1/admin/traces/${enc(traceId)}/replay?tenantId=${enc(tenantId)}`).then(
         parseTraceReplaySse,
       ),
+  },
+
+  diagnostics: {
+    problems: (params: {
+      tenantId: string
+      status?: string
+      hasErrorOnly?: boolean
+      offset?: number
+      limit?: number
+    }) => {
+      const qs = new URLSearchParams()
+      qs.set('tenantId', params.tenantId)
+      if (params.status) qs.set('status', params.status)
+      if (params.hasErrorOnly) qs.set('hasErrorOnly', 'true')
+      qs.set('offset', String(params.offset ?? 0))
+      qs.set('limit', String(params.limit ?? 50))
+      return request<DiagnosisProblemPage>(`/v1/admin/diagnostics/problems?${qs.toString()}`)
+    },
   },
 
   /** 平台管理员账号：修改口令（成功后旧口令立即失效，须同步更新本地会话凭据）。 */
@@ -375,19 +443,19 @@ export const adminApi = {
   billing: {
     putPrice: (
       tenantId: string,
-      tokenClass: TokenClass,
-      dto: { modelId?: string; pricePerMillion: number; validFrom: string },
+      priceMetric: PriceMetric,
+      dto: { modelId?: string; pricePerUnit: number; validFrom: string },
     ) =>
-      request<TokenPrice>(`/v1/admin/prices/${enc(tenantId)}/${enc(tokenClass)}`, {
+      request<PriceVersion>(`/v1/admin/prices/${enc(tenantId)}/${enc(priceMetric)}`, {
         method: 'PUT',
         body: JSON.stringify(dto),
       }),
-    listPrices: (tenantId: string, tokenClass?: TokenClass, modelId?: string) => {
+    listPrices: (tenantId: string, priceMetric?: PriceMetric, modelId?: string) => {
       const qs = new URLSearchParams()
       if (modelId) qs.set('modelId', modelId)
-      if (tokenClass) qs.set('tokenClass', tokenClass)
+      if (priceMetric) qs.set('priceMetric', priceMetric)
       const query = qs.toString()
-      return request<TokenPrice[]>(`/v1/admin/prices/${enc(tenantId)}${query ? `?${query}` : ''}`)
+      return request<PriceVersion[]>(`/v1/admin/prices/${enc(tenantId)}${query ? `?${query}` : ''}`)
     },
     generateBill: (tenantId: string, params: { orgId?: string; from: string; to: string }) => {
       const qs = new URLSearchParams()
@@ -406,15 +474,69 @@ export const adminApi = {
       request<Bill>(`/v1/admin/bills/${enc(tenantId)}/${billId}`),
     queryUsage: (
       tenantId: string,
-      params: { orgId?: string; modelId?: string; from: string; to: string },
+      params: {
+        orgId?: string
+        modelId?: string
+        sceneCode?: string
+        costBearerType?: string
+        costBearerId?: string
+        chargeMode?: string
+        from: string
+        to: string
+      },
     ) => {
       const qs = new URLSearchParams()
       if (params.orgId) qs.set('orgId', params.orgId)
       if (params.modelId) qs.set('modelId', params.modelId)
+      if (params.sceneCode) qs.set('sceneCode', params.sceneCode)
+      if (params.costBearerType) qs.set('costBearerType', params.costBearerType)
+      if (params.costBearerId) qs.set('costBearerId', params.costBearerId)
+      if (params.chargeMode) qs.set('chargeMode', params.chargeMode)
       qs.set('from', params.from)
       qs.set('to', params.to)
       return request<UsageRecord[]>(`/v1/admin/usage/${enc(tenantId)}?${qs.toString()}`)
     },
+  },
+
+  aiCost: {
+    summary: (params: {
+      tenantId?: string
+      sceneCode?: string
+      costBearerType?: string
+      costBearerId?: string
+      from: string
+      to: string
+    }) => {
+      const qs = new URLSearchParams()
+      if (params.tenantId) qs.set('tenantId', params.tenantId)
+      if (params.sceneCode) qs.set('sceneCode', params.sceneCode)
+      if (params.costBearerType) qs.set('costBearerType', params.costBearerType)
+      if (params.costBearerId) qs.set('costBearerId', params.costBearerId)
+      qs.set('from', params.from)
+      qs.set('to', params.to)
+      return request<AiCostSummary>(`/v1/admin/ai-cost/summary?${qs.toString()}`)
+    },
+    listBudgets: (sceneCode?: string) => {
+      const qs = new URLSearchParams()
+      if (sceneCode) qs.set('sceneCode', sceneCode)
+      const suffix = qs.toString() ? `?${qs.toString()}` : ''
+      return request<AiBudgetConfig[]>(`/v1/admin/ai-budgets${suffix}`)
+    },
+    putBudget: (config: AiBudgetConfig) =>
+      request<AiBudgetConfig>('/v1/admin/ai-budgets', {
+        method: 'PUT',
+        body: JSON.stringify(config),
+      }),
+    deleteBudget: (budgetKey: string) =>
+      request<void>(`/v1/admin/ai-budgets/${enc(budgetKey)}`, { method: 'DELETE' }),
+    listScenePolicies: () => request<AiScenePolicy[]>('/v1/admin/ai-scene-policies'),
+    putScenePolicy: (policy: AiScenePolicy) =>
+      request<AiScenePolicy>('/v1/admin/ai-scene-policies', {
+        method: 'PUT',
+        body: JSON.stringify(policy),
+      }),
+    deleteScenePolicy: (sceneCode: string) =>
+      request<void>(`/v1/admin/ai-scene-policies/${enc(sceneCode)}`, { method: 'DELETE' }),
   },
 
   /** 调用身份候选与机构目录：候选来自观测表（自报名叠加目录权威名），目录为管理端权威元数据。 */

@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="io.yunxi.app.diagnosis.DiagnosisStoreMapper">
+
+    <!-- ${table} 由构造时白名单校验的固定表名传入；其余参数全部 #{} 预编译绑定。 -->
+    <resultMap id="DiagnosisStoreRowMap" type="io.yunxi.app.diagnosis.DiagnosisStoreRow">
+        <constructor>
+            <arg column="trace_id" javaType="string"/>
+            <arg column="tenant_id" javaType="string"/>
+            <arg column="mode" javaType="string"/>
+            <arg column="result_json" javaType="string"/>
+            <arg column="model_id" javaType="string"/>
+            <arg column="input_tokens" javaType="_long"/>
+            <arg column="output_tokens" javaType="_long"/>
+            <arg column="cost_micros" javaType="_long"/>
+            <arg column="trace_hash" javaType="string"/>
+            <arg column="operator" javaType="string"/>
+            <arg column="created_at" javaType="string"/>
+        </constructor>
+    </resultMap>
+
+    <sql id="Columns">
+        trace_id, tenant_id, mode, result_json, model_id, input_tokens, output_tokens,
+        cost_micros, trace_hash, operator, created_at
+    </sql>
+
+    <insert id="insert">
+        INSERT INTO ${table} (trace_id, tenant_id, mode, result_json, model_id, input_tokens, output_tokens,
+                              cost_micros, trace_hash, operator, created_at)
+        VALUES (#{row.traceId}, #{row.tenantId}, #{row.mode}, #{row.resultJson}, #{row.modelId},
+                #{row.inputTokens}, #{row.outputTokens}, #{row.costMicros}, #{row.traceHash},
+                #{row.operator}, #{row.createdAt})
+    </insert>
+
+    <delete id="deleteById">
+        DELETE FROM ${table}
+        WHERE trace_id = #{traceId} AND tenant_id = #{tenantId}
+    </delete>
+
+    <select id="findById" resultMap="DiagnosisStoreRowMap">
+        SELECT <include refid="Columns"/>
+        FROM ${table}
+        WHERE trace_id = #{traceId} AND tenant_id = #{tenantId}
+    </select>
+
+    <select id="findByTraceIds" resultMap="DiagnosisStoreRowMap">
+        SELECT <include refid="Columns"/>
+        FROM ${table}
+        WHERE tenant_id = #{tenantId}
+          AND trace_id IN
+          <foreach collection="traceIds" item="traceId" open="(" separator="," close=")">#{traceId}</foreach>
+        ORDER BY created_at DESC
+    </select>
+
+</mapper>

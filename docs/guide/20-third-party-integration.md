@@ -177,3 +177,46 @@ curl -u admin:<口令> -X DELETE \
 第三方的机构与展示名属于**自报、未验签**信息，与签名的身份断言严格隔离：BFF 从自己的进程配置读取 `YUNXI_BFF_REPORTED_ORG_ID` / `YUNXI_BFF_REPORTED_ORG_NAME` / `YUNXI_BFF_REPORTED_USER_NAME`，按 form-urlencoded 编码后注入 `X-Yunxi-Reported-Org` / `X-Yunxi-Reported-Org-Name` / `X-Yunxi-Reported-User-Name` 三个头（HTTP 头只承载 ASCII，中文展示名须编码，平台入口解码）。浏览器自带的同名头会被 BFF 剥离，无法伪造观测数据。这三个值**不进入** `X-Yunxi-End-User` 签名串，也不参与身份判定、租户隔离、配额桶键或账本归因；验签 org 为空时自报 org 仅作为观测行的机构 ID。
 
 机构层级与权威显示名由管理端「机构目录」维护（`yunxi_org_directory`，按 `parentOrgId` 成树，可设机构性质 `nature` 作展示分组）。候选展示名按「目录权威名 > 第三方自报名 > 原始 ID」叠加并标注来源；toC 产品可不使用机构层，用户直接挂租户。相关管理端点见 API 参考的身份候选与机构目录一节。部署时需执行 `deploy/infra/init/identity-catalog-schema.sql`（docker compose 首次初始化自动挂载为 `08-*`）。
+
+## 20.8 自助申请与审批发证
+
+除管理员手工注册外，第三方应用可经开放 API 自助申请接入，由平台管理员审批确定租户，应用系统再自动领取密钥。管理面 `/v1/admin/**` 权限不变，开放面只含申请与领证两个端点，不含任何管理员能力。
+
+**第一步：应用系统提交申请（匿名）**
+
+```bash
+curl -X POST http://localhost:40001/v1/public/application-requests \
+  -H 'Content-Type: application/json' \
+  -d '{"appId":"partner-crm","displayName":"CRM 接入","contact":"ops@partner.example","purpose":"对话集成"}'
+# {"requestId":"req-...","status":"PENDING"}
+```
+
+响应只返回申请单号与 `PENDING`，**不含密钥、领取令牌或 tenantId**；请求中的 tenantId 字段不参与身份判定。同一 `appId` 已有 `PENDING` 或 `APPROVED` 申请单时返回 409。
+
+**第二步：管理员审批（指定或新建租户）**
+
+```bash
+curl -u admin:<管理员口令> -X POST \
+  http://localhost:40001/v1/admin/application-requests/<requestId>/approve \
+  -H 'Content-Type: application/json' \
+  -d '{"tenantId":"tenant-a"}'
+# {"request":{"requestId":"...","status":"APPROVED","tenantId":"tenant-a",...},"claimToken":"..."}
+```
+
+租户尚未登记时，可同时传 `newTenantDisplayName` 由管理员在审批中一并创建；可选 `endUserAssertionEnabled` 控制终端用户断言能力。管理员拒绝调用 `POST /v1/admin/application-requests/<requestId>/reject`，申请单进入终态并记录原因。
+
+**第三步：应用系统凭一次性令牌领取密钥**
+
+```bash
+curl -X POST http://localhost:40001/v1/public/application-requests/<requestId>/claim \
+  -H 'Content-Type: application/json' \
+  -d '{"claimToken":"<审批返回的领取令牌>"}'
+# {"appId":"partner-crm","keyId":"...","secret":"..."}
+```
+
+审批只授予发证资格，凭证在领取时才生成；平台只存 `keyPrefix` + SHA-256 hash，明文 secret 仅此一次返回，应用系统应立即写入自身环境变量或密钥管理系统。领取令牌默认 10 分钟有效（`yunxi.security.claim-token-ttl-minutes` 可配），仅存 hash、单次消费、绑定该申请单；若过期或丢失，在未领证前可由管理员调用 `POST /v1/admin/application-requests/<requestId>/reissue-claim` 重签（旧令牌立即失效），已领证后不可重签，须走既有凭证轮换流程。
+
+**被拒绝后如何再次申请**：无需重启应用，也无需更换申请单 ID 的获取方式。应用系统直接用同一 `appId` 再次调用第一步的申请端点即可创建新申请单；旧 `REJECTED` 记录保留为审计历史。管理端「应用管理 → 自助接入申请」提供待审批列表、批准/拒绝与重签领取令牌操作。
+
+**部署边界**：申请与领证端点匿名可达，须由部署网关实施速率限制；同 `appId` 状态防重、请求字段校验与人工审批共同抑制滥用。租户归属、应用状态与凭证验签的真相源与手工注册路径完全相同。
+

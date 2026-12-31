@@ -19,6 +19,30 @@ export interface ApplicationCredential {
 
 export type CredentialStatus = 'ACTIVE' | 'GRACE' | 'REVOKED'
 
+/** 第三方应用自助接入申请单（独立于已注册应用，审批后才产生正式注册）。 */
+export interface ApplicationRegistrationRequest {
+  requestId: string
+  appId: string
+  displayName: string
+  contact: string
+  purpose: string
+  status: 'PENDING' | 'APPROVED' | 'REJECTED'
+  tenantId?: string | null
+  createdAt: string
+  updatedAt: string
+  decisionAt?: string | null
+  decisionReason?: string | null
+}
+
+export interface ApplicationApprovalResult {
+  request: ApplicationRegistrationRequest
+  claimToken: string
+}
+
+export interface ClaimTokenResult {
+  claimToken: string
+}
+
 export interface CredentialCreateResult {
   credential: ApplicationCredential
   plaintext: string
@@ -60,6 +84,53 @@ export interface TraceSummary {
   sessionId: string
   createdAt: string
   spanCount: number
+  status: string
+  errorCount: number
+  durationMs: number
+  rootError: string
+  entryName: string
+  source: string
+}
+
+export interface TraceSolutionItem {
+  title: string
+  detail: string
+  actionType: string
+  targetRoute: string
+  riskLevel: string
+  steps: string[]
+}
+
+export interface TraceDiagnosisResult {
+  traceId: string
+  tenantId: string
+  mode: string
+  cached: boolean
+  fallbackReason: string
+  problemLocation: string
+  summary: string
+  rootCause: string
+  confidence: number
+  evidenceSpanIds: string[]
+  ruleFindings: { code: string; finding: string; evidenceSpanIds: string[] }[]
+  solutions: TraceSolutionItem[]
+  modelId: string
+  inputTokens: number
+  outputTokens: number
+  costMicros: number
+  createdAt: string
+}
+
+export interface DiagnosisProblemItem extends TraceSummary {
+  diagnosed: boolean
+  diagnosisMode: string
+  problemLocation: string
+  diagnosedAt: string
+}
+
+export interface DiagnosisProblemPage {
+  items: DiagnosisProblemItem[]
+  count: number
 }
 
 /** 轨迹回放事件：span 按发生顺序投影，offsetNanos 是相对最早有效起始时间的偏移。 */
@@ -186,25 +257,26 @@ export interface OrgQuotaConfig {
   dailyCostLimit?: number | null
 }
 
-/** token 类别（价目按类别计价，框架事件无 model 身份）。 */
-export type TokenClass = 'INPUT' | 'OUTPUT'
+/** 计费指标（单价单位量由指标决定：每百万 token / 每千次调用）。 */
+export type PriceMetric = 'INPUT_TOKENS' | 'OUTPUT_TOKENS' | 'CALLS'
 
 /** 价目版本行（append-only，validTo 为 null 表示当前生效版本；modelId 空串 = 租户默认兜底价）。 */
-export interface TokenPrice {
+export interface PriceVersion {
   tenantId: string
   modelId: string
-  tokenClass: TokenClass
-  pricePerMillion: string
+  priceMetric: PriceMetric
+  pricePerUnit: string
   validFrom: string
   validTo?: string | null
   createdAt: string
 }
 
-/** 用量账本行（计费唯一真相源，可计费 token = input + output；modelId 为本次调用路由决策的模型）。 */
+/** 用量账本行（计费唯一真相源，一行即一次模型调用；modelId 为本次调用路由决策的模型）。 */
 export interface UsageRecord {
   tenantId: string
   appId: string
   orgId: string
+  regionId: string
   siteId: string
   userId: string
   modelId: string
@@ -214,6 +286,43 @@ export interface UsageRecord {
   occurredAt: string
   traceId: string
   replyId: string
+  actorType?: string
+  sceneCode?: string
+  costBearerType?: string
+  costBearerId?: string
+  chargeMode?: string
+}
+
+/** 场景预算配置：平台自耗内部预算桶或场景附加预算桶，金额单位为微元。 */
+export interface AiBudgetConfig {
+  budgetKey: string
+  sceneCode: string
+  costBearerType: 'TENANT' | 'ORG' | 'PLATFORM' | string
+  tenantId: string
+  costBearerId: string
+  dailyTokenLimit?: number | null
+  dailyCostLimitMicros?: number | null
+  dailyCostReserveMicros?: number | null
+}
+
+/** AI 场景归因策略覆盖。 */
+export interface AiScenePolicy {
+  sceneCode: string
+  costBearerType: string
+  chargeMode: string
+  actorType?: string | null
+}
+
+/** AI 成本汇总：客户可计费与平台自耗分列，金额单位为微元。 */
+export interface AiCostSummary {
+  customerBillableTokens: number
+  customerBillableCostMicros: number
+  platformAbsorbedTokens: number
+  platformAbsorbedCostMicros: number
+  totalTokens: number
+  unpricedRows: number
+  byScene: { sceneCode: string; totalTokens: number; amountMicros: number }[]
+  byCostBearer: { costBearerType: string; costBearerId: string; totalTokens: number; amountMicros: number }[]
 }
 
 /** 账单行（按 org/site/user/model 分组，可逐行对账）。 */
@@ -225,6 +334,7 @@ export interface BillLine {
   modelId: string
   inputTokens: number
   outputTokens: number
+  callCount: number
   amount: string
   priceVersion: string
 }
@@ -531,6 +641,8 @@ export interface BootstrapConfigView {
   /** 多租户轴是否启用。 */
   tenantEnabled: boolean
   note: string
+  /** 平台自耗与管理端自观测轨迹的运维租户 ID（旧版本后端未返回时前端回退 yunxi-platform）。 */
+  platformTenantId?: string
 }
 
 // ---- 灰度切流（durable cutover） ----

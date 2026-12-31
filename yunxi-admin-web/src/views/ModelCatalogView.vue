@@ -2,6 +2,7 @@
 import { computed, onMounted, shallowRef } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { adminApi } from '../api/client'
+import { notifyApiError } from '../utils/notifyError'
 import type { ModelCatalogView, ModelProbeResult, ModelCatalogUpsertRequest, ModelProviderWhitelistView } from '../api/types'
 
 /** 模型目录管理：目录 CRUD + 连通性测试（真实最小调用）+ 掩码展示（响应绝不含明文 key）。 */
@@ -123,7 +124,7 @@ async function onSave() {
     ElMessage.success('已保存，配置变更经失效广播热生效')
     await reload()
   } catch (cause) {
-    ElMessage.error(cause instanceof Error ? cause.message : String(cause))
+    notifyApiError(cause)
   } finally {
     saving.value = false
   }
@@ -146,7 +147,7 @@ async function onProbe() {
       provider: form.value.provider,
     })
   } catch (cause) {
-    ElMessage.error(cause instanceof Error ? cause.message : String(cause))
+    notifyApiError(cause)
   } finally {
     probing.value = false
   }

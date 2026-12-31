@@ -46,10 +46,13 @@ public class TraceQueryController {
             @RequestParam(name = "from", required = false) String from,
             @RequestParam(name = "to", required = false) String to,
             @RequestParam(name = "offset", defaultValue = "0") int offset,
-            @RequestParam(name = "limit", defaultValue = "50") int limit) {
+            @RequestParam(name = "limit", defaultValue = "50") int limit,
+            @RequestParam(name = "status", required = false, defaultValue = "") String status,
+            @RequestParam(name = "hasErrorOnly", required = false, defaultValue = "false") boolean hasErrorOnly) {
         try {
             TraceQuery query = new TraceQuery(
-                    tenantId, userId, sessionId, parseInstant(from), parseInstant(to), offset, limit);
+                    tenantId, userId, sessionId, parseInstant(from), parseInstant(to), offset, limit,
+                    status, hasErrorOnly);
             return ResponseEntity.ok(traceStore.query(query));
         } catch (IllegalArgumentException | DateTimeParseException e) {
             return ResponseEntity.badRequest().body(java.util.Map.of("error", e.getMessage()));

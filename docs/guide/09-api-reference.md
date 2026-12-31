@@ -2,6 +2,15 @@
 
 完整的 API 文档。
 
+> **第三方应用接口以自动生成文档为准**：第三方可调用端点（自助接入申请/领证、会话消息、OpenAI 兼容对话、A2A、AG-UI、MCP 只读列表）由 Controller 源码经 springdoc 自动生成 OpenAPI 规范，不含管理面端点。
+>
+> - 在线 Swagger UI：`http://localhost:40001/swagger-ui/index.html`（选择「第三方应用接口」分组）
+> - 实时规范：`GET http://localhost:40001/v3/api-docs/third-party`
+> - 导出 Markdown 与 JSON：`scripts/generate-third-party-api-docs.ps1`（或 `.sh`），产物写入 `docs/guide/third-party-api.md` 与 `docs/guide/openapi/third-party.json`，禁止手工编辑
+> - 开关：`API_DOCS_ENABLED=false` 关闭规范端点，`SWAGGER_UI_ENABLED=false` 关闭 Swagger UI
+>
+> 下文为协议概念与背景说明；具体第三方路径、字段与状态码以上述自动生成文档为准。
+
 ## API 设计原则
 
 平台对外暴露 REST 风格的 HTTP 端点：数据面以 `/api`、`/v1` 为前缀，管理面以 `/v1/admin` 为前缀，使用标准 HTTP 方法（GET/POST/PUT/DELETE）与状态码，接口按资源语义组织（会话、轨迹、MCP 服务器等）。下文按功能分组列出端点；完整契约以各模块实际 Controller 为准。
@@ -557,11 +566,11 @@ DELETE /v1/admin/orgs/{tenantId}/{orgId}
 ### 价目管理
 
 ```http
-PUT /v1/admin/prices/{tenantId}/{tokenClass}   # tokenClass = INPUT | OUTPUT
-GET /v1/admin/prices/{tenantId}?tokenClass=INPUT
+PUT /v1/admin/prices/{tenantId}/{priceMetric}   # priceMetric = INPUT_TOKENS | OUTPUT_TOKENS | CALLS
+GET /v1/admin/prices/{tenantId}?priceMetric=CALLS&modelId=dashscope:qwen-plus
 ```
 
-PUT 请求体 `{"modelId": "dashscope:qwen-plus", "pricePerMillion": 2.5, "validFrom": "2026-06-01T00:00:00Z"}`：`modelId` 为框架模型 id（provider:model，与用量账本 `model_id` / 路由决策同一命名空间），留空表示租户默认兜底价。写入即在同一事务内关闭同键（租户 × 模型 × 类别）当前生效版本（`valid_to = validFrom`）并插入新版本；`validFrom` 必须晚于该键最新版本，否则 400。历史版本永久保留，按模型 + 类别 + 生效起点排序返回。变更落管理审计 `billing.price.change`。
+PUT 请求体 `{"modelId": "dashscope:qwen-plus", "pricePerUnit": 4, "validFrom": "2026-06-01T00:00:00Z"}`：`modelId` 为框架模型 id（provider:model，与用量账本 `model_id` / 路由决策同一命名空间），留空表示租户默认兜底价。`pricePerUnit` 的单位由指标决定：`INPUT_TOKENS` / `OUTPUT_TOKENS` 为每百万 token 金额，`CALLS` 为每千次模型调用金额（如 4 表示 4 元/千次，即 0.004 元/次）；每次模型调用结束事件记 1 次调用，零 token 调用同样计入。写入即在同一事务内关闭同键（租户 × 模型 × 指标）当前生效版本（`valid_to = validFrom`）并插入新版本；`validFrom` 必须晚于该键最新版本，否则 400。历史版本永久保留，按模型 + 指标 + 生效起点排序返回。变更落管理审计 `billing.price.change`。
 
 ### 金额账单
 
@@ -571,7 +580,7 @@ GET  /v1/admin/bills/{tenantId}?orgId=
 GET  /v1/admin/bills/{tenantId}/{billId}
 ```
 
-`from` / `to` 为定宽 ISO-8601，`[from, to)` 左闭右开；`orgId` 留空表示整租户账单。生成按用量时刻解析命中价目，以 BigDecimal 计算金额并汇总为不可变快照，相同账期 + scope 重复生成返回既有账单（幂等）。`unpricedRows > 0` 表示存在未命中价目的用量行（已标记，不按 0 吞掉）。详情含逐行明细（用量、命中价目版本、金额）供对账。生成落管理审计 `billing.bill.generate`。
+`from` / `to` 为定宽 ISO-8601，`[from, to)` 左闭右开；`orgId` 留空表示整租户账单。生成按用量时刻解析命中价目，以 BigDecimal 按指标单位量计算金额并汇总为不可变快照（明细含 `inputTokens` / `outputTokens` / `callCount` 与命中价目版本），相同账期 + scope 重复生成返回既有账单（幂等）。`unpricedRows > 0` 表示存在未命中价目的用量行（已标记，不按 0 吞掉）。详情含逐行明细供对账。生成落管理审计 `billing.bill.generate`。
 
 ### 用量对账
 

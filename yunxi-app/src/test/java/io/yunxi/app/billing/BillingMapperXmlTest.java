@@ -26,7 +26,7 @@ class BillingMapperXmlTest {
 
         String ns = "io.yunxi.app.billing.BillingMapper.";
         for (String statement : new String[] {
-                "appendUsage", "queryUsage", "insertPrice", "closeOpenPrice", "listPrices",
+                "appendUsage", "queryUsage", "queryUsageForSummary", "findLedgerByTraceId", "insertPrice", "closeOpenPrice", "listPrices",
                 "insertBill", "insertBillLine", "findBill", "findBillById", "listBills", "listBillLines"}) {
             assertThat(configuration.hasStatement(ns + statement))
                     .as("XML mapper 必须声明 statement %s，否则落库/查询期抛 Invalid bound statement", statement)

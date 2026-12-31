@@ -28,6 +28,22 @@ public interface ConfigCenterMapper {
                        @Param("payload") String payload,
                        @Param("updatedAt") String updatedAt);
 
+    /** 仅当既有申请单状态等于期望状态时原子替换（防并发重复审批）。 */
+    int upsertRequestIfStatus(@Param("table") String table,
+                              @Param("kind") String kind,
+                              @Param("itemId") String itemId,
+                              @Param("payload") String payload,
+                              @Param("updatedAt") String updatedAt,
+                              @Param("expectedStatus") String expectedStatus);
+
+    /** 仅当领取令牌未消费且 hash 匹配时原子标记消费（防并发重复领取）。 */
+    int consumeClaimTokenIfUnused(@Param("table") String table,
+                                  @Param("kind") String kind,
+                                  @Param("itemId") String itemId,
+                                  @Param("payload") String payload,
+                                  @Param("updatedAt") String updatedAt,
+                                  @Param("tokenHash") String tokenHash);
+
     /** 删除单条。 */
     int delete(@Param("table") String table,
                @Param("kind") String kind,

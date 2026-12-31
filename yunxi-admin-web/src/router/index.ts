@@ -112,6 +112,11 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '轨迹查询' },
   },
   {
+    path: '/diagnostics',
+    component: () => import('../views/DiagnosticsView.vue'),
+    meta: { title: '智能排障' },
+  },
+  {
     path: '/metrics',
     component: () => import('../views/MetricsView.vue'),
     meta: { title: '运行指标' },

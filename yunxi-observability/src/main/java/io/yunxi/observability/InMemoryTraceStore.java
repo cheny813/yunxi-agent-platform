@@ -77,9 +77,7 @@ public class InMemoryTraceStore implements TraceStore {
                 })
                 .skip(query.offset())
                 .limit(query.limit())
-                .map(record -> new TraceSummary(record.traceId(), record.userId(), record.tenantId(),
-                        record.sessionId(), record.createdAt(),
-                        record.spans() == null ? 0 : record.spans().size()))
+                .map(TraceSummaryProjector::toSummary)
                 .toList();
     }
 

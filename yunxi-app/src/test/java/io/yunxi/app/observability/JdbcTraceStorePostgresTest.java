@@ -48,6 +48,12 @@ class JdbcTraceStorePostgresTest {
                     + "created_at VARCHAR(40) NOT NULL, "
                     + "spans_json TEXT NOT NULL, "
                     + "span_count INT NOT NULL, "
+                    + "status VARCHAR(16) NOT NULL DEFAULT 'OK', "
+                    + "error_count INT NOT NULL DEFAULT 0, "
+                    + "duration_ms BIGINT NOT NULL DEFAULT 0, "
+                    + "root_error VARCHAR(500) NOT NULL DEFAULT '', "
+                    + "entry_name VARCHAR(255) NOT NULL DEFAULT '', "
+                    + "source VARCHAR(32) NOT NULL DEFAULT 'agent', "
                     + "PRIMARY KEY (trace_id))");
             statement.execute("CREATE INDEX idx_trace_test_tenant_created ON yunxi_trace_test (tenant_id, created_at)");
             statement.execute("CREATE INDEX idx_trace_test_tenant_session ON yunxi_trace_test (tenant_id, session_id)");

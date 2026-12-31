@@ -67,6 +67,7 @@ export const menuGroups: AdminMenuGroup[] = [
     items: [
       { path: '/audit', label: '管理审计', icon: icons.clipboard },
       { path: '/traces', label: '轨迹查询', icon: icons.activity },
+      { path: '/diagnostics', label: '智能排障', icon: icons.activity },
       { path: '/metrics', label: '运行指标', icon: icons.chart },
       { path: '/scheduled-runs', label: '调度执行记录', icon: icons.clock },
       { path: '/resilience', label: '韧性阈值', icon: icons.activity },

@@ -25,6 +25,8 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.web.bind.annotation.RestController;
 import reactor.core.publisher.Flux;
 
@@ -37,6 +39,7 @@ import reactor.core.publisher.Flux;
  * 中间件不触发，故该类仍保留一处 assertAllowed；servlet 同步线程以 try/finally 绑/解租户。</p>
  */
 @RestController
+@Tag(name = "A2A 协议", description = "Agent-to-Agent 协议调用与 Agent Card 发现")
 @RequestMapping("${yunxi.a2a.path-prefix:/a2a}")
 public class A2aController {
 
@@ -69,6 +72,7 @@ public class A2aController {
     }
 
     /** 按 URL 路径返回 AgentCard（OAuth/服务发现用）。 */
+    @Operation(summary = "按路径读取 Agent Card", description = "返回指定 Agent 的 A2A 能力描述卡片")
     @GetMapping("/{agentId}")
     public ResponseEntity<String> cardByUrl(
             @PathVariable String agentId,
@@ -77,6 +81,7 @@ public class A2aController {
     }
 
     /** 按 .well-known 路径返回 AgentCard（A2A 标准发现端点）。 */
+    @Operation(summary = "读取标准 Agent Card", description = "按 A2A 规范路径返回 Agent 能力描述卡片")
     @GetMapping("/{agentId}/.well-known/agent-card.json")
     public ResponseEntity<String> cardWellKnown(
             @PathVariable String agentId,
@@ -100,6 +105,7 @@ public class A2aController {
     }
 
     /** 处理 A2A JSON-RPC 请求：非流式直接回 JSON，流式以 SSE 回包；registry.get 之前做越权拦截。 */
+    @Operation(summary = "发送 A2A 消息", description = "按 A2A 协议处理 JSON-RPC 请求并返回协议响应")
     @PostMapping("/{agentId}")
     public ResponseEntity<?> handle(
             @PathVariable String agentId,

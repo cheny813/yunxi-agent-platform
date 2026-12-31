@@ -59,9 +59,43 @@ public class UsageLedgerStore {
 
     /** 按账期 + scope + 模型查询用量行；orgId/modelId 空串表示不过滤。 */
     public List<UsageRecord> query(String tenantId, String orgId, String modelId, String from, String to) {
+        return query(tenantId, orgId, "", modelId, from, to);
+    }
+
+    /** 按账期 + org/region/model scope 查询用量行；空串表示不过滤。 */
+    public List<UsageRecord> query(String tenantId, String orgId, String regionId, String modelId,
+            String from, String to) {
+        return query(UsageQueryFilter.forTenant(tenantId, orgId, regionId, from, to).withModelId(modelId));
+    }
+
+    /** 按完整过滤对象查询单个租户用量；tenantId 必填非空。 */
+    public List<UsageRecord> query(UsageQueryFilter filter) {
+        if (filter == null || filter.tenantId() == null || filter.tenantId().isBlank()) {
+            throw new IllegalArgumentException("tenantId must not be blank");
+        }
+        try (SqlSession session = sqlSessionFactory.openSession(true)) {
+            return session.getMapper(BillingMapper.class).queryUsage(usageTable, filter);
+        }
+    }
+
+    /** 成本汇总专用查询：filter.tenantId 为空时跨业务租户聚合，调用方负责权限裁决。 */
+    public List<UsageRecord> queryForSummary(UsageQueryFilter filter) {
+        UsageQueryFilter effective = filter == null
+                ? UsageQueryFilter.forTenant(null, "", "", "", "") : filter;
+        try (SqlSession session = sqlSessionFactory.openSession(true)) {
+            return session.getMapper(BillingMapper.class).queryUsageForSummary(usageTable, effective);
+        }
+    }
+
+    /** 诊断旁路只读证据：按强制 tenant_id + trace_id 返回模型与 token 投影；参数空白返回空列表。 */
+    public List<LedgerTraceUsageProjection> findByTraceId(String tenantId, String traceId, int limit) {
+        if (tenantId == null || tenantId.isBlank() || traceId == null || traceId.isBlank()) {
+            return List.of();
+        }
+        int effectiveLimit = Math.min(Math.max(limit, 1), 100);
         try (SqlSession session = sqlSessionFactory.openSession(true)) {
             return session.getMapper(BillingMapper.class)
-                    .queryUsage(usageTable, tenantId, orgId, modelId, from, to);
+                    .findLedgerByTraceId(usageTable, tenantId.trim(), traceId.trim(), effectiveLimit);
         }
     }
 

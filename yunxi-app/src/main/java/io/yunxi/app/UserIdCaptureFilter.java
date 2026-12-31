@@ -111,10 +111,11 @@ public class UserIdCaptureFilter implements jakarta.servlet.Filter {
                 }
                 InvocationContext attached = new InvocationContext(
                         call.tenantId(), null, call.userId(), call.appId(), traceId(request),
-                        InvocationContext.claimsWithReported(call.orgId(), call.siteId(),
+                        withOtelParentClaim(InvocationContext.claimsWithReported(call.orgId(),
+                                request.getHeader("X-Yunxi-Region"), call.siteId(),
                                 decodeReported(request.getHeader(REPORTED_ORG_HEADER)),
                                 decodeReported(request.getHeader(REPORTED_ORG_NAME_HEADER)),
-                                decodeReported(request.getHeader(REPORTED_USER_NAME_HEADER))));
+                                decodeReported(request.getHeader(REPORTED_USER_NAME_HEADER))), request));
                 InvocationContext.attach(attached);
                 request.setAttribute(INVOCATION_ATTR, AguiIdentitySnapshot.serialize(attached));
                 // 验签后的 tenant / user / app / org / site 必须覆盖入站裸头：下游只信包装后的头，
@@ -132,11 +133,12 @@ public class UserIdCaptureFilter implements jakarta.servlet.Filter {
                 InvocationContext attached = new InvocationContext(
                         request.getHeader("X-Tenant-Id"), null, userId,
                         request.getHeader("X-Yunxi-App-Id"), traceId(request),
-                        InvocationContext.claimsWithReported(
-                                request.getHeader("X-Yunxi-Org"), request.getHeader("X-Yunxi-Site"),
+                        withOtelParentClaim(InvocationContext.claimsWithReported(
+                                request.getHeader("X-Yunxi-Org"), request.getHeader("X-Yunxi-Region"),
+                                request.getHeader("X-Yunxi-Site"),
                                 decodeReported(request.getHeader(REPORTED_ORG_HEADER)),
                                 decodeReported(request.getHeader(REPORTED_ORG_NAME_HEADER)),
-                                decodeReported(request.getHeader(REPORTED_USER_NAME_HEADER))));
+                                decodeReported(request.getHeader(REPORTED_USER_NAME_HEADER))), request));
                 InvocationContext.attach(attached);
                 request.setAttribute(INVOCATION_ATTR, AguiIdentitySnapshot.serialize(attached));
             }
@@ -171,13 +173,31 @@ public class UserIdCaptureFilter implements jakarta.servlet.Filter {
                 && !(authentication instanceof org.springframework.security.authentication.AnonymousAuthenticationToken);
     }
 
-    /** 从 W3C traceparent 提取 32 位 trace-id；缺失返回 null（不自建 trace，尊重上游采样）。 */
+    /** 优先取 HTTP 追踪边界已核验写入的 OTel traceId，缺失再回退上游 traceparent。 */
     private static String traceId(HttpServletRequest request) {
+        Object traced = request.getAttribute(
+                io.yunxi.app.observability.HttpTraceContextFilter.TRACE_ID_ATTR);
+        if (traced instanceof String value && !value.isBlank()) {
+            return value;
+        }
         String traceparent = request.getHeader("traceparent");
         if (traceparent != null && traceparent.length() >= 35) {
             return traceparent.substring(3, 35);
         }
         return null;
+    }
+
+    /** 把服务端生成的完整 HTTP server span traceparent 写入内部 claim，随身份快照跨线程传播。 */
+    private static Map<String, String> withOtelParentClaim(Map<String, String> baseClaims,
+            HttpServletRequest request) {
+        Object raw = request.getAttribute(
+                io.yunxi.app.observability.HttpTraceContextFilter.PARENT_TRACEPARENT_ATTR);
+        if (!(raw instanceof String parentTp) || parentTp.isBlank()) {
+            return baseClaims;
+        }
+        Map<String, String> merged = new HashMap<>(baseClaims);
+        merged.put(InvocationContext.CLAIM_OTEL_TRACEPARENT, parentTp);
+        return Map.copyOf(merged);
     }
 
     /** 把请求头降级为单值 Map，供身份 SPI（接收 Map<String,String>）解析；包内与 Bearer 认证过滤器共用。 */

@@ -42,6 +42,8 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
@@ -70,6 +72,7 @@ import reactor.core.publisher.Mono;
  * 再交由 TenantAccessMiddleware 做纵深兜底；buildCommand 在 agentLookup 解析前也预校验一次。</p>
  */
 @RestController
+@Tag(name = "OpenAI 兼容对话", description = "OpenAI Chat Completions 协议兼容入口，支持同步与 SSE 流式")
 public class YunxiChatCompletionsController extends ChatCompletionsController {
 
     /** OpenAI 兼容入口路径（可通过 agentscope.chat-completions.base-path 覆盖）。 */
@@ -130,6 +133,7 @@ public class YunxiChatCompletionsController extends ChatCompletionsController {
     }
 
     /** 非流式入口：把请求翻译为 AgentCommand，经执行门面取终态结果并构建 OpenAI 响应（异常转错误响应）。 */
+    @Operation(summary = "发起对话（OpenAI 兼容）", description = "OpenAI Chat Completions 协议兼容入口，model 字段填 agentId")
     @PostMapping(value = BASE_PATH, consumes = MediaType.APPLICATION_JSON_VALUE)
     @Override
     public Object createCompletion(@Valid @RequestBody ChatCompletionsRequest request) {
@@ -167,6 +171,7 @@ public class YunxiChatCompletionsController extends ChatCompletionsController {
                         });
     }
 
+    @Operation(summary = "发起流式对话（OpenAI 兼容）", description = "SSE 流式返回 OpenAI chunk，以 [DONE] 收尾")
     @PostMapping(value = BASE_PATH, consumes = MediaType.APPLICATION_JSON_VALUE,
             produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     /** 流式入口：把请求翻译为命令，经执行门面产出事件流经映射器转 chunk，封装为 SSE 并以 [DONE] 收尾。 */

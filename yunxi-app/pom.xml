@@ -72,6 +72,11 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-actuator</artifactId>
         </dependency>
+        <!-- 第三方应用接口文档自动生成：OpenAPI JSON + Swagger UI，分组只暴露第三方可调用端点。 -->
+        <dependency>
+            <groupId>org.springdoc</groupId>
+            <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
+        </dependency>
         <!-- OpenTelemetry SDK：构建应用自有 SdkTracerProvider（SpanProcessor 桥接轨迹存储），
              经框架原生 OtelTracingMiddleware(OpenTelemetry) 构造器注入，不注册全局单例。 -->
         <dependency>

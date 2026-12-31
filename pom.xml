@@ -31,6 +31,8 @@
         <a2ui4j.version>1.0.0-SNAPSHOT</a2ui4j.version>
         <!-- S3 兼容对象存储 SDK：华为 OBS / RustFS / MinIO / 腾讯 COS 共用；全仓唯一声明。 -->
         <aws-sdk.version>2.21.0</aws-sdk.version>
+        <!-- OpenAPI 文档生成：与 Spring Boot 4.2 / Jackson 3 兼容的 springdoc 3.x。 -->
+        <springdoc.version>3.3.0</springdoc.version>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     </properties>
 
@@ -116,6 +118,10 @@
              版本显式锁定（Spring Boot 4.2.x 不管理 mybatis 版本）；只引核心，不引 starter——
              各 DAO 复用各自既有 DataSource，保持数据源拓扑不变。 -->
         <dependency><groupId>org.mybatis</groupId><artifactId>mybatis</artifactId><version>3.5.19</version></dependency>
+        <!-- OpenAPI 文档自动生成：版本在根 pom 唯一声明，仅 yunxi-app 引入 starter。 -->
+        <dependency><groupId>org.springdoc</groupId><artifactId>springdoc-openapi-starter-webmvc-ui</artifactId><version>${springdoc.version}</version></dependency>
+        <!-- 与 springdoc 3.3.0 传递版本一致：供跨模块 Controller 编写 OpenAPI 注解。 -->
+        <dependency><groupId>io.swagger.core.v3</groupId><artifactId>swagger-annotations</artifactId><version>3.0.0</version></dependency>
         </dependencies>
     </dependencyManagement>
 

@@ -4,42 +4,91 @@
 <mapper namespace="io.yunxi.app.observability.TraceStoreMapper">
 
     <!-- ${table} 来自部署配置 yunxi.trace.table，调用方已白名单校验；其余参数一律 #{} 预编译绑定。 -->
+    <resultMap id="TraceStoreRowMap" type="io.yunxi.app.observability.TraceStoreRow">
+        <constructor>
+            <arg column="trace_id" javaType="string"/>
+            <arg column="tenant_id" javaType="string"/>
+            <arg column="user_id" javaType="string"/>
+            <arg column="session_id" javaType="string"/>
+            <arg column="created_at" javaType="string"/>
+            <arg column="spans_json" javaType="string"/>
+            <arg column="span_count" javaType="_int"/>
+            <arg column="status" javaType="string"/>
+            <arg column="error_count" javaType="_int"/>
+            <arg column="duration_ms" javaType="_long"/>
+            <arg column="root_error" javaType="string"/>
+            <arg column="entry_name" javaType="string"/>
+            <arg column="source" javaType="string"/>
+        </constructor>
+    </resultMap>
+
+    <resultMap id="TraceSummaryRowMap" type="io.yunxi.app.observability.TraceSummaryRow">
+        <constructor>
+            <arg column="trace_id" javaType="string"/>
+            <arg column="tenant_id" javaType="string"/>
+            <arg column="user_id" javaType="string"/>
+            <arg column="session_id" javaType="string"/>
+            <arg column="created_at" javaType="string"/>
+            <arg column="span_count" javaType="_int"/>
+            <arg column="status" javaType="string"/>
+            <arg column="error_count" javaType="_int"/>
+            <arg column="duration_ms" javaType="_long"/>
+            <arg column="root_error" javaType="string"/>
+            <arg column="entry_name" javaType="string"/>
+            <arg column="source" javaType="string"/>
+        </constructor>
+    </resultMap>
+
+    <sql id="TraceColumns">
+        trace_id, tenant_id, user_id, session_id, created_at, spans_json, span_count,
+        status, error_count, duration_ms, root_error, entry_name, source
+    </sql>
+
     <insert id="upsert">
-        INSERT INTO ${table} (trace_id, tenant_id, user_id, session_id, created_at, spans_json, span_count)
+        INSERT INTO ${table} (trace_id, tenant_id, user_id, session_id, created_at, spans_json, span_count,
+                              status, error_count, duration_ms, root_error, entry_name, source)
         VALUES (#{trace.traceId}, #{trace.tenantId}, #{trace.userId},
-                #{trace.sessionId}, #{trace.createdAt}, #{trace.spansJson}, #{trace.spanCount})
+                #{trace.sessionId}, #{trace.createdAt}, #{trace.spansJson}, #{trace.spanCount},
+                #{trace.status}, #{trace.errorCount}, #{trace.durationMs},
+                #{trace.rootError}, #{trace.entryName}, #{trace.source})
         ON CONFLICT (trace_id) DO UPDATE
         SET tenant_id = EXCLUDED.tenant_id,
             user_id = EXCLUDED.user_id,
             session_id = EXCLUDED.session_id,
             created_at = EXCLUDED.created_at,
             spans_json = EXCLUDED.spans_json,
-            span_count = EXCLUDED.span_count
+            span_count = EXCLUDED.span_count,
+            status = EXCLUDED.status,
+            error_count = EXCLUDED.error_count,
+            duration_ms = EXCLUDED.duration_ms,
+            root_error = EXCLUDED.root_error,
+            entry_name = EXCLUDED.entry_name,
+            source = EXCLUDED.source
     </insert>
 
-    <select id="findById" resultType="io.yunxi.app.observability.TraceStoreRow">
-        SELECT trace_id, tenant_id, user_id, session_id, created_at, spans_json, span_count
+    <select id="findById" resultMap="TraceStoreRowMap">
+        SELECT <include refid="TraceColumns"/>
         FROM ${table}
         WHERE trace_id = #{traceId}
     </select>
 
-    <!-- tenant_id 强制过滤（红线：不提供跨租户全量查询）；其余条件可选；
-         created_at 存 ISO-8601 字符串，同格式下字典序与时间序一致。
-         列表只投影概要列，不读 spans_json 正文（正文经单条详情按需获取）。 -->
-    <select id="query" resultType="io.yunxi.app.observability.TraceSummaryRow">
-        SELECT trace_id, tenant_id, user_id, session_id, created_at, span_count
+    <!-- tenant_id 强制过滤（红线：不提供跨租户全量查询）；列表只投影概要列不读 spans_json 正文。 -->
+    <select id="query" resultMap="TraceSummaryRowMap">
+        SELECT trace_id, tenant_id, user_id, session_id, created_at, span_count,
+               status, error_count, duration_ms, root_error, entry_name, source
         FROM ${table}
         WHERE tenant_id = #{q.tenantId}
         <if test="q.userId != null">AND user_id = #{q.userId}</if>
         <if test="q.sessionId != null">AND session_id = #{q.sessionId}</if>
         <if test="q.from != null">AND created_at &gt;= #{q.fromText}</if>
         <if test="q.to != null">AND created_at &lt;= #{q.toText}</if>
+        <if test="q.status != null and q.status != ''">AND status = #{q.status}</if>
+        <if test="q.hasErrorOnly">AND error_count &gt; 0</if>
         ORDER BY created_at DESC
         LIMIT #{q.limit} OFFSET #{q.offset}
     </select>
 
-    <!-- 保留期清理：运维全表操作，不做租户过滤。主键子查询分批删除，
-         避免单条 DELETE 全量扫描删大表造成的长事务与长时间行锁。 -->
+    <!-- 保留期清理：运维全表操作，主键子查询分批删除防长事务与长锁。 -->
     <delete id="purgeBefore">
         DELETE FROM ${table}
         WHERE trace_id IN (

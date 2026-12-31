@@ -1,31 +1,30 @@
 package io.yunxi.app;
 
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
+import org.springframework.security.authentication.AuthenticationProvider;
+import org.springframework.security.authentication.dao.DaoAuthenticationProvider;
+import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
+import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
+import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.core.userdetails.User;
+import org.springframework.security.core.userdetails.UserDetailsService;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.access.intercept.AuthorizationFilter;
+import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+
 import io.yunxi.app.config.IdentityProperties;
 import io.yunxi.config.ConfigCenter;
 import io.yunxi.observability.AuditSink;
 import io.yunxi.runtime.ProtocolUserIdResolver;
 import io.yunxi.runtime.tenant.TenantIdentityResolver;
 import jakarta.servlet.http.HttpServletResponse;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.HttpMethod;
-import org.springframework.boot.context.properties.EnableConfigurationProperties;
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Configuration;
-import org.springframework.security.config.annotation.web.builders.HttpSecurity;
-import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
-import org.springframework.security.config.Customizer;
-import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
-import org.springframework.security.config.http.SessionCreationPolicy;
-import org.springframework.security.core.userdetails.User;
-import org.springframework.security.core.userdetails.UserDetails;
-import org.springframework.security.core.userdetails.UserDetailsService;
-import org.springframework.security.authentication.AuthenticationProvider;
-import org.springframework.security.authentication.dao.DaoAuthenticationProvider;
-import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
-import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.security.web.SecurityFilterChain;
-import org.springframework.security.web.access.intercept.AuthorizationFilter;
-import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 
 /**
  * 应用平面。平台安全配置。默认策略：
@@ -59,6 +58,14 @@ public class SecurityConfig {
     private final ApplicationCredentialAuthenticator credentialAuthenticator;
     /** 共享配置中心：供凭证过滤器查应用注册状态。 */
     private final ConfigCenter configCenter;
+
+    /** 第三方接口文档端点开关；关闭时不放行且 OpenApiConfig 不装配。 */
+    @Value("${API_DOCS_ENABLED:true}")
+    private boolean apiDocsEnabled;
+
+    /** Swagger UI 端点开关。 */
+    @Value("${SWAGGER_UI_ENABLED:true}")
+    private boolean swaggerUiEnabled;
 
     /** 注入安全属性、传统身份归一解析器、可插拔身份验签 SPI（dev/jwt）与审计出口。 */
     public SecurityConfig(SecurityProperties properties, ProtocolUserIdResolver userIdResolver,
@@ -103,23 +110,35 @@ public class SecurityConfig {
         http
                 .csrf(AbstractHttpConfigurer::disable)
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
-                .authorizeHttpRequests(auth -> auth
-                        .requestMatchers("/actuator/health").permitAll()
-                        // IM 渠道回调端点：真实性由框架 DingTalkCallbackCrypto 验签保证（非法签名控制器返回 401），
-                        // 不挂 HTTP Basic，避免机器人无法携带凭证；其余端点仍需认证。
-                        .requestMatchers("/api/channels/**").permitAll()
-                        // 管理控制台为独立前端部署（不随本服务分发静态资源），后端只提供 /v1/admin/** 数据 API；
-                        // 管理面：JWT 模式仅白名单管理员（ROLE_PLATFORM_ADMIN）可达；
-                        // Basic 平台用户经 userDetailsService 授予同角色，dev 行为不变。
-                        .requestMatchers("/v1/admin/**").hasRole("PLATFORM_ADMIN")
-                        // MCP 管理写端点与 /v1/admin/** 同级；列表只读仍允许已认证的应用凭证查询。
-                        .requestMatchers(HttpMethod.POST, "/api/mcp/servers", "/api/mcp/servers/*/refresh")
-                        .hasRole("PLATFORM_ADMIN")
-                        .requestMatchers(HttpMethod.PUT, "/api/mcp/servers/*/enabled")
-                        .hasRole("PLATFORM_ADMIN")
-                        .requestMatchers(HttpMethod.DELETE, "/api/mcp/servers")
-                        .hasRole("PLATFORM_ADMIN")
-                        .anyRequest().authenticated())
+                .authorizeHttpRequests(auth -> {
+                    auth.requestMatchers("/actuator/health").permitAll()
+                            // IM 渠道回调端点：真实性由框架 DingTalkCallbackCrypto 验签保证（非法签名控制器返回 401），
+                            // 不挂 HTTP Basic，避免机器人无法携带凭证；其余端点仍需认证。
+                            .requestMatchers("/api/channels/**").permitAll();
+                    // 第三方接口文档：只读 OpenAPI 规范与 Swagger UI，不包含管理面定义；可按开关关闭。
+                    if (apiDocsEnabled) {
+                        auth.requestMatchers("/v3/api-docs/**").permitAll();
+                    }
+                    if (swaggerUiEnabled) {
+                        auth.requestMatchers("/swagger-ui/**", "/swagger-ui.html").permitAll();
+                    }
+                    auth
+                            // 自助接入申请与一次性领证：匿名可达，但不含任何管理员能力；审批仍在 /v1/admin/**。
+                            .requestMatchers(HttpMethod.POST, "/v1/public/application-requests",
+                                    "/v1/public/application-requests/*/claim").permitAll()
+                            // 管理控制台为独立前端部署（不随本服务分发静态资源），后端只提供 /v1/admin/** 数据 API；
+                            // 管理面：JWT 模式仅白名单管理员（ROLE_PLATFORM_ADMIN）可达；
+                            // Basic 平台用户经 userDetailsService 授予同角色，dev 行为不变。
+                            .requestMatchers("/v1/admin/**").hasRole("PLATFORM_ADMIN")
+                            // MCP 管理写端点与 /v1/admin/** 同级；列表只读仍允许已认证的应用凭证查询。
+                            .requestMatchers(HttpMethod.POST, "/api/mcp/servers", "/api/mcp/servers/*/refresh")
+                            .hasRole("PLATFORM_ADMIN")
+                            .requestMatchers(HttpMethod.PUT, "/api/mcp/servers/*/enabled")
+                            .hasRole("PLATFORM_ADMIN")
+                            .requestMatchers(HttpMethod.DELETE, "/api/mcp/servers")
+                            .hasRole("PLATFORM_ADMIN")
+                            .anyRequest().authenticated();
+                })
                 // Basic 认证但不用默认 Entry Point：默认实现会在 401 上回写 WWW-Authenticate: Basic 质询头，
                 // 浏览器收到即弹原生登录框——与管理控制台自带的登录框形成两个登录入口。
                 // 管理面登录由控制台前端收集凭据后主动携带 Authorization 头，curl 等脚本客户端同样直接发凭证，

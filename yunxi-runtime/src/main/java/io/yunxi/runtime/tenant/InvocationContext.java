@@ -42,6 +42,8 @@ public record InvocationContext(
 
     /** 机构 scope 在 authClaims 中的键，与 JWT claim / 请求头同名，避免第二份命名约定。 */
     public static final String CLAIM_ORG_ID = "org_id";
+    /** 行政区划 scope 在 authClaims 中的键（通用归属维度，与 org_id/site_id 同构）。 */
+    public static final String CLAIM_REGION_ID = "region_id";
     /** 站点 scope 在 authClaims 中的键。 */
     public static final String CLAIM_SITE_ID = "site_id";
 
@@ -51,6 +53,9 @@ public record InvocationContext(
     public static final String CLAIM_REPORTED_ORG_NAME = "reported_org_name";
     /** 第三方自报用户展示名的独立键（未验签）。 */
     public static final String CLAIM_REPORTED_USER_NAME = "reported_user_name";
+
+    /** 服务端 HTTP 追踪桥接写入的完整 W3C traceparent 内部 claim（只由服务端请求属性填充，不接受外部同名头）。 */
+    public static final String CLAIM_OTEL_TRACEPARENT = "_otel_traceparent";
 
     private static final ThreadLocal<InvocationContext> CURRENT = new ThreadLocal<>();
 
@@ -68,6 +73,12 @@ public record InvocationContext(
     /** 机构 scope：从 authClaims 读取（唯一真相），无归属返回空串。 */
     public String orgId() {
         String value = authClaims.get(CLAIM_ORG_ID);
+        return value == null ? "" : value;
+    }
+
+    /** 行政区划 scope：从 authClaims 读取（唯一真相），无归属返回空串。 */
+    public String regionId() {
+        String value = authClaims.get(CLAIM_REGION_ID);
         return value == null ? "" : value;
     }
 
@@ -97,9 +108,17 @@ public record InvocationContext(
 
     /** 把调用身份的 org/site scope 注入 claims map；两值为空时不写入（fail-open 无 scope）。 */
     public static Map<String, String> scopeClaims(String orgId, String siteId) {
+        return scopeClaims(orgId, null, siteId);
+    }
+
+    /** 把调用身份的 org/region/site scope 注入 claims map；空值不写入（通用归属维度）。 */
+    public static Map<String, String> scopeClaims(String orgId, String regionId, String siteId) {
         Map<String, String> claims = new java.util.HashMap<>();
         if (orgId != null && !orgId.isBlank()) {
             claims.put(CLAIM_ORG_ID, orgId);
+        }
+        if (regionId != null && !regionId.isBlank()) {
+            claims.put(CLAIM_REGION_ID, regionId);
         }
         if (siteId != null && !siteId.isBlank()) {
             claims.put(CLAIM_SITE_ID, siteId);
@@ -115,7 +134,18 @@ public record InvocationContext(
      */
     public static Map<String, String> claimsWithReported(String orgId, String siteId,
             String reportedOrgId, String reportedOrgName, String reportedUserName) {
-        Map<String, String> claims = new java.util.HashMap<>(scopeClaims(orgId, siteId));
+        return claimsWithReported(orgId, null, siteId, reportedOrgId, reportedOrgName, reportedUserName);
+    }
+
+    /**
+     * 在验签 scope 之外并入通用行政区划归因与第三方自报展示名，得到完整 claims。
+     *
+     * <p>自报值写入独立键，不触碰 {@link #CLAIM_ORG_ID} / {@link #CLAIM_REGION_ID} / {@link #CLAIM_SITE_ID}；
+     * 空值不写入。region_id 仅用于用量归因统计，不参与权限 scope 判定。</p>
+     */
+    public static Map<String, String> claimsWithReported(String orgId, String regionId, String siteId,
+            String reportedOrgId, String reportedOrgName, String reportedUserName) {
+        Map<String, String> claims = new java.util.HashMap<>(scopeClaims(orgId, regionId, siteId));
         if (reportedOrgId != null && !reportedOrgId.isBlank()) {
             claims.put(CLAIM_REPORTED_ORG_ID, reportedOrgId);
         }

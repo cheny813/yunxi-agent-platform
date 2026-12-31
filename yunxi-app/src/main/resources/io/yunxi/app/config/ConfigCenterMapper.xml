@@ -25,6 +25,25 @@
         ON CONFLICT (kind, item_id) DO NOTHING
     </insert>
 
+    <!-- ${table} 来自部署配置 YUNXI_CONFIG_TABLE_PREFIX，非用户输入；其余参数一律 #{} 预编译绑定。 -->
+    <!-- 条件写入的 status / consumed / tokenHash 判断在数据库原子完成，避免多实例下重复审批或重复领证。 -->
+    <insert id="upsertRequestIfStatus">
+        INSERT INTO ${table} (kind, item_id, payload, updated_at)
+        VALUES (#{kind}, #{itemId}, #{payload}, #{updatedAt})
+        ON CONFLICT (kind, item_id) DO UPDATE
+        SET payload = EXCLUDED.payload, updated_at = EXCLUDED.updated_at
+        WHERE ${table}.payload::jsonb -&gt;&gt; 'status' = #{expectedStatus}
+    </insert>
+
+    <insert id="consumeClaimTokenIfUnused">
+        INSERT INTO ${table} (kind, item_id, payload, updated_at)
+        VALUES (#{kind}, #{itemId}, #{payload}, #{updatedAt})
+        ON CONFLICT (kind, item_id) DO UPDATE
+        SET payload = EXCLUDED.payload, updated_at = EXCLUDED.updated_at
+        WHERE ${table}.payload::jsonb -&gt;&gt; 'consumed' = 'false'
+          AND ${table}.payload::jsonb -&gt;&gt; 'tokenHash' = #{tokenHash}
+    </insert>
+
     <delete id="delete">
         DELETE FROM ${table} WHERE kind = #{kind} AND item_id = #{itemId}
     </delete>

@@ -2,7 +2,7 @@ package io.yunxi.app.billing;
 
 import io.yunxi.definition.Bill;
 import io.yunxi.definition.BillLine;
-import io.yunxi.definition.TokenPrice;
+import io.yunxi.definition.PriceVersion;
 import io.yunxi.definition.UsageRecord;
 import java.util.List;
 import org.apache.ibatis.annotations.Param;
@@ -18,22 +18,27 @@ public interface BillingMapper {
     /** 追加一条用量账本行。 */
     int appendUsage(@Param("table") String table, @Param("row") UsageRecord row);
 
-    /** 按账期 + scope + 模型查询用量行：orgId/modelId 空串表示不过滤；定宽 ISO 字典序即时间序。 */
-    List<UsageRecord> queryUsage(@Param("table") String table, @Param("tenantId") String tenantId,
-            @Param("orgId") String orgId, @Param("modelId") String modelId,
-            @Param("from") String from, @Param("to") String to);
+    /** 按账期 + 强制租户 + 可选维度过滤查询用量行：定宽 ISO 字典序即时间序。 */
+    List<UsageRecord> queryUsage(@Param("table") String table, @Param("q") UsageQueryFilter q);
+
+    /** 成本汇总查询：tenantId 为空时不加 tenant_id 条件（跨业务租户平台成本聚合由调用方校验权限）。 */
+    List<UsageRecord> queryUsageForSummary(@Param("table") String table, @Param("q") UsageQueryFilter q);
+
+    /** 按强制 tenant_id 与 trace_id 查询只读模型 token 投影（不含 request_preview）。 */
+    List<LedgerTraceUsageProjection> findLedgerByTraceId(@Param("table") String table,
+            @Param("tenantId") String tenantId, @Param("traceId") String traceId, @Param("limit") int limit);
 
     /** 追加一条价目版本行（不动旧版本）。 */
-    int insertPrice(@Param("table") String table, @Param("row") TokenPrice row);
+    int insertPrice(@Param("table") String table, @Param("row") PriceVersion row);
 
-    /** 改价：把同租户同模型同类别的当前生效版本（valid_to 为空）在 validFrom 处关闭。 */
+    /** 改价：把同租户同模型同指标的当前生效版本（valid_to 为空）在 validFrom 处关闭。 */
     int closeOpenPrice(@Param("table") String table, @Param("tenantId") String tenantId,
-            @Param("modelId") String modelId, @Param("tokenClass") String tokenClass,
+            @Param("modelId") String modelId, @Param("priceMetric") String priceMetric,
             @Param("validFrom") String validFrom, @Param("createdAt") String createdAt);
 
-    /** 列出某租户的全部价目版本；modelId/tokenClass 传 null 不过滤，按模型 + 类别 + validFrom 排序。 */
-    List<TokenPrice> listPrices(@Param("table") String table, @Param("tenantId") String tenantId,
-            @Param("modelId") String modelId, @Param("tokenClass") String tokenClass);
+    /** 列出某租户的全部价目版本；modelId/priceMetric 传 null 不过滤，按模型 + 指标 + validFrom 排序。 */
+    List<PriceVersion> listPrices(@Param("table") String table, @Param("tenantId") String tenantId,
+            @Param("modelId") String modelId, @Param("priceMetric") String priceMetric);
 
     /** 原子插入一张账单（账期 + scope 唯一冲突时返回 0，供幂等判定）。 */
     int insertBill(@Param("table") String table, @Param("bill") Bill bill);
@@ -41,7 +46,6 @@ public interface BillingMapper {
     /** 追加一条账单行。 */
     int insertBillLine(@Param("table") String table, @Param("billId") long billId,
             @Param("line") BillLine line);
-
     /** 按账期 + scope 读取既有账单（幂等命中）。 */
     Bill findBill(@Param("table") String table, @Param("tenantId") String tenantId,
             @Param("orgId") String orgId, @Param("from") String from, @Param("to") String to);

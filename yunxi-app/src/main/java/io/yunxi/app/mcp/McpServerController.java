@@ -17,6 +17,8 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -26,6 +28,7 @@ import org.springframework.web.bind.annotation.RestController;
  * 注册与注销会经 {@link NacosMcpRegistrationSource} 同步内存权威目录并回写 Nacos 全量快照。
  */
 @RestController
+@Tag(name = "MCP 服务器目录", description = "第三方应用可只读列出已注册 MCP 服务器；管理写操作不在第三方文档中")
 @RequestMapping("/api/mcp/servers")
 public class McpServerController {
 
@@ -75,6 +78,7 @@ public class McpServerController {
     }
 
     /** 列出当前内存权威目录中的全部 MCP 服务器（凭证字段掩码）。 */
+    @Operation(summary = "列出 MCP 服务器（只读）", description = "返回已注册 MCP 服务器目录，凭证字段已掩码；写操作仅管理员可用")
     @GetMapping
     public List<McpServerView> list() {
         return source.currentEntries().stream().map(McpServerView::from).toList();

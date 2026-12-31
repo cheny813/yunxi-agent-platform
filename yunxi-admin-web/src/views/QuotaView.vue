@@ -5,7 +5,7 @@ import { adminApi } from '../api/client'
 import { useTenants } from '../composables/useTenants'
 import TenantSelect from '../components/TenantSelect.vue'
 import IdentitySelect from '../components/IdentitySelect.vue'
-import type { OrgQuotaConfig, TenantQuotaConfig, UserQuotaConfig } from '../api/types'
+import type { AiBudgetConfig, AiScenePolicy, OrgQuotaConfig, TenantQuotaConfig, UserQuotaConfig } from '../api/types'
 
 const { sorted: tenants } = useTenants()
 const tenantId = ref('')
@@ -265,6 +265,146 @@ async function removeOrgQuota(row: OrgQuotaConfig) {
     }
   }
 }
+// ---- AI 场景预算与归因策略（非 Agent 直调模型计量场景）----
+const AI_SCENE_OPTIONS = [
+  { value: 'OPS_DIAGNOSIS', label: 'AI 故障诊断' },
+  { value: 'RECIPE_COPILOT', label: 'AI 食谱辅助' },
+  { value: 'DECISION_ASSIST', label: '决策辅助' },
+  { value: 'SMART_REPORT', label: '智能报表' },
+]
+const aiBudgets = ref<readonly AiBudgetConfig[]>([])
+const aiPolicies = ref<readonly AiScenePolicy[]>([])
+const aiPending = shallowRef(false)
+const aiBudgetDialog = shallowRef(false)
+const aiBudgetForm = reactive({
+  sceneCode: 'OPS_DIAGNOSIS',
+  costBearerType: 'PLATFORM' as 'PLATFORM' | 'TENANT' | 'ORG',
+  tenantId: 'yunxi-platform',
+  costBearerId: 'platform',
+  dailyTokenLimit: null as number | null,
+  dailyCostLimitYuan: null as number | null,
+  dailyCostReserveYuan: null as number | null,
+})
+
+const aiPolicyRows = computed(() => {
+  const policyMap = new Map(aiPolicies.value.map((p) => [p.sceneCode, p]))
+  return AI_SCENE_OPTIONS.map((opt) => {
+    const existing = policyMap.get(opt.value)
+    return {
+      sceneCode: opt.value,
+      label: opt.label,
+      costBearerType: existing?.costBearerType ?? (opt.value === 'AGENT_CHAT' ? 'TENANT' : 'PLATFORM'),
+      chargeMode: existing?.chargeMode
+        ?? (opt.value === 'AGENT_CHAT' ? 'CUSTOMER_BILLABLE' : 'PLATFORM_ABSORBED'),
+      customized: Boolean(existing),
+    }
+  })
+})
+
+async function loadAiBudgets() {
+  aiPending.value = true
+  try {
+    const [budgets, policies] = await Promise.all([
+      adminApi.aiCost.listBudgets(),
+      adminApi.aiCost.listScenePolicies(),
+    ])
+    aiBudgets.value = budgets
+    aiPolicies.value = policies
+  } catch (cause) {
+    ElMessage.error(cause instanceof Error ? cause.message : String(cause))
+  } finally {
+    aiPending.value = false
+  }
+}
+
+void loadAiBudgets()
+
+function openAiBudgetDialog() {
+  Object.assign(aiBudgetForm, {
+    sceneCode: 'OPS_DIAGNOSIS',
+    costBearerType: 'PLATFORM',
+    tenantId: 'yunxi-platform',
+    costBearerId: 'platform',
+    dailyTokenLimit: null,
+    dailyCostLimitYuan: null,
+    dailyCostReserveYuan: null,
+  })
+  aiBudgetDialog.value = true
+}
+
+const aiBudgetFormValid = computed(() =>
+  (aiBudgetForm.dailyTokenLimit !== null || aiBudgetForm.dailyCostLimitYuan !== null)
+  && (aiBudgetForm.costBearerType === 'PLATFORM'
+    || (aiBudgetForm.tenantId.trim().length > 0 && aiBudgetForm.tenantId.trim() !== 'yunxi-platform'))
+  && (aiBudgetForm.costBearerType !== 'ORG' || aiBudgetForm.costBearerId.trim().length > 0),
+)
+
+async function saveAiBudget() {
+  if (!aiBudgetFormValid.value) return
+  aiPending.value = true
+  try {
+    const type = aiBudgetForm.costBearerType
+    const scopeTenant = aiBudgetForm.tenantId.trim() || 'yunxi-platform'
+    const bearerId = type === 'PLATFORM' ? 'platform'
+      : type === 'TENANT' ? scopeTenant : aiBudgetForm.costBearerId.trim()
+    const budgetKey = type === 'PLATFORM' ? `${aiBudgetForm.sceneCode}:PLATFORM:platform`
+      : type === 'TENANT' ? `${aiBudgetForm.sceneCode}:TENANT:${scopeTenant}`
+      : `${aiBudgetForm.sceneCode}:ORG:${scopeTenant}:${bearerId}`
+    await adminApi.aiCost.putBudget({
+      budgetKey,
+      sceneCode: aiBudgetForm.sceneCode,
+      costBearerType: type,
+      tenantId: scopeTenant,
+      costBearerId: bearerId,
+      dailyTokenLimit: aiBudgetForm.dailyTokenLimit,
+      dailyCostLimitMicros: toMicros(aiBudgetForm.dailyCostLimitYuan),
+      dailyCostReserveMicros: toMicros(aiBudgetForm.dailyCostReserveYuan),
+    })
+    ElMessage.success('场景预算已保存（需全租户权限）')
+    aiBudgetDialog.value = false
+    await loadAiBudgets()
+  } catch (cause) {
+    ElMessage.error(cause instanceof Error ? cause.message : String(cause))
+  } finally {
+    aiPending.value = false
+  }
+}
+
+async function removeAiBudget(row: AiBudgetConfig) {
+  try {
+    await ElMessageBox.confirm(`确认删除场景预算 ${row.budgetKey}？删除后该桶不再单独限预算。`, '删除场景预算', { type: 'warning' })
+    await adminApi.aiCost.deleteBudget(row.budgetKey)
+    await loadAiBudgets()
+  } catch (cause) {
+    if (cause !== 'cancel' && cause !== 'close') {
+      ElMessage.error(cause instanceof Error ? cause.message : String(cause))
+    }
+  }
+}
+
+async function saveScenePolicy(row: { sceneCode: string; costBearerType: string; chargeMode: string }) {
+  try {
+    await adminApi.aiCost.putScenePolicy({
+      sceneCode: row.sceneCode,
+      costBearerType: row.costBearerType,
+      chargeMode: row.chargeMode,
+      actorType: aiPolicies.value.find((p) => p.sceneCode === row.sceneCode)?.actorType ?? null,
+    })
+    ElMessage.success(`场景 ${row.sceneCode} 策略已更新`)
+    await loadAiBudgets()
+  } catch (cause) {
+    ElMessage.error(cause instanceof Error ? cause.message : String(cause))
+  }
+}
+
+async function resetScenePolicy(sceneCode: string) {
+  try {
+    await adminApi.aiCost.deleteScenePolicy(sceneCode)
+    await loadAiBudgets()
+  } catch (cause) {
+    ElMessage.error(cause instanceof Error ? cause.message : String(cause))
+  }
+}
 </script>
 
 <template>
@@ -417,6 +557,104 @@ async function removeOrgQuota(row: OrgQuotaConfig) {
       </el-dialog>
     </template>
     <el-empty v-else description="请选择租户以管理配额" />
+
+    <div class="ai-budget-block">
+      <div class="section-head">
+        <h3 class="section-title">AI 直调场景预算（平台自耗内部预算）</h3>
+        <el-button type="primary" :loading="aiPending" @click="openAiBudgetDialog">新增场景预算</el-button>
+      </div>
+      <p class="hint">
+        用于非 Agent 链的模型直调（如 AI 故障诊断、食谱辅助、决策辅助、智能报表）。平台自耗场景默认由公司承担（只受这里的内部预算约束、不进客户账单）；被显式策略转嫁为客户计费的场景还会共享上方租户/机构配额桶。预算修改需全租户权限管理员。
+      </p>
+      <el-table :data="aiBudgets" v-loading="aiPending" stripe empty-text="暂无场景预算配置（未配置预算时按不额外限场景预算处理）">
+        <el-table-column prop="budgetKey" label="预算键" min-width="240" />
+        <el-table-column prop="sceneCode" label="场景" width="160" />
+        <el-table-column label="每日 token 上限" width="150">
+          <template #default="{ row }">{{ row.dailyTokenLimit ?? '不限' }}</template>
+        </el-table-column>
+        <el-table-column label="每日金额上限（元）" width="160">
+          <template #default="{ row }">{{ row.dailyCostLimitMicros != null ? toYuan(row.dailyCostLimitMicros) : '不限' }}</template>
+        </el-table-column>
+        <el-table-column label="单次预留（元）" width="130">
+          <template #default="{ row }">{{ row.dailyCostReserveMicros != null ? toYuan(row.dailyCostReserveMicros) : '默认 1' }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="90">
+          <template #default="{ row }">
+            <el-button link type="danger" @click="removeAiBudget(row)">删除</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+
+      <h4 class="section-title">场景成本承担策略覆盖</h4>
+      <p class="hint">
+        默认平台自耗类场景均为「平台承担 / 不进客户账单」。仅当显式覆盖为租户或机构承担并选择「客户计费」时才转嫁；无客户配额时直调成本桶上限请在此配置或上方客户配额中配置。
+      </p>
+      <el-table :data="aiPolicyRows" stripe size="small">
+        <el-table-column prop="label" label="场景" width="150" />
+        <el-table-column label="成本承担主体" width="160">
+          <template #default="{ row }">
+            <el-select v-model="row.costBearerType" size="small">
+              <el-option label="平台 PLATFORM" value="PLATFORM" />
+              <el-option label="租户 TENANT" value="TENANT" />
+              <el-option label="机构 ORG" value="ORG" />
+            </el-select>
+          </template>
+        </el-table-column>
+        <el-table-column label="计费模式" width="200">
+          <template #default="{ row }">
+            <el-select v-model="row.chargeMode" size="small">
+              <el-option label="平台承担（不进客户账单）" value="PLATFORM_ABSORBED" />
+              <el-option label="客户计费（进客户账单）" value="CUSTOMER_BILLABLE" />
+            </el-select>
+          </template>
+        </el-table-column>
+        <el-table-column label="状态" width="100">
+          <template #default="{ row }">{{ row.customized ? '已覆盖' : '默认' }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="150">
+          <template #default="{ row }">
+            <el-button link type="primary" @click="saveScenePolicy(row)">保存</el-button>
+            <el-button v-if="row.customized" link @click="resetScenePolicy(row.sceneCode)">恢复默认</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+
+      <el-dialog draggable v-model="aiBudgetDialog" title="新增场景预算" width="540px">
+        <el-form label-width="170px">
+          <el-form-item label="场景" required>
+            <el-select v-model="aiBudgetForm.sceneCode" style="width: 220px">
+              <el-option v-for="opt in AI_SCENE_OPTIONS" :key="opt.value" :label="opt.label" :value="opt.value" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="成本承担主体" required>
+            <el-select v-model="aiBudgetForm.costBearerType" style="width: 220px">
+              <el-option label="平台 PLATFORM" value="PLATFORM" />
+              <el-option label="租户 TENANT" value="TENANT" />
+              <el-option label="机构 ORG" value="ORG" />
+            </el-select>
+          </el-form-item>
+          <el-form-item v-if="aiBudgetForm.costBearerType !== 'PLATFORM'" label="作用域租户 ID" required>
+            <el-input v-model="aiBudgetForm.tenantId" placeholder="业务租户 ID" />
+          </el-form-item>
+          <el-form-item v-if="aiBudgetForm.costBearerType === 'ORG'" label="机构 ID" required>
+            <el-input v-model="aiBudgetForm.costBearerId" placeholder="机构 orgId" />
+          </el-form-item>
+          <el-form-item label="每日 token 上限">
+            <el-input-number v-model="aiBudgetForm.dailyTokenLimit" :min="1" :controls="false" class="limit-input" placeholder="不限" />
+          </el-form-item>
+          <el-form-item label="每日金额上限（元）">
+            <el-input-number v-model="aiBudgetForm.dailyCostLimitYuan" :min="0.01" :precision="4" :controls="false" class="limit-input" placeholder="不限" />
+          </el-form-item>
+          <el-form-item label="单次预留金额（元）">
+            <el-input-number v-model="aiBudgetForm.dailyCostReserveYuan" :min="0.01" :precision="4" :controls="false" class="limit-input" placeholder="默认 1 元" />
+          </el-form-item>
+        </el-form>
+        <template #footer>
+          <el-button @click="aiBudgetDialog = false">取消</el-button>
+          <el-button type="primary" :disabled="!aiBudgetFormValid" :loading="aiPending" @click="saveAiBudget">保存</el-button>
+        </template>
+      </el-dialog>
+    </div>
   </div>
 </template>
 
@@ -427,4 +665,5 @@ async function removeOrgQuota(row: OrgQuotaConfig) {
 .limit-input { width: 200px; }
 .limit-hint { color: var(--yunxi-muted); font-size: 12px; margin-left: 12px; }
 .org-hint { margin: 4px 0 10px; }
+.ai-budget-block { margin-top: 28px; }
 </style>

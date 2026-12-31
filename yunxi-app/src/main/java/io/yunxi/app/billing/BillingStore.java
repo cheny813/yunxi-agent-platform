@@ -2,8 +2,8 @@ package io.yunxi.app.billing;
 
 import io.yunxi.definition.Bill;
 import io.yunxi.definition.BillLine;
-import io.yunxi.definition.TokenClass;
-import io.yunxi.definition.TokenPrice;
+import io.yunxi.definition.PriceMetric;
+import io.yunxi.definition.PriceVersion;
 import java.util.List;
 import java.util.Objects;
 import java.util.regex.Pattern;
@@ -53,16 +53,16 @@ public class BillingStore {
     }
 
     /**
-     * 改价单事务：先关闭同键（租户 × 模型 × 类别）当前生效版本（valid_to = 新 valid_from），
+     * 改价单事务：先关闭同键（租户 × 模型 × 指标）当前生效版本（valid_to = 新 valid_from），
      * 再插入新版本；任一步失败整体回滚。
      *
      * @return 是否成功关闭了旧版本（false 表示此前无生效版本，为首次定价）
      */
-    public boolean writeVersion(TokenPrice newVersion) {
+    public boolean writeVersion(PriceVersion newVersion) {
         try (SqlSession session = sqlSessionFactory.openSession(false)) {
             BillingMapper mapper = session.getMapper(BillingMapper.class);
             mapper.closeOpenPrice(priceTable, newVersion.tenantId(), newVersion.modelId(),
-                    newVersion.tokenClass().name(), newVersion.validFrom(), newVersion.createdAt());
+                    newVersion.priceMetric().name(), newVersion.validFrom(), newVersion.createdAt());
             mapper.insertPrice(priceTable, newVersion);
             session.commit();
             return true;
@@ -71,12 +71,12 @@ public class BillingStore {
         }
     }
 
-    /** 列出某租户的全部价目版本；modelId/tokenClass 传 null 表示不过滤（modelId 空串过滤兜底价）。 */
-    public List<TokenPrice> listPrices(String tenantId, String modelId, TokenClass tokenClass) {
+    /** 列出某租户的全部价目版本；modelId/priceMetric 传 null 表示不过滤（modelId 空串过滤兜底价）。 */
+    public List<PriceVersion> listPrices(String tenantId, String modelId, PriceMetric priceMetric) {
         try (SqlSession session = sqlSessionFactory.openSession(true)) {
             return session.getMapper(BillingMapper.class)
                     .listPrices(priceTable, tenantId, modelId,
-                            tokenClass == null ? null : tokenClass.name());
+                            priceMetric == null ? null : priceMetric.name());
         }
     }
 

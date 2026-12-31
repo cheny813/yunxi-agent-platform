@@ -25,3 +25,15 @@ yunxi:
       # standalone 与 cluster 同一实现），供管理端 /v1/admin/traces 查询。
       # false 时不装配 SDK，框架中间件回退全局 no-op（零采集）。
       enabled: ${YUNXI_TRACE_INGEST_ENABLED:true}
+  billing:
+    platform-tenant-id: ${YUNXI_BILLING_PLATFORM_TENANT_ID:yunxi-platform}
+    platform-price-tenant-id: ${YUNXI_BILLING_PLATFORM_PRICE_TENANT_ID:${yunxi.billing.platform-tenant-id}}
+  admin-observability:
+    browser-ingest-enabled: ${YUNXI_BROWSER_TRACE_INGEST_ENABLED:true}
+    trace-flush-quiet-millis: ${YUNXI_TRACE_FLUSH_QUIET_MILLIS:2000}
+  diagnosis:
+    enabled: ${YUNXI_DIAGNOSIS_ENABLED:true}
+    model-id: ${YUNXI_DIAGNOSIS_MODEL_ID:}
+    timeout-seconds: ${YUNXI_DIAGNOSIS_TIMEOUT_SECONDS:45}
+    max-output-tokens: ${YUNXI_DIAGNOSIS_MAX_OUTPUT_TOKENS:1600}
+    max-concurrency: ${YUNXI_DIAGNOSIS_MAX_CONCURRENCY:8}

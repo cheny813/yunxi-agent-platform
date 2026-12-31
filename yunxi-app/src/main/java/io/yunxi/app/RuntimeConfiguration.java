@@ -519,12 +519,25 @@ public class RuntimeConfiguration {
      * span 经 {@link TraceStoreSpanProcessor} 落入轨迹存储，使管理端 /v1/admin/traces 查询有数据。
      * 关闭（yunxi.trace.ingest.enabled=false）时不装配本 bean，中间件回退全局默认 no-op，零采集。
      */
+    /** 多来源轨迹聚合器：SDK 处理器与浏览器上报控制器共用同一单实例缓冲。 */
+    @Bean(destroyMethod = "close")
+    public io.yunxi.app.observability.TraceAggregator traceAggregator(TraceStore traceStore,
+            io.yunxi.runtime.tenant.TenantConfig tenantConfig,
+            @org.springframework.beans.factory.annotation.Value(
+                    "${yunxi.admin-observability.trace-flush-quiet-millis:2000}") long quietMillis,
+            @org.springframework.beans.factory.annotation.Value(
+                    "${yunxi.billing.platform-tenant-id:yunxi-platform}") String platformTenantId) {
+        return new io.yunxi.app.observability.TraceAggregator(traceStore, quietMillis, 60_000L,
+                tenantConfig.defaultTenant(), platformTenantId);
+    }
+
     @Bean(destroyMethod = "close")
     @org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
             name = "yunxi.trace.ingest.enabled", havingValue = "true", matchIfMissing = true)
-    public SdkTracerProvider traceIngestTracerProvider(TraceStore traceStore) {
+    public SdkTracerProvider traceIngestTracerProvider(
+            io.yunxi.app.observability.TraceAggregator traceAggregator) {
         return SdkTracerProvider.builder()
-                .addSpanProcessor(new TraceStoreSpanProcessor(traceStore))
+                .addSpanProcessor(new TraceStoreSpanProcessor(traceAggregator))
                 .build();
     }
 
@@ -546,7 +559,9 @@ public class RuntimeConfiguration {
             io.yunxi.runtime.middleware.ResilienceThresholdsHolder resilienceThresholdsHolder,
             TenantAccessGuard tenantAccessGuard,
             org.springframework.beans.factory.ObjectProvider<OpenTelemetry> traceIngestOpenTelemetry,
-            ObjectProvider<io.yunxi.runtime.jev.JevGovernanceMiddleware> jevGovernanceMiddleware) {
+            ObjectProvider<io.yunxi.runtime.jev.JevGovernanceMiddleware> jevGovernanceMiddleware,
+            io.yunxi.app.observability.ActiveHttpSpanRegistry activeHttpSpanRegistry,
+            io.yunxi.runtime.tenant.TenantConfig tenantConfig) {
         // 协议无关横切中间件在此统一装配（租户准入 / 审计 / 追踪 / 人机协同 / 韧性 / 会话级工具组激活 / 租户配额 / 意图信号透传 / 调用者策略门）。
         // 所有协议（web / A2A / AG-UI / Chat Completions / IM 渠道）统一经此链；运行时装配点按 order 挂载。
         // 跨会话长期记忆已下沉为 AgentScope-Java 框架原生的 MEMORY.md（由框架组件扫描注册），
@@ -554,6 +569,9 @@ public class RuntimeConfiguration {
         // 轨迹采集桥开启时注入应用自有 SDK（span 落入轨迹存储）；关闭时无 bean，走全局默认 no-op。
         OpenTelemetry ingestOtel = traceIngestOpenTelemetry.getIfAvailable();
         List<MiddlewareBase> middlewares = new ArrayList<>(List.of(
+                new io.yunxi.app.observability.TraceContextBridgeMiddleware(
+                        ingestOtel != null ? ingestOtel : OpenTelemetry.noop(),
+                        activeHttpSpanRegistry, tenantConfig.defaultTenant()),
                 tenantQuotaMiddleware,
                 // 用量账本（order=99，常驻）：独立于配额配置，所有协议统一在模型调用结束落账本；
                 // 配了价目但未配配额的租户同样产生账本行，计费真相源不依赖配额闸门。
@@ -1026,6 +1044,16 @@ public class RuntimeConfiguration {
         return new UsageLedgerStore(dataSource, postgresProps.getTablePrefix());
     }
 
+    /** AI 诊断快照存储：与轨迹/配置同库，保存模型诊断结论快照与缓存 hash。 */
+    @Bean
+    public io.yunxi.app.diagnosis.DiagnosisStore diagnosisStore(
+            @org.springframework.beans.factory.annotation.Qualifier("configCenterDataSource")
+            javax.sql.DataSource dataSource,
+            ConfigCenterPostgresProperties postgresProps) {
+        return new io.yunxi.app.diagnosis.DiagnosisStore(dataSource,
+                postgresProps.getTablePrefix() + "diagnosis_record");
+    }
+
     /** 价目与账单存储：价目版本表与账单/账单行的读写（PostgreSQL，append-only + 不可变快照）。 */
     @Bean
     public BillingStore billingStore(
@@ -1053,8 +1081,78 @@ public class RuntimeConfiguration {
      * 在模型调用结束时把 input+output 落账本，挂入 {@code protocolAgnosticMiddlewares} 单一接线点。
      */
     @Bean
-    public UsageLedgerMiddleware usageLedgerMiddleware(UsageLedgerStore usageLedgerStore) {
-        return new UsageLedgerMiddleware(usageLedgerStore);
+    public UsageLedgerMiddleware usageLedgerMiddleware(UsageLedgerStore usageLedgerStore,
+            io.yunxi.app.billing.UsageAttributionResolver usageAttributionResolver,
+            io.yunxi.app.billing.UsageLedgerWriter usageLedgerWriter) {
+        return new UsageLedgerMiddleware(usageLedgerStore, usageAttributionResolver, usageLedgerWriter);
+    }
+
+    /** 活跃 HTTP span 注册表：传输层 Filter 登记真实 span 引用，运行时桥据此标记根错误。 */
+    @Bean
+    public io.yunxi.app.observability.ActiveHttpSpanRegistry activeHttpSpanRegistry() {
+        return new io.yunxi.app.observability.ActiveHttpSpanRegistry();
+    }
+
+    /** HTTP 传输层追踪 Filter：注册在 Spring Security 过滤链之前并开启异步支持，追踪关闭时不启用。 */
+    @Bean
+    public FilterRegistrationBean<io.yunxi.app.observability.HttpTraceContextFilter> httpTraceContextFilter(
+            org.springframework.beans.factory.ObjectProvider<OpenTelemetry> traceIngestOpenTelemetry,
+            io.yunxi.app.observability.ActiveHttpSpanRegistry activeHttpSpanRegistry) {
+        FilterRegistrationBean<io.yunxi.app.observability.HttpTraceContextFilter> registration =
+                new FilterRegistrationBean<>();
+        OpenTelemetry otel = traceIngestOpenTelemetry.getIfAvailable();
+        if (otel != null) {
+            registration.setFilter(new io.yunxi.app.observability.HttpTraceContextFilter(otel, activeHttpSpanRegistry));
+        }
+        registration.setEnabled(otel != null);
+        registration.setAsyncSupported(true);
+        registration.setOrder(org.springframework.core.Ordered.HIGHEST_PRECEDENCE + 10);
+        registration.addUrlPatterns("/*");
+        return registration;
+    }
+
+    /** 账本统一写入出口：fail-observable 落库，供 Agent 账本中间件与受治理直调共用。 */
+    @Bean
+    public io.yunxi.app.billing.UsageLedgerWriter usageLedgerWriter(UsageLedgerStore usageLedgerStore) {
+        return new io.yunxi.app.billing.UsageLedgerWriter(usageLedgerStore);
+    }
+
+    /** 用量归因解析器：内置默认自耗规则 + ConfigCenter 场景策略覆盖。 */
+    @Bean
+    public io.yunxi.app.billing.UsageAttributionResolver usageAttributionResolver(ConfigCenter configCenter,
+            @org.springframework.beans.factory.annotation.Value(
+                    "${yunxi.billing.platform-tenant-id:yunxi-platform}") String platformTenantId) {
+        return new io.yunxi.app.billing.UsageAttributionResolver(configCenter, platformTenantId);
+    }
+
+    /** 直调预算守卫：场景预算桶与共享客户配额桶预留-结算。 */
+    @Bean
+    public io.yunxi.app.billing.AiBudgetGuard aiBudgetGuard(ConfigCenter configCenter,
+            org.springframework.beans.factory.ObjectProvider<
+                    org.springframework.data.redis.core.StringRedisTemplate> redisProvider) {
+        return new io.yunxi.app.billing.AiBudgetGuard(configCenter, redisProvider);
+    }
+
+    /** 受治理模型直调入口：仅服务 Agent 洋葱链之外的模型调用，统一预算、计量落账与 OTel span。 */
+    @Bean
+    public io.yunxi.app.billing.GovernedModelInvoker governedModelInvoker(ConfigCenter configCenter,
+            io.yunxi.app.billing.PriceService priceService,
+            io.yunxi.app.billing.UsageLedgerWriter usageLedgerWriter,
+            io.yunxi.app.billing.UsageAttributionResolver usageAttributionResolver,
+            io.yunxi.app.billing.AiBudgetGuard aiBudgetGuard,
+            org.springframework.beans.factory.ObjectProvider<OpenTelemetry> traceIngestOpenTelemetry,
+            @org.springframework.beans.factory.annotation.Value(
+                    "${yunxi.billing.platform-tenant-id:yunxi-platform}") String platformTenantId,
+            @org.springframework.beans.factory.annotation.Value(
+                    "${yunxi.billing.platform-price-tenant-id:${yunxi.billing.platform-tenant-id:yunxi-platform}}")
+            String platformPriceTenantId,
+            @org.springframework.beans.factory.annotation.Value(
+                    "${yunxi.billing.governed-model-timeout-seconds:45}") long timeoutSeconds) {
+        return new io.yunxi.app.billing.GovernedModelInvoker(configCenter, priceService, usageLedgerWriter,
+                usageAttributionResolver, aiBudgetGuard, traceIngestOpenTelemetry.getIfAvailable(),
+                modelId -> io.agentscope.core.model.ModelRegistry.resolve(modelId),
+                new io.yunxi.app.billing.GovernedModelConfig(platformTenantId, platformPriceTenantId,
+                        timeoutSeconds, 2048));
     }
 
     /** 身份观测与机构目录存储：复用配置中心 DataSource 与表前缀（PostgreSQL，观测 upsert + 目录读写）。 */

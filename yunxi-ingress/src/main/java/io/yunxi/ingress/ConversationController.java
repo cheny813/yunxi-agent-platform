@@ -22,6 +22,8 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -39,6 +41,7 @@ import org.slf4j.LoggerFactory;
  * <p>本控制器是纯传输层：不含任何推理语义；身份、鉴权、横切关切由上游（SecurityConfig / 运行时中间件）承担。
  */
 @RestController
+@Tag(name = "会话消息", description = "平台统一会话入口，支持同步 JSON 与 SSE 流式响应")
 @RequestMapping("/api/conversations")
 public class ConversationController {
 
@@ -109,6 +112,7 @@ public class ConversationController {
      * <p>分片转发：请求显式携带 {@code agentId} 且非本实例拥有 → 转发至 owner {@code /api/conversations}（fail-open
      * 无 forwarder / 异常时本地兜底）。显式 agentId 缺失时无法路由，按现状本地处理。</p>
      */
+    @Operation(summary = "发送会话消息（同步）", description = "以 JSON 一次性返回本轮对话结果")
     @PostMapping(produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ConversationResponse> complete(@RequestBody ConversationRequest request) {
         ResponseEntity<String> forwarded = tryForward(request);
@@ -127,6 +131,7 @@ public class ConversationController {
      * {@code error} 命名事件，载荷为 {@link ConversationResponse}（status/errorCode/description 携带根因），
      * 随后正常关闭连接，使流式消费方能像非流式响应一样读到根因。
      */
+    @Operation(summary = "发送会话消息（SSE 流式）", description = "以 SSE 事件流逐帧下发本轮对话结果与状态")
     @PostMapping(value = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter stream(@RequestBody ConversationRequest request) {
         normalize(request);

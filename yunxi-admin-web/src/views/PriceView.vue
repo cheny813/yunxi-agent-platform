@@ -6,14 +6,24 @@ import { useTenants } from '../composables/useTenants'
 import TenantSelect from '../components/TenantSelect.vue'
 import IsoDateTimePicker from '../components/IsoDateTimePicker.vue'
 import { formatDateTime, isoToWallClock } from '../utils/format'
-import type { ModelCatalogView, TokenClass, TokenPrice } from '../api/types'
+import type { ModelCatalogView, PriceMetric, PriceVersion } from '../api/types'
+
+const METRIC_OPTIONS: { value: PriceMetric; label: string; unitLabel: string }[] = [
+  { value: 'INPUT_TOKENS', label: 'INPUT_TOKENS（输入 token）', unitLabel: '元 / 百万输入 token' },
+  { value: 'OUTPUT_TOKENS', label: 'OUTPUT_TOKENS（输出 token）', unitLabel: '元 / 百万输出 token' },
+  { value: 'CALLS', label: 'CALLS（模型调用次数）', unitLabel: '元 / 千次调用' },
+]
+
+function metricUnitLabel(metric: PriceMetric): string {
+  return METRIC_OPTIONS.find((opt) => opt.value === metric)?.unitLabel ?? ''
+}
 
 const { sorted: tenants } = useTenants()
 const tenantId = ref('')
-const tokenClassFilter = ref<'ALL' | TokenClass>('ALL')
+const priceMetricFilter = ref<'ALL' | PriceMetric>('ALL')
 const modelFilter = ref('')
 const catalog = ref<readonly ModelCatalogView[]>([])
-const prices = ref<readonly TokenPrice[]>([])
+const prices = ref<readonly PriceVersion[]>([])
 const pending = shallowRef(false)
 
 onMounted(async () => {
@@ -35,7 +45,7 @@ watch(
 const filteredPrices = computed(() =>
   prices.value.filter(
     (row) =>
-      (tokenClassFilter.value === 'ALL' || row.tokenClass === tokenClassFilter.value) &&
+      (priceMetricFilter.value === 'ALL' || row.priceMetric === priceMetricFilter.value) &&
       (modelFilter.value === '' || row.modelId === modelFilter.value),
   ),
 )
@@ -44,8 +54,8 @@ async function load() {
   if (!tenantId.value.trim()) return
   pending.value = true
   try {
-    const cls = tokenClassFilter.value === 'ALL' ? undefined : tokenClassFilter.value
-    prices.value = await adminApi.billing.listPrices(tenantId.value.trim(), cls)
+    const metric = priceMetricFilter.value === 'ALL' ? undefined : priceMetricFilter.value
+    prices.value = await adminApi.billing.listPrices(tenantId.value.trim(), metric)
   } catch (cause) {
     ElMessage.error(cause instanceof Error ? cause.message : String(cause))
   } finally {
@@ -53,7 +63,7 @@ async function load() {
   }
 }
 
-watch([tenantId, tokenClassFilter], () => void load())
+watch([tenantId, priceMetricFilter], () => void load())
 
 /** 价目与账本的 model_id 同一命名空间：路由决策产出的框架 id（provider:model）；多个逻辑名映射同一框架 id 时去重。 */
 const modelOptions = computed(() => {
@@ -71,19 +81,20 @@ const modelOptions = computed(() => {
 const dialogOpen = shallowRef(false)
 const form = reactive({
   modelId: '',
-  tokenClass: 'INPUT' as TokenClass,
-  pricePerMillion: null as number | null,
+  priceMetric: 'INPUT_TOKENS' as PriceMetric,
+  pricePerUnit: null as number | null,
   validFrom: '',
 })
+const formUnitLabel = computed(() => metricUnitLabel(form.priceMetric))
 const formValid = computed(
   () =>
-    form.pricePerMillion !== null && form.pricePerMillion >= 0 && form.validFrom.trim().length > 0,
+    form.pricePerUnit !== null && form.pricePerUnit >= 0 && form.validFrom.trim().length > 0,
 )
 
 function openDialog() {
   form.modelId = ''
-  form.tokenClass = 'INPUT'
-  form.pricePerMillion = null
+  form.priceMetric = 'INPUT_TOKENS'
+  form.pricePerUnit = null
   form.validFrom = ''
   dialogOpen.value = true
 }
@@ -91,9 +102,9 @@ function openDialog() {
 async function submit() {
   pending.value = true
   try {
-    await adminApi.billing.putPrice(tenantId.value.trim(), form.tokenClass, {
+    await adminApi.billing.putPrice(tenantId.value.trim(), form.priceMetric, {
       modelId: form.modelId,
-      pricePerMillion: form.pricePerMillion!,
+      pricePerUnit: form.pricePerUnit!,
       validFrom: form.validFrom.trim(),
     })
     dialogOpen.value = false
@@ -111,12 +122,14 @@ async function submit() {
   <div class="page">
     <div class="page-head">
       <h2>价目管理</h2>
+      <el-button size="small" @click="tenantId = 'yunxi-platform'; load()">平台成本价目主体（yunxi-platform）</el-button>
       <el-button :disabled="!tenantId" :loading="pending" @click="load">刷新</el-button>
     </div>
 
     <p class="hint">
-      价目是金额计算的唯一真相源，存于 DB 版本表（append-only），按「模型 × token 类别」计价：modelId
+      价目是金额计算的唯一真相源，存于 DB 版本表（append-only），按「模型 × 指标」计价：modelId
       为框架模型 id（provider:model，与用量账本 model_id / 路由决策同一命名空间）；留空表示租户默认兜底价（未精确配置的模型回退到它）。
+      指标决定单价单位量（INPUT_TOKENS / OUTPUT_TOKENS 为每百万 token，CALLS 为每千次模型调用）。
       改价 = 关闭同键旧版本 + 插入新版本（同一事务），历史永久保留供对账；按用量时刻以 [生效起点, 生效终点) 命中单价。
     </p>
 
@@ -128,10 +141,9 @@ async function submit() {
         placeholder="租户（必填）"
         :clearable="false"
       />
-      <el-select v-model="tokenClassFilter" class="class-filter">
-        <el-option label="全部类别" value="ALL" />
-        <el-option label="INPUT（输入）" value="INPUT" />
-        <el-option label="OUTPUT（输出）" value="OUTPUT" />
+      <el-select v-model="priceMetricFilter" class="class-filter">
+        <el-option label="全部指标" value="ALL" />
+        <el-option v-for="opt in METRIC_OPTIONS" :key="opt.value" :label="opt.label" :value="opt.value" />
       </el-select>
       <el-select v-model="modelFilter" class="model-filter" clearable filterable placeholder="全部模型">
         <el-option
@@ -155,8 +167,10 @@ async function submit() {
             <el-tag v-else type="warning" size="small">默认兜底价</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="tokenClass" label="类别" width="110" />
-        <el-table-column prop="pricePerMillion" label="单价 / 百万 token" min-width="160" />
+        <el-table-column prop="priceMetric" label="指标" width="150" />
+        <el-table-column label="单价" min-width="200">
+          <template #default="{ row }">{{ row.pricePerUnit }}（{{ metricUnitLabel(row.priceMetric) }}）</template>
+        </el-table-column>
         <el-table-column prop="validFrom" label="生效起点" min-width="200">
           <template #default="{ row }">{{ isoToWallClock(row.validFrom) }}</template>
         </el-table-column>
@@ -196,14 +210,13 @@ async function submit() {
             />
           </el-select>
         </el-form-item>
-        <el-form-item label="token 类别" required>
-          <el-select v-model="form.tokenClass" class="limit-input">
-            <el-option label="INPUT（输入）" value="INPUT" />
-            <el-option label="OUTPUT（输出）" value="OUTPUT" />
+        <el-form-item label="计费指标" required>
+          <el-select v-model="form.priceMetric" class="limit-input">
+            <el-option v-for="opt in METRIC_OPTIONS" :key="opt.value" :label="opt.label" :value="opt.value" />
           </el-select>
         </el-form-item>
-        <el-form-item label="单价 / 百万 token" required>
-          <el-input-number v-model="form.pricePerMillion" :min="0" :precision="6" :controls="false" class="limit-input" />
+        <el-form-item :label="formUnitLabel" required>
+          <el-input-number v-model="form.pricePerUnit" :min="0" :precision="6" :controls="false" class="limit-input" />
         </el-form-item>
         <el-form-item label="生效起点" required>
           <IsoDateTimePicker v-model="form.validFrom" placeholder="生效起点" />

@@ -99,6 +99,8 @@ public class BootstrapConfigController {
         result.put("groups", groups);
         result.put("defaultTenant", tenantConfig.defaultTenant());
         result.put("tenantEnabled", tenantConfig.enabled());
+        result.put("platformTenantId", environment.getProperty(
+                "yunxi.billing.platform-tenant-id", "yunxi-platform"));
         result.put("note", NOTE);
         return result;
     }

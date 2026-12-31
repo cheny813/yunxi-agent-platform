@@ -23,7 +23,8 @@ import reactor.core.publisher.Flux;
 /**
  * 用量账本中间件（协议无关横切，挂入 {@code protocolAgnosticMiddlewares} 单一接线点）。
  *
- * <p>职责单一：在每次模型调用结束时把 input+output 用量 append 到账本，作为计费唯一真相源。
+ * <p>职责单一：在每次模型调用结束时把该次调用 append 到账本，作为计费唯一真相源。
+ * 每次 {@code ModelCallEndEvent} 记 1 次调用；token 为 0 的调用同样落账，以支撑按次计价。
  * 与 {@code TenantQuotaMiddleware} 的差异——本中间件<strong>常驻</strong>，不看是否配置配额：
  * 配了价目但未配任何配额的租户同样产生账本行，否则无法计费。口径复用
  * {@link io.yunxi.app.tenant.TenantQuotaMiddleware#billableTokens(ModelCallEndEvent)} 的 input+output（子集不重复计）。
@@ -39,15 +40,23 @@ public class UsageLedgerMiddleware implements MiddlewareBase {
     private static final Logger log = LoggerFactory.getLogger(UsageLedgerMiddleware.class);
     /** 请求摘要最大长度（字符）。 */
     private static final int PREVIEW_MAX_CHARS = 200;
-    /** 落地失败累计（仅计入 WARN 日志，供运维检索；不阻断主链路）。 */
-    private final AtomicLong failureCount = new AtomicLong();
+    /** 归因解析器（共享策略与默认规则）。 */
+    private final UsageAttributionResolver attributionResolver;
+    /** 统一账本写入出口。 */
+    private final UsageLedgerWriter ledgerWriter;
 
-    /** 账本存储出口。 */
-    private final UsageLedgerStore store;
-
-    /** 注入账本存储构造中间件。 */
+    /** 便捷构造：按无策略覆盖的默认归因规则写入（等价 AGENT_CHAT 客户默认）。 */
     public UsageLedgerMiddleware(UsageLedgerStore store) {
-        this.store = store;
+        this(store, new UsageAttributionResolver(
+                new io.yunxi.config.InMemoryConfigCenter(), "yunxi-platform"),
+                new UsageLedgerWriter(store));
+    }
+
+    /** 生产装配构造：注入共享归因解析器与账本写入器。 */
+    public UsageLedgerMiddleware(UsageLedgerStore store, UsageAttributionResolver attributionResolver,
+            UsageLedgerWriter ledgerWriter) {
+        this.attributionResolver = attributionResolver;
+        this.ledgerWriter = ledgerWriter;
     }
 
     /** 只挂 Agent 调用入口扩展点（经 doOnNext 消费事件流，不改事件内容）。 */
@@ -74,32 +83,43 @@ public class UsageLedgerMiddleware implements MiddlewareBase {
         String userId = nullToEmpty(invocation.userId());
         String appId = nullToEmpty(invocation.appId());
         String orgId = invocation.orgId();
+        String regionId = invocation.regionId();
         String siteId = invocation.siteId();
-        String traceId = nullToEmpty(invocation.traceId());
+        String traceId = resolveTraceId(ctx, invocation);
         String requestPreview = extractPreview(input);
 
         return next.apply(input).doOnNext(event -> {
             if (!(event instanceof ModelCallEndEvent end)) {
                 return;
             }
-            long billable = io.yunxi.app.tenant.TenantQuotaMiddleware.billableTokens(end);
-            if (billable <= 0) {
-                return;
-            }
+            long inputTokens = end.getUsage() == null ? 0L : end.getUsage().getInputTokens();
+            long outputTokens = end.getUsage() == null ? 0L : (long) end.getUsage().getOutputTokens();
             // 模型决策在事件到达时读取：路由中间件在入口已写入 ctx，逐调用记录不裁决。
             String modelId = nullToEmpty(resolveModelId(ctx));
-            UsageRecord row = new UsageRecord(tenant, appId, orgId, siteId, userId,
-                    modelId, requestPreview,
-                    end.getUsage().getInputTokens(), (long) end.getUsage().getOutputTokens(),
-                    UsageLedgerStore.fixedWidth(Instant.now()), traceId, end.getReplyId());
             try {
-                store.append(row);
-            } catch (RuntimeException e) {
-                long failures = failureCount.incrementAndGet();
-                log.warn("[用量账本] 落库失败（已累计 {} 次），不中断调用：tenant={} trace={}：{}",
-                        failures, tenant, traceId, e.getMessage());
+                UsageAttribution attribution = attributionResolver.resolve("AGENT_CHAT", invocation,
+                        new UsageAttributionResolver.ContextHints(null, orgId, userId, null));
+                UsageRecord row = new UsageRecord(tenant, appId, orgId, regionId, siteId, userId,
+                        modelId, requestPreview, inputTokens, outputTokens,
+                        UsageLedgerStore.fixedWidth(Instant.now()), traceId, end.getReplyId(),
+                        attribution.actorType(), attribution.sceneCode(), attribution.costBearerType(),
+                        attribution.costBearerId(), attribution.chargeMode());
+                ledgerWriter.appendSafely(row);
+            } catch (IllegalArgumentException e) {
+                log.warn("[用量账本] 归因参数非法跳过该行（不中断模型流）：tenant={} trace={}：{}",
+                        tenant, traceId, e.getMessage());
             }
         });
+    }
+
+    /** 优先取追踪桥写入的 OTel traceId（与轨迹同源），缺失回退 InvocationContext.traceId。 */
+    static String resolveTraceId(RuntimeContext ctx, InvocationContext invocation) {
+        io.yunxi.app.observability.TraceIdHolder holder = ctx == null
+                ? null : ctx.get(io.yunxi.app.observability.TraceIdHolder.class);
+        if (holder != null && holder.traceId() != null && !holder.traceId().isBlank()) {
+            return holder.traceId();
+        }
+        return invocation == null ? "" : nullToEmpty(invocation.traceId());
     }
 
     /** 从调用上下文读取逐调用路由决策的框架模型 id；无决策返回 null（落库归一为空串）。 */

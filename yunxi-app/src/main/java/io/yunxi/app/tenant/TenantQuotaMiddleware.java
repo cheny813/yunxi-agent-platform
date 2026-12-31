@@ -94,19 +94,14 @@ public class TenantQuotaMiddleware implements MiddlewareBase {
     /**
      * token 计量脚本：INCRBY 本次模型调用增量（ARGV[1]）；键无 TTL（新键或已过期）时补 24h 固定窗口。
      */
-    private static final RedisScript<Long> INCRBY_TOKENS_SCRIPT = RedisScript.of(
-            "local v = redis.call('incrby', KEYS[1], ARGV[1])\n"
-                    + "if redis.call('ttl', KEYS[1]) < 0 then redis.call('expire', KEYS[1], 86400) end\nreturn v",
-            Long.class);
+    private static final RedisScript<Long> INCRBY_TOKENS_SCRIPT =
+            io.yunxi.app.billing.QuotaBucketRedis.INCRBY_TOKENS_SCRIPT;
     /**
      * 金额桶脚本（预留 / 结算共用）：INCRBY ARGV[1]（可为负）；结果 ≤0 时删键（桶重新开始，
      * 同时兜住「预留与结算之间恰好 24h 过期后负修正创建无 TTL 负键」的边界），其余情况无 TTL 时补 24h 窗口。
      */
-    private static final RedisScript<Long> COST_BUCKET_SCRIPT = RedisScript.of(
-            "local v = redis.call('incrby', KEYS[1], ARGV[1])\n"
-                    + "if v <= 0 then redis.call('del', KEYS[1])\n"
-                    + "elseif redis.call('ttl', KEYS[1]) < 0 then redis.call('expire', KEYS[1], 86400) end\nreturn v",
-            Long.class);
+    private static final RedisScript<Long> COST_BUCKET_SCRIPT =
+            io.yunxi.app.billing.QuotaBucketRedis.COST_BUCKET_SCRIPT;
 
     /** 供单测读取回退脚本原文（mock RedisTemplate 无法验证 Lua 内部语义）。 */
     static String decrementScript() {
@@ -298,18 +293,18 @@ public class TenantQuotaMiddleware implements MiddlewareBase {
         Flux<AgentEvent> metered = source.doOnNext(event -> {
             if (event instanceof ModelCallEndEvent end && end.getUsage() != null) {
                 long delta = billableTokens(end);
-                if (delta <= 0) {
-                    return;
+                if (delta > 0) {
+                    if (meterTenant) {
+                        safeExecute(tenantTokenKey(tenant), INCRBY_TOKENS_SCRIPT, String.valueOf(delta));
+                    }
+                    if (userTokenLimit != null) {
+                        safeExecute(userTokenKey(tenant, userId), INCRBY_TOKENS_SCRIPT, String.valueOf(delta));
+                    }
+                    if (meterOrg) {
+                        safeExecute(orgTokenKey(tenant, orgId), INCRBY_TOKENS_SCRIPT, String.valueOf(delta));
+                    }
                 }
-                if (meterTenant) {
-                    safeExecute(tenantTokenKey(tenant), INCRBY_TOKENS_SCRIPT, String.valueOf(delta));
-                }
-                if (userTokenLimit != null) {
-                    safeExecute(userTokenKey(tenant, userId), INCRBY_TOKENS_SCRIPT, String.valueOf(delta));
-                }
-                if (meterOrg) {
-                    safeExecute(orgTokenKey(tenant, orgId), INCRBY_TOKENS_SCRIPT, String.valueOf(delta));
-                }
+                // 按次计价时零 token 调用同样产生金额，不能因 delta=0 跳过实际金额累计。
                 if (meterCost) {
                     costAccumulated.addAndGet(resolveCallCost(tenant, ctx, end));
                 }

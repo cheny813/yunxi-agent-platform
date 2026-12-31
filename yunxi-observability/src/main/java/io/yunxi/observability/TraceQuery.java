@@ -3,15 +3,10 @@ package io.yunxi.observability;
 import java.time.Instant;
 
 /**
- * 轨迹查询条件：tenantId 强制非空（管理面查询红线），可选按 userId / sessionId / 时间范围收窄。
+ * 轨迹查询条件：tenantId 强制非空（管理面查询红线），可选按 userId / sessionId / 时间范围与状态收窄。
  *
- * @param tenantId 归属租户（必填）
- * @param userId 用户标识（可选）
- * @param sessionId 会话标识（可选）
- * @param from 起始时间（含，可选）
- * @param to 截止时间（含，可选）
- * @param offset 偏移量（>=0）
- * @param limit 每页条数（1~200）
+ * @param status 整体终态过滤（空串=不过滤，OK/ERROR 精确匹配根终态）
+ * @param hasErrorOnly true 时仅返回包含错误节点（errorCount > 0）的轨迹
  */
 public record TraceQuery(
         String tenantId,
@@ -20,12 +15,13 @@ public record TraceQuery(
         Instant from,
         Instant to,
         int offset,
-        int limit) {
+        int limit,
+        String status,
+        boolean hasErrorOnly) {
 
     /** 分页上限，防止无界扫描。 */
     public static final int MAX_LIMIT = 200;
 
-    /** 必填项与分页边界校验；from 晚于 to 时拒绝。 */
     public TraceQuery {
         if (tenantId == null || tenantId.isBlank()) {
             throw new IllegalArgumentException("tenantId 必填，轨迹查询不允许跨租户全量");
@@ -36,6 +32,16 @@ public record TraceQuery(
         if (from != null && to != null && from.isAfter(to)) {
             throw new IllegalArgumentException("时间范围非法: from 晚于 to");
         }
+        status = status == null ? "" : status.trim();
+        if (!status.isEmpty() && !"OK".equals(status) && !"ERROR".equals(status)) {
+            throw new IllegalArgumentException("非法轨迹状态过滤: " + status);
+        }
+    }
+
+    /** 兼容旧 7 参构造（不过滤状态）。 */
+    public TraceQuery(String tenantId, String userId, String sessionId, Instant from, Instant to,
+            int offset, int limit) {
+        this(tenantId, userId, sessionId, from, to, offset, limit, "", false);
     }
 
     /** 判断记录是否命中条件（不含分页）。 */
@@ -52,10 +58,22 @@ public record TraceQuery(
         if (from != null && (record.createdAt() == null || record.createdAt().isBefore(from))) {
             return false;
         }
-        return to == null || (record.createdAt() != null && !record.createdAt().isAfter(to));
+        if (to != null && (record.createdAt() == null || record.createdAt().isAfter(to))) {
+            return false;
+        }
+        if (!status.isEmpty() || hasErrorOnly) {
+            TraceSummaryProjector.Fields f = TraceSummaryProjector.summarize(record.spans());
+            if (!status.isEmpty() && !status.equals(f.status())) {
+                return false;
+            }
+            if (hasErrorOnly && f.errorCount() <= 0) {
+                return false;
+            }
+        }
+        return true;
     }
 
-    /** 定宽 ISO-8601 字符串形态的起始时间，供 SQL 按字符串列比较（与落库格式一致，字典序=时间序）。 */
+    /** 定宽 ISO-8601 字符串形态的起始时间，供 SQL 按字符串列比较。 */
     public String fromText() {
         return IsoTimestamps.fixedWidth(from);
     }

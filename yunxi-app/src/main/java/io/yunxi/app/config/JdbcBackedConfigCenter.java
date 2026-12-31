@@ -1,5 +1,6 @@
 package io.yunxi.app.config;
 
+import io.yunxi.config.ApplicationOnboardingStore;
 import io.yunxi.config.ConfigCenter;
 import io.yunxi.config.ConfigFragment;
 import io.yunxi.config.ConfigRevisionGate;
@@ -8,6 +9,9 @@ import io.yunxi.definition.AdminCredential;
 import io.yunxi.definition.AgentPermissionRuleset;
 import io.yunxi.definition.AgentRule;
 import io.yunxi.definition.AgentSpec;
+import io.yunxi.definition.ApplicationClaimToken;
+import io.yunxi.definition.ApplicationRegistrationRequest;
+import io.yunxi.definition.ApplicationRegistrationStatus;
 import io.yunxi.definition.CallerPolicy;
 import io.yunxi.definition.CustomAgentDefinition;
 import io.yunxi.definition.CustomAgentVersion;
@@ -24,8 +28,11 @@ import io.yunxi.fabric.CrossInstanceEventBus;
 import io.yunxi.fabric.CrossInstanceEvent;
 import io.yunxi.fabric.CrossInstanceEventType;
 import io.yunxi.runtime.Json;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -56,7 +63,7 @@ import org.slf4j.LoggerFactory;
  *
  * <p>生产配置的唯一 ConfigCenter 实现（全局唯一 Bean）；进程内实现仅用于测试代码，不在生产装配路径。
  */
-public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
+public class JdbcBackedConfigCenter implements ConfigCenter, ApplicationOnboardingStore, AutoCloseable {
 
     /** 配置中心加载/广播日志入口。 */
     private static final Logger log = LoggerFactory.getLogger(JdbcBackedConfigCenter.class);
@@ -84,6 +91,10 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
     private static final String KIND_USER_QUOTA = "user_quota";
     /** kind：机构聚合配额覆盖（管理端写入，运行时 TenantQuotaMiddleware 读）。 */
     private static final String KIND_ORG_QUOTA = "org_quota";
+    /** kind：AI 场景归因策略覆盖（管理端写入，归因解析器读）。 */
+    private static final String KIND_AI_SCENE_POLICY = "ai_scene_policy";
+    /** kind：AI 场景预算配置（管理端写入，受治理模型调用入口读）。 */
+    private static final String KIND_AI_BUDGET = "ai_budget";
     /** kind：模型目录条目（管理端写入，运行时经框架 ModelRegistry 翻译注册）。 */
     private static final String KIND_MODEL_CATALOG = "model_catalog";
     /** kind：租户级模型绑定（管理端写入，逐调用路由读）。 */
@@ -98,6 +109,10 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
     private static final String KIND_CUSTOM_AGENT = "custom_agent";
     /** 自定义 Agent 版本历史行的 kind 值（只追加）。 */
     private static final String KIND_CUSTOM_AGENT_VERSION = "custom_agent_version";
+    /** 第三方应用自助接入申请单的 kind 值。 */
+    private static final String KIND_ONBOARDING_REQUEST = "application_onboarding_request";
+    /** 一次性领取令牌的 kind 值（仅存 hash）。 */
+    private static final String KIND_ONBOARDING_CLAIM = "application_claim_token";
     /** 全局单行分配记录固定使用的 itemId。 */
     private static final String ALLOCATION_ID = "__global__";
 
@@ -143,6 +158,10 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
     private volatile Map<String, UserQuotaConfig> userQuotaConfigs = Map.of();
     /** 机构聚合配额覆盖镜像：key=tenantId:orgId。 */
     private volatile Map<String, OrgQuotaConfig> orgQuotaConfigs = Map.of();
+    /** AI 场景归因策略镜像：key=sceneCode。 */
+    private volatile Map<String, io.yunxi.definition.AiScenePolicy> aiScenePolicies = Map.of();
+    /** AI 场景预算配置镜像：key=budgetKey。 */
+    private volatile Map<String, io.yunxi.definition.AiBudgetConfig> aiBudgetConfigs = Map.of();
     /** 模型目录镜像：key=逻辑名。 */
     private volatile Map<String, ModelCatalogEntry> modelCatalog = Map.of();
     /** 租户模型绑定镜像：key=tenantId。 */
@@ -226,6 +245,10 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
                 UserQuotaConfig::itemId);
         orgQuotaConfigs = loadAll(KIND_ORG_QUOTA, OrgQuotaConfig.class,
                 OrgQuotaConfig::itemId);
+        aiScenePolicies = loadAll(KIND_AI_SCENE_POLICY, io.yunxi.definition.AiScenePolicy.class,
+                io.yunxi.definition.AiScenePolicy::itemId);
+        aiBudgetConfigs = loadAll(KIND_AI_BUDGET, io.yunxi.definition.AiBudgetConfig.class,
+                io.yunxi.definition.AiBudgetConfig::itemId);
         modelCatalog = loadAll(KIND_MODEL_CATALOG, ModelCatalogEntry.class,
                 ModelCatalogEntry::itemId);
         modelBindings = loadAll(KIND_MODEL_BINDING, ModelBinding.class,
@@ -488,13 +511,14 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
         lastSeenSeq = maxSeq;
     }
 
-    /** 租户族 kind 判定（与 reloadTenantImage 覆盖的 10 类一致）。 */
+    /** 租户族 kind 判定（与 reloadTenantImage 重载的配置类别保持一致）。 */
     private static boolean isTenantKind(String kind) {
         return KIND_TENANT.equals(kind) || KIND_APPLICATION.equals(kind)
                 || KIND_APPLICATION_CREDENTIAL.equals(kind) || KIND_IDENTITY_LINK.equals(kind)
                 || KIND_CALLER_POLICY.equals(kind) || KIND_ALLOCATION.equals(kind)
                 || KIND_TENANT_QUOTA.equals(kind) || KIND_USER_QUOTA.equals(kind)
                 || KIND_ORG_QUOTA.equals(kind)
+                || KIND_AI_SCENE_POLICY.equals(kind) || KIND_AI_BUDGET.equals(kind)
                 || KIND_MODEL_CATALOG.equals(kind) || KIND_MODEL_BINDING.equals(kind)
                 || KIND_AGENT_RULE.equals(kind);
     }
@@ -1004,6 +1028,70 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
         bumpRevision(ConfigRevisionGate.GROUP_TENANT);
     }
 
+    @Override
+    public void registerAiScenePolicy(io.yunxi.definition.AiScenePolicy policy) {
+        upsert(KIND_AI_SCENE_POLICY, policy.itemId(), policy);
+        synchronized (tenantImageLock) {
+            aiScenePolicies = plus(aiScenePolicies, policy.itemId(), policy);
+        }
+        broadcast(CrossInstanceEventType.TENANT_CONFIG_CHANGED);
+        bumpRevision(ConfigRevisionGate.GROUP_TENANT);
+    }
+
+    @Override
+    public Optional<io.yunxi.definition.AiScenePolicy> getAiScenePolicy(String sceneCode) {
+        ensureTenantFresh();
+        return Optional.ofNullable(aiScenePolicies.get(sceneCode));
+    }
+
+    @Override
+    public List<io.yunxi.definition.AiScenePolicy> listAiScenePolicies() {
+        ensureTenantFresh();
+        return List.copyOf(aiScenePolicies.values());
+    }
+
+    @Override
+    public void removeAiScenePolicy(String sceneCode) {
+        delete(KIND_AI_SCENE_POLICY, sceneCode);
+        synchronized (tenantImageLock) {
+            aiScenePolicies = minus(aiScenePolicies, sceneCode);
+        }
+        broadcast(CrossInstanceEventType.TENANT_CONFIG_CHANGED);
+        bumpRevision(ConfigRevisionGate.GROUP_TENANT);
+    }
+
+    @Override
+    public void registerAiBudgetConfig(io.yunxi.definition.AiBudgetConfig config) {
+        upsert(KIND_AI_BUDGET, config.itemId(), config);
+        synchronized (tenantImageLock) {
+            aiBudgetConfigs = plus(aiBudgetConfigs, config.itemId(), config);
+        }
+        broadcast(CrossInstanceEventType.TENANT_CONFIG_CHANGED);
+        bumpRevision(ConfigRevisionGate.GROUP_TENANT);
+    }
+
+    @Override
+    public Optional<io.yunxi.definition.AiBudgetConfig> getAiBudgetConfig(String budgetKey) {
+        ensureTenantFresh();
+        return Optional.ofNullable(aiBudgetConfigs.get(budgetKey));
+    }
+
+    @Override
+    public List<io.yunxi.definition.AiBudgetConfig> listAiBudgetConfigs() {
+        ensureTenantFresh();
+        return List.copyOf(aiBudgetConfigs.values());
+    }
+
+    @Override
+    public void removeAiBudgetConfig(String budgetKey) {
+        delete(KIND_AI_BUDGET, budgetKey);
+        synchronized (tenantImageLock) {
+            aiBudgetConfigs = minus(aiBudgetConfigs, budgetKey);
+        }
+        broadcast(CrossInstanceEventType.TENANT_CONFIG_CHANGED);
+        bumpRevision(ConfigRevisionGate.GROUP_TENANT);
+    }
+
     /** 注册（覆盖）模型目录条目：落库 + 更新镜像 + 广播 + 递增租户配置族版本（最新胜出）。 */
     @Override
     public void registerModelCatalogEntry(ModelCatalogEntry entry) {
@@ -1256,6 +1344,10 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
                 UserQuotaConfig::itemId);
         Map<String, OrgQuotaConfig> freshOrgQuota = loadAll(KIND_ORG_QUOTA, OrgQuotaConfig.class,
                 OrgQuotaConfig::itemId);
+        Map<String, io.yunxi.definition.AiScenePolicy> freshAiScenePolicy = loadAll(KIND_AI_SCENE_POLICY,
+                io.yunxi.definition.AiScenePolicy.class, io.yunxi.definition.AiScenePolicy::itemId);
+        Map<String, io.yunxi.definition.AiBudgetConfig> freshAiBudget = loadAll(KIND_AI_BUDGET,
+                io.yunxi.definition.AiBudgetConfig.class, io.yunxi.definition.AiBudgetConfig::itemId);
         Map<String, ModelCatalogEntry> freshModelCatalog = loadAll(KIND_MODEL_CATALOG,
                 ModelCatalogEntry.class, ModelCatalogEntry::itemId);
         Map<String, ModelBinding> freshModelBindings = loadAll(KIND_MODEL_BINDING,
@@ -1267,10 +1359,111 @@ public class JdbcBackedConfigCenter implements ConfigCenter, AutoCloseable {
             tenantQuotaConfigs = freshTenantQuota;
             userQuotaConfigs = freshUserQuota;
             orgQuotaConfigs = freshOrgQuota;
+            aiScenePolicies = freshAiScenePolicy;
+            aiBudgetConfigs = freshAiBudget;
             modelCatalog = freshModelCatalog;
             modelBindings = freshModelBindings;
             agentRules = freshAgentRules;
         }
+    }
+
+    /** 原子插入申请单；同 requestId 已存在时返回 false 且不覆盖。 */
+    @Override
+    public boolean insertRequestIfAbsent(ApplicationRegistrationRequest request) {
+        String json = write(request);
+        String ts = java.time.Instant.now().toString();
+        java.util.concurrent.atomic.AtomicBoolean inserted = new java.util.concurrent.atomic.AtomicBoolean(false);
+        try (SqlSession session = sqlSessionFactory.openSession(false)) {
+            ConfigCenterMapper mapper = session.getMapper(ConfigCenterMapper.class);
+            int n = mapper.insertIfAbsent(table, KIND_ONBOARDING_REQUEST, request.requestId(), json, ts);
+            if (n > 0) {
+                mapper.appendChange(table, KIND_ONBOARDING_REQUEST, request.requestId(), "UPSERT", ts);
+                inserted.set(true);
+            }
+            session.commit();
+        } catch (RuntimeException e) {
+            throw new IllegalStateException("原子写入申请单失败 id=" + request.requestId() + ": " + e.getMessage(), e);
+        }
+        return inserted.get();
+    }
+
+    /** 按申请单号直读 PostgreSQL 真相源。 */
+    @Override
+    public Optional<ApplicationRegistrationRequest> getRequest(String requestId) {
+        String json = readOne(KIND_ONBOARDING_REQUEST, requestId);
+        return json == null ? Optional.empty() : Optional.of(parse(json, ApplicationRegistrationRequest.class));
+    }
+
+    /** 列示全部申请单（按创建时间倒序）。 */
+    @Override
+    public List<ApplicationRegistrationRequest> listRequests() {
+        try (SqlSession session = sqlSessionFactory.openSession(true)) {
+            return session.getMapper(ConfigCenterMapper.class).loadAll(table, KIND_ONBOARDING_REQUEST).stream()
+                    .map(json -> parse(json, ApplicationRegistrationRequest.class))
+                    .sorted(Comparator.comparing(ApplicationRegistrationRequest::createdAt).reversed())
+                    .toList();
+        }
+    }
+
+    /** 仅当既有申请单状态等于期望状态时原子替换（防并发重复审批）。 */
+    @Override
+    public boolean compareAndSetRequestStatus(String requestId, ApplicationRegistrationStatus expected,
+            ApplicationRegistrationRequest updated) {
+        String json = write(updated);
+        String ts = java.time.Instant.now().toString();
+        java.util.concurrent.atomic.AtomicBoolean changed = new java.util.concurrent.atomic.AtomicBoolean(false);
+        try (SqlSession session = sqlSessionFactory.openSession(false)) {
+            ConfigCenterMapper mapper = session.getMapper(ConfigCenterMapper.class);
+            int n = mapper.upsertRequestIfStatus(table, KIND_ONBOARDING_REQUEST, requestId, json, ts,
+                    expected.name());
+            if (n > 0) {
+                mapper.appendChange(table, KIND_ONBOARDING_REQUEST, requestId, "UPSERT", ts);
+                changed.set(true);
+            }
+            session.commit();
+        } catch (RuntimeException e) {
+            throw new IllegalStateException("原子流转申请单失败 id=" + requestId + ": " + e.getMessage(), e);
+        }
+        return changed.get();
+    }
+
+    /** 保存或重签领取令牌（仅存 hash，不存明文）。 */
+    @Override
+    public void saveClaimToken(ApplicationClaimToken token) {
+        upsert(KIND_ONBOARDING_CLAIM, token.requestId(), token);
+    }
+
+    /** 按申请单号读取领取令牌。 */
+    @Override
+    public Optional<ApplicationClaimToken> getClaimToken(String requestId) {
+        String json = readOne(KIND_ONBOARDING_CLAIM, requestId);
+        return json == null ? Optional.empty() : Optional.of(parse(json, ApplicationClaimToken.class));
+    }
+
+    /** 仅当令牌未消费且 hash 匹配时原子标记消费（防并发重复领取）。 */
+    @Override
+    public boolean consumeClaimToken(String requestId, String tokenHash) {
+        ApplicationClaimToken current = getClaimToken(requestId).orElse(null);
+        if (current == null || current.consumed() || !MessageDigest.isEqual(
+                tokenHash.getBytes(StandardCharsets.UTF_8),
+                current.tokenHash().getBytes(StandardCharsets.UTF_8))) {
+            return false;
+        }
+        String json = write(current.consume());
+        String ts = java.time.Instant.now().toString();
+        java.util.concurrent.atomic.AtomicBoolean consumed = new java.util.concurrent.atomic.AtomicBoolean(false);
+        try (SqlSession session = sqlSessionFactory.openSession(false)) {
+            ConfigCenterMapper mapper = session.getMapper(ConfigCenterMapper.class);
+            int n = mapper.consumeClaimTokenIfUnused(table, KIND_ONBOARDING_CLAIM, requestId, json, ts, tokenHash);
+            if (n > 0) {
+                mapper.appendChange(table, KIND_ONBOARDING_CLAIM, requestId, "UPSERT", ts);
+                consumed.set(true);
+            }
+            session.commit();
+        } catch (RuntimeException e) {
+            throw new IllegalStateException("原子消费领取令牌失败 id=" + requestId + ": " + e.getMessage(), e);
+        }
+        return consumed.get();
     }
 
     /**

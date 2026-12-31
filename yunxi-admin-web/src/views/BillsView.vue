@@ -101,6 +101,8 @@ async function openDetail(tenant: string, billId: number) {
       账单是不可变快照：按账期 [起, 止) 与 scope 生成，同账期 + scope 重复生成返回既有账单（幂等）。
       金额由用量按命中价目以 BigDecimal 精确计算——价目按「模型 × token 类别」解析，精确模型未命中回退租户默认兜底价；
       明细行按机构 / 站点 / 用户 / 模型分组，可逐行对账。未命中价目的用量行会被标记，不按 0 静默吞掉。
+      账单仅汇总客户可计费（CUSTOMER_BILLABLE）用量；平台自耗（如 AI 诊断等平台内部调用）不进入客户账单，可在
+      <RouterLink to="/usage">「用量对账」</RouterLink> 查看平台自耗成本。
     </p>
 
     <div class="filters">

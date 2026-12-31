@@ -1,5 +1,8 @@
 package io.yunxi.config;
 
+import io.yunxi.definition.ApplicationClaimToken;
+import io.yunxi.definition.ApplicationRegistrationRequest;
+import io.yunxi.definition.ApplicationRegistrationStatus;
 import io.yunxi.definition.AgentPermissionRuleset;
 import io.yunxi.definition.AgentRule;
 import io.yunxi.definition.AgentSpec;
@@ -10,6 +13,8 @@ import io.yunxi.definition.IdentityLink;
 import io.yunxi.definition.ApplicationCredential;
 import io.yunxi.definition.RegisteredApplication;
 import io.yunxi.definition.Tenant;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -22,8 +27,12 @@ import java.util.concurrent.ConcurrentHashMap;
  * 解析 {@link AgentSpec} 时复用接口默认 {@link ConfigCenter#resolve}（模型由 ModelRoutingPolicy 按 agentId
  * 路由解析，不在此填充），本类不再重复实现。
  */
-public class InMemoryConfigCenter implements ConfigCenter {
+public class InMemoryConfigCenter implements ConfigCenter, ApplicationOnboardingStore {
 
+    /** 自助接入申请单表：key=requestId。 */
+    private final Map<String, ApplicationRegistrationRequest> registrationRequests = new ConcurrentHashMap<>();
+    /** 一次性领取令牌表：key=requestId。 */
+    private final Map<String, ApplicationClaimToken> claimTokens = new ConcurrentHashMap<>();
     /** 配置片段表：key=片段 id，value=配置片段。 */
     private final Map<String, ConfigFragment> fragments = new ConcurrentHashMap<>();
     /** 发布包 Agent 定义表：key=agentId，value=Agent 定义。 */
@@ -46,6 +55,10 @@ public class InMemoryConfigCenter implements ConfigCenter {
     private final Map<String, io.yunxi.definition.UserQuotaConfig> userQuotaConfigs = new ConcurrentHashMap<>();
     /** 机构聚合配额覆盖：key=tenantId:orgId。 */
     private final Map<String, io.yunxi.definition.OrgQuotaConfig> orgQuotaConfigs = new ConcurrentHashMap<>();
+    /** AI 场景归因策略覆盖：key=sceneCode。 */
+    private final Map<String, io.yunxi.definition.AiScenePolicy> aiScenePolicies = new ConcurrentHashMap<>();
+    /** AI 场景预算配置：key=budgetKey。 */
+    private final Map<String, io.yunxi.definition.AiBudgetConfig> aiBudgetConfigs = new ConcurrentHashMap<>();
     /** Agent 长期权限规则集表：key=agentId（即 ruleset.itemId()），value=权限规则集。 */
     private final Map<String, AgentPermissionRuleset> permissionRulesets = new ConcurrentHashMap<>();
     /** 模型目录条目表：key=逻辑名（即 entry.itemId()），value=目录条目。 */
@@ -367,6 +380,48 @@ public class InMemoryConfigCenter implements ConfigCenter {
         orgQuotaConfigs.remove(tenantId + ":" + orgId);
     }
 
+    /** 注册（覆盖）AI 场景归因策略（按 sceneCode 覆盖）。 */
+    @Override
+    public void registerAiScenePolicy(io.yunxi.definition.AiScenePolicy policy) {
+        aiScenePolicies.put(policy.itemId(), policy);
+    }
+
+    @Override
+    public java.util.Optional<io.yunxi.definition.AiScenePolicy> getAiScenePolicy(String sceneCode) {
+        return Optional.ofNullable(aiScenePolicies.get(sceneCode));
+    }
+
+    @Override
+    public java.util.List<io.yunxi.definition.AiScenePolicy> listAiScenePolicies() {
+        return aiScenePolicies.values().stream().toList();
+    }
+
+    @Override
+    public void removeAiScenePolicy(String sceneCode) {
+        aiScenePolicies.remove(sceneCode);
+    }
+
+    /** 注册（覆盖）AI 场景预算配置（按 budgetKey 覆盖）。 */
+    @Override
+    public void registerAiBudgetConfig(io.yunxi.definition.AiBudgetConfig config) {
+        aiBudgetConfigs.put(config.itemId(), config);
+    }
+
+    @Override
+    public java.util.Optional<io.yunxi.definition.AiBudgetConfig> getAiBudgetConfig(String budgetKey) {
+        return Optional.ofNullable(aiBudgetConfigs.get(budgetKey));
+    }
+
+    @Override
+    public java.util.List<io.yunxi.definition.AiBudgetConfig> listAiBudgetConfigs() {
+        return aiBudgetConfigs.values().stream().toList();
+    }
+
+    @Override
+    public void removeAiBudgetConfig(String budgetKey) {
+        aiBudgetConfigs.remove(budgetKey);
+    }
+
     /** 注册（覆盖）模型目录条目（按逻辑名覆盖，最新胜出）。 */
     @Override
     public void registerModelCatalogEntry(io.yunxi.definition.ModelCatalogEntry entry) {
@@ -504,5 +559,68 @@ public class InMemoryConfigCenter implements ConfigCenter {
                 .filter(version -> version.agentId().equals(agentId))
                 .sorted(java.util.Comparator.comparingInt(CustomAgentVersion::version))
                 .toList();
+    }
+
+    /** 原子插入申请单；同 requestId 已存在时不覆盖。 */
+    @Override
+    public boolean insertRequestIfAbsent(ApplicationRegistrationRequest request) {
+        return registrationRequests.putIfAbsent(request.requestId(), request) == null;
+    }
+
+    /** 按申请单号读取申请单。 */
+    @Override
+    public Optional<ApplicationRegistrationRequest> getRequest(String requestId) {
+        return Optional.ofNullable(registrationRequests.get(requestId));
+    }
+
+    /** 列示全部申请单（按创建时间倒序）。 */
+    @Override
+    public List<ApplicationRegistrationRequest> listRequests() {
+        return registrationRequests.values().stream()
+                .sorted(java.util.Comparator.comparing(ApplicationRegistrationRequest::createdAt).reversed())
+                .toList();
+    }
+
+    /** 仅当当前状态等于期望状态时原子流转。 */
+    @Override
+    public boolean compareAndSetRequestStatus(String requestId, ApplicationRegistrationStatus expected,
+            ApplicationRegistrationRequest updated) {
+        java.util.concurrent.atomic.AtomicBoolean changed = new java.util.concurrent.atomic.AtomicBoolean(false);
+        registrationRequests.computeIfPresent(requestId, (id, current) -> {
+            if (current.status() == expected) {
+                changed.set(true);
+                return updated;
+            }
+            return current;
+        });
+        return changed.get();
+    }
+
+    /** 保存或重签领取令牌（仅存 hash）。 */
+    @Override
+    public void saveClaimToken(ApplicationClaimToken token) {
+        claimTokens.put(token.requestId(), token);
+    }
+
+    /** 按申请单号读取领取令牌。 */
+    @Override
+    public Optional<ApplicationClaimToken> getClaimToken(String requestId) {
+        return Optional.ofNullable(claimTokens.get(requestId));
+    }
+
+    /** 仅当令牌未消费且 hash 匹配时原子标记消费。 */
+    @Override
+    public boolean consumeClaimToken(String requestId, String tokenHash) {
+        java.util.concurrent.atomic.AtomicBoolean consumed = new java.util.concurrent.atomic.AtomicBoolean(false);
+        claimTokens.computeIfPresent(requestId, (id, current) -> {
+            if (!current.consumed() && MessageDigest.isEqual(
+                    tokenHash.getBytes(StandardCharsets.UTF_8),
+                    current.tokenHash().getBytes(StandardCharsets.UTF_8))) {
+                consumed.set(true);
+                return current.consume();
+            }
+            return current;
+        });
+        return consumed.get();
     }
 }

@@ -3,17 +3,10 @@ package io.yunxi.observability;
 import java.time.Instant;
 
 /**
- * 可观测平面。轨迹列表项投影：不含 spans 正文，仅携带 span 数量。
+ * 可观测平面。轨迹列表项概要投影：不含 spans 正文。
  *
- * <p>列表页只需要概要维度；spans 正文体积大，逐页反序列化会放大查询与传输成本，
- * 正文经 {@link TraceStore#read(String)} 按需单条获取。</p>
- *
- * @param traceId   轨迹唯一标识
- * @param userId    用户标识
- * @param tenantId  归属租户
- * @param sessionId 会话标识
- * @param createdAt 轨迹创建时间
- * @param spanCount 轨迹包含的 span 数量
+ * <p>{@code status} 为整体终态（OK/ERROR），{@code errorCount} 为所有 ERROR span 数，
+ * 二者区分「整体失败」与「内部子节点失败但整体已恢复」。</p>
  */
 public record TraceSummary(
         String traceId,
@@ -21,5 +14,24 @@ public record TraceSummary(
         String tenantId,
         String sessionId,
         Instant createdAt,
-        int spanCount) {
+        int spanCount,
+        String status,
+        int errorCount,
+        long durationMs,
+        String rootError,
+        String entryName,
+        String source) {
+
+    public TraceSummary {
+        status = status == null || status.isBlank() ? "OK" : status;
+        rootError = rootError == null ? "" : rootError;
+        entryName = entryName == null ? "" : entryName;
+        source = source == null || source.isBlank() ? "agent" : source;
+    }
+
+    /** 兼容旧 6 参构造（默认正常概要）。 */
+    public TraceSummary(String traceId, String userId, String tenantId, String sessionId,
+            Instant createdAt, int spanCount) {
+        this(traceId, userId, tenantId, sessionId, createdAt, spanCount, "OK", 0, 0L, "", "", "agent");
+    }
 }

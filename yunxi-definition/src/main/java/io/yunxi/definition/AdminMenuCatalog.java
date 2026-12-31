@@ -14,7 +14,7 @@ public final class AdminMenuCatalog {
             "/tenants", "/quota", "/orgs", "/prices", "/bills", "/usage",
             "/identity-links", "/workspace-config", "/model-catalog",
             "/model-bindings", "/model-routing", "/resilience", "/durable-cutover",
-            "/jev-policy", "/database", "/deployment-config", "/audit", "/traces",
+            "/jev-policy", "/database", "/deployment-config", "/audit", "/traces", "/diagnostics",
             "/metrics", "/scheduled-runs", "/system", "/users", "/account");
 
     private AdminMenuCatalog() {

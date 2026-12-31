@@ -16,8 +16,8 @@ import io.yunxi.app.billing.PriceService;
 import io.yunxi.app.billing.UsageLedgerStore;
 import io.yunxi.definition.Bill;
 import io.yunxi.definition.BillLine;
-import io.yunxi.definition.TokenClass;
-import io.yunxi.definition.TokenPrice;
+import io.yunxi.definition.PriceMetric;
+import io.yunxi.definition.PriceVersion;
 import io.yunxi.definition.UsageRecord;
 import io.yunxi.observability.AdminAuditSink;
 import java.math.BigDecimal;
@@ -30,7 +30,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 /**
- * 计费管理端契约：价目写入（含模型维度）/历史、按账期生成账单/列表/详情、
+ * 计费管理端契约：价目写入（含模型与指标维度）/历史、按账期生成账单/列表/详情、
  * 用量查询（含模型过滤）三组端点，全部经服务层落到各真相源；变更落管理审计。
  */
 class BillingAdminControllerTest {
@@ -58,53 +58,55 @@ class BillingAdminControllerTest {
 
     @Test
     void putPrice_writesVersionWithModelAndEmitsAudit() throws Exception {
-        mockMvc.perform(put("/v1/admin/prices/t1/INPUT")
+        mockMvc.perform(put("/v1/admin/prices/t1/INPUT_TOKENS")
                         .contentType("application/json")
-                        .content("{\"modelId\": \"dashscope:qwen-plus\", \"pricePerMillion\": 2.50,"
+                        .content("{\"modelId\": \"dashscope:qwen-plus\", \"pricePerUnit\": 2.50,"
                                 + " \"validFrom\": \"2026-06-01T00:00:00Z\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.tenantId").value("t1"))
                 .andExpect(jsonPath("$.modelId").value("dashscope:qwen-plus"))
-                .andExpect(jsonPath("$.tokenClass").value("INPUT"));
+                .andExpect(jsonPath("$.priceMetric").value("INPUT_TOKENS"))
+                .andExpect(jsonPath("$.unitSize").value(1_000_000))
+                .andExpect(jsonPath("$.pricePerUnit").value(2.50));
 
-        verify(prices).write(eq("t1"), eq("dashscope:qwen-plus"), eq(TokenClass.INPUT),
+        verify(prices).write(eq("t1"), eq("dashscope:qwen-plus"), eq(PriceMetric.INPUT_TOKENS),
                 eq(new BigDecimal("2.50")), eq("2026-06-01T00:00:00Z"));
         verify(auditSink).emit(any());
     }
 
     @Test
     void putPrice_blankModelIdMeansTenantDefaultPrice() throws Exception {
-        mockMvc.perform(put("/v1/admin/prices/t1/INPUT")
+        mockMvc.perform(put("/v1/admin/prices/t1/INPUT_TOKENS")
                         .contentType("application/json")
-                        .content("{\"pricePerMillion\": 2.50, \"validFrom\": \"2026-06-01T00:00:00Z\"}"))
+                        .content("{\"pricePerUnit\": 2.50, \"validFrom\": \"2026-06-01T00:00:00Z\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.modelId").value(""));
 
-        verify(prices).write(eq("t1"), eq(""), eq(TokenClass.INPUT),
+        verify(prices).write(eq("t1"), eq(""), eq(PriceMetric.INPUT_TOKENS),
                 eq(new BigDecimal("2.50")), eq("2026-06-01T00:00:00Z"));
     }
 
     @Test
     void putPrice_rejectsIllegalModelId() throws Exception {
-        mockMvc.perform(put("/v1/admin/prices/t1/INPUT")
+        mockMvc.perform(put("/v1/admin/prices/t1/INPUT_TOKENS")
                         .contentType("application/json")
-                        .content("{\"modelId\": \"bad model!\", \"pricePerMillion\": 2.50,"
+                        .content("{\"modelId\": \"bad model!\", \"pricePerUnit\": 2.50,"
                                 + " \"validFrom\": \"2026-06-01T00:00:00Z\"}"))
                 .andExpect(status().isBadRequest());
     }
 
     @Test
     void listPrices_returnsHistoryWithModelFilter() throws Exception {
-        when(prices.history("t1", "m-a", TokenClass.INPUT)).thenReturn(List.of(
-                new TokenPrice("t1", "m-a", TokenClass.INPUT, new BigDecimal("2"),
+        when(prices.history("t1", "m-a", PriceMetric.INPUT_TOKENS)).thenReturn(List.of(
+                new PriceVersion("t1", "m-a", PriceMetric.INPUT_TOKENS, new BigDecimal("2"),
                         "2026-06-01T00:00:00Z", null, "2026-06-01T00:00:00Z")));
 
         mockMvc.perform(get("/v1/admin/prices/t1")
-                        .param("modelId", "m-a").param("tokenClass", "INPUT"))
+                        .param("modelId", "m-a").param("priceMetric", "INPUT_TOKENS"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].modelId").value("m-a"))
-                .andExpect(jsonPath("$[0].tokenClass").value("INPUT"))
-                .andExpect(jsonPath("$[0].pricePerMillion").value(2));
+                .andExpect(jsonPath("$[0].priceMetric").value("INPUT_TOKENS"))
+                .andExpect(jsonPath("$[0].pricePerUnit").value(2));
     }
 
     @Test
@@ -127,14 +129,15 @@ class BillingAdminControllerTest {
     void billDetail_returnsLinesWithModel() throws Exception {
         Bill bill = new Bill(7L, "t1", "orgA", "2026-06-01T00:00:00Z", "2026-07-01T00:00:00Z",
                 "CNY", new BigDecimal("2"), 0, "2026-07-01T00:00:00Z",
-                List.of(new BillLine(7L, "orgA", "s1", "u1", "m-a", 1000, 1000,
-                        new BigDecimal("2"), "INPUT@x")));
+                List.of(new BillLine(7L, "orgA", "s1", "u1", "m-a", 1000, 1000, 1,
+                        new BigDecimal("2"), "INPUT_TOKENS@x")));
         when(bills.detail(7L)).thenReturn(bill);
 
         mockMvc.perform(get("/v1/admin/bills/t1/7"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.lines[0].userId").value("u1"))
                 .andExpect(jsonPath("$.lines[0].modelId").value("m-a"))
+                .andExpect(jsonPath("$.lines[0].callCount").value(1))
                 .andExpect(jsonPath("$.lines[0].amount").value(2));
     }
 
@@ -154,5 +157,24 @@ class BillingAdminControllerTest {
                 .andExpect(jsonPath("$[0].modelId").value("m-a"))
                 .andExpect(jsonPath("$[0].requestPreview").value("帮我查一下今天的用量"))
                 .andExpect(jsonPath("$[0].inputTokens").value(100));
+    }
+
+    @Test
+    void queryUsageForwardsDimensionFiltersWhenPresent() throws Exception {
+        when(ledger.query(any(io.yunxi.app.billing.UsageQueryFilter.class))).thenReturn(List.of());
+        mockMvc.perform(get("/v1/admin/usage/t1")
+                        .param("chargeMode", "PLATFORM_ABSORBED")
+                        .param("sceneCode", "OPS_DIAGNOSIS")
+                        .param("costBearerType", "PLATFORM")
+                        .param("from", "2026-06-01T00:00:00Z")
+                        .param("to", "2026-07-01T00:00:00Z"))
+                .andExpect(status().isOk());
+
+        org.mockito.ArgumentCaptor<io.yunxi.app.billing.UsageQueryFilter> captor =
+                org.mockito.ArgumentCaptor.forClass(io.yunxi.app.billing.UsageQueryFilter.class);
+        verify(ledger).query(captor.capture());
+        org.assertj.core.api.Assertions.assertThat(captor.getValue().chargeMode())
+                .isEqualTo("PLATFORM_ABSORBED");
+        org.assertj.core.api.Assertions.assertThat(captor.getValue().tenantId()).isEqualTo("t1");
     }
 }

@@ -428,6 +428,46 @@ class AgentDefinitionLoaderTest {
         }
 
         @Override
+        public void registerAiScenePolicy(io.yunxi.definition.AiScenePolicy policy) {
+            delegate.registerAiScenePolicy(policy);
+        }
+
+        @Override
+        public java.util.Optional<io.yunxi.definition.AiScenePolicy> getAiScenePolicy(String sceneCode) {
+            return delegate.getAiScenePolicy(sceneCode);
+        }
+
+        @Override
+        public List<io.yunxi.definition.AiScenePolicy> listAiScenePolicies() {
+            return delegate.listAiScenePolicies();
+        }
+
+        @Override
+        public void removeAiScenePolicy(String sceneCode) {
+            delegate.removeAiScenePolicy(sceneCode);
+        }
+
+        @Override
+        public void registerAiBudgetConfig(io.yunxi.definition.AiBudgetConfig config) {
+            delegate.registerAiBudgetConfig(config);
+        }
+
+        @Override
+        public java.util.Optional<io.yunxi.definition.AiBudgetConfig> getAiBudgetConfig(String budgetKey) {
+            return delegate.getAiBudgetConfig(budgetKey);
+        }
+
+        @Override
+        public List<io.yunxi.definition.AiBudgetConfig> listAiBudgetConfigs() {
+            return delegate.listAiBudgetConfigs();
+        }
+
+        @Override
+        public void removeAiBudgetConfig(String budgetKey) {
+            delegate.removeAiBudgetConfig(budgetKey);
+        }
+
+        @Override
         public void registerPermissionRuleset(io.yunxi.definition.AgentPermissionRuleset ruleset) {
             delegate.registerPermissionRuleset(ruleset);
         }

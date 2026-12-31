@@ -26,7 +26,7 @@ class TraceStoreSpanProcessorTest {
 
     private final InMemoryTraceStore store = new InMemoryTraceStore();
     private final SdkTracerProvider provider =
-            SdkTracerProvider.builder().addSpanProcessor(new TraceStoreSpanProcessor(store)).build();
+            SdkTracerProvider.builder().addSpanProcessor(new TraceStoreSpanProcessor(store, 0L)).build();
     private final OpenTelemetry otel = OpenTelemetrySdk.builder().setTracerProvider(provider).build();
 
     @AfterEach
@@ -58,8 +58,8 @@ class TraceStoreSpanProcessorTest {
         TraceRecord record = store.read(parent.getSpanContext().getTraceId());
         assertEquals(parent.getSpanContext().getTraceId(), record.traceId());
         assertEquals("user-1", record.userId());
-        // 租户维度由 TenantEnrichingTraceStore 出口装饰器统一补齐，桥接点只透传空值。
-        assertEquals("", record.tenantId());
+        // 同步 onEnd 捕获已恢复的 InvocationContext 租户归属，后续 flush 不依赖 ThreadLocal。
+        assertEquals("tenant-a", record.tenantId());
         assertEquals(2, record.spans().size());
     }
 
@@ -86,19 +86,21 @@ class TraceStoreSpanProcessorTest {
         assertNull(store.read(child.getSpanContext().getTraceId()));
     }
 
-    /** 顶层结束后再到的迟到子 span 不复活轨迹（缓冲已随顶层 flush 移除）。 */
+    /** 根 span 结束后再到的迟到子 span 合并进同一轨迹全量快照，不丢弃也不重复计数。 */
     @Test
-    void lateChildAfterFlushDoesNotResurrectTrace() {
+    void lateChildAfterFlushIsMergedIntoSameTrace() {
         Tracer tracer = otel.getTracer("io.agentscope");
         Span parent = tracer.spanBuilder("invoke_agent example")
                 .setAttribute(OP_NAME, "invoke_agent")
                 .startSpan();
         parent.end();
-        Span lateChild = tracer.spanBuilder("chat model-a")
-                .setAttribute(OP_NAME, "chat")
-                .startSpan();
-        lateChild.end();
+        try (Scope ignored = parent.makeCurrent()) {
+            Span lateChild = tracer.spanBuilder("chat model-a")
+                    .setAttribute(OP_NAME, "chat")
+                    .startSpan();
+            lateChild.end();
+        }
         TraceRecord record = store.read(parent.getSpanContext().getTraceId());
-        assertEquals(1, record.spans().size());
+        assertEquals(2, record.spans().size());
     }
 }

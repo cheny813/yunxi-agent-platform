@@ -247,6 +247,30 @@ public interface ConfigCenter {
     /** 按租户 + 机构移除机构配额覆盖（若存在），该机构回到不限额。 */
     void removeOrgQuotaConfig(String tenantId, String orgId);
 
+    /** 注册（或覆盖）一条 AI 场景归因策略（key=sceneCode），跨实例持久化与广播。 */
+    void registerAiScenePolicy(io.yunxi.definition.AiScenePolicy policy);
+
+    /** 按场景码读取归因策略覆盖；未设置返回 empty。 */
+    java.util.Optional<io.yunxi.definition.AiScenePolicy> getAiScenePolicy(String sceneCode);
+
+    /** 列出全部 AI 场景归因策略覆盖（不可变快照）。 */
+    List<io.yunxi.definition.AiScenePolicy> listAiScenePolicies();
+
+    /** 移除 AI 场景归因策略覆盖，恢复内置默认归因规则。 */
+    void removeAiScenePolicy(String sceneCode);
+
+    /** 注册（或覆盖）一条场景预算配置（key=budgetKey），跨实例持久化与广播。 */
+    void registerAiBudgetConfig(io.yunxi.definition.AiBudgetConfig config);
+
+    /** 按 budgetKey 读取场景预算配置；未设置返回 empty。 */
+    java.util.Optional<io.yunxi.definition.AiBudgetConfig> getAiBudgetConfig(String budgetKey);
+
+    /** 列出全部场景预算配置（不可变快照）。 */
+    List<io.yunxi.definition.AiBudgetConfig> listAiBudgetConfigs();
+
+    /** 移除场景预算配置。 */
+    void removeAiBudgetConfig(String budgetKey);
+
     /**
      * 注册（或覆盖）一条模型目录条目（同逻辑名重复写入最新胜出），是模型目录的单一写入入口
      * （共享真相源）。共享后端实现持久化到独立 kind，保证多实例一致；非共享实现只在本实例生效。

@@ -1,21 +1,31 @@
 <script setup lang="ts">
 import { computed, shallowRef, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { adminApi } from '../api/client'
 import { useTraces } from '../composables/useTraces'
 import { useObservableTenants } from '../composables/useTenants'
 import TenantSelect from '../components/TenantSelect.vue'
 import PaginationBar from '../components/PaginationBar.vue'
+import TraceDetailPanel from '../components/TraceDetailPanel.vue'
 import { formatDateTime } from '../utils/format'
-import type { TraceRecord, TraceReplayEvent, TraceReplayResult } from '../api/types'
+import { notifyApiError } from '../utils/notifyError'
+import type { TraceReplayEvent, TraceReplayResult } from '../api/types'
 
-const { items, page, pageSize, hasNext, pending, error, tenantId, userId, sessionId, reload, goTo, resetToFirst, loadDetail } = useTraces()
+const {
+  items, page, pageSize, hasNext, pending, error,
+  tenantId, userId, sessionId, status, hasErrorOnly,
+  reload, goTo, resetToFirst,
+} = useTraces()
 const { tenants, config: bootstrapConfig, pending: bootstrapPending, error: bootstrapError, reload: reloadBootstrapConfig } = useObservableTenants()
+const route = useRoute()
 void reloadBootstrapConfig()
 
+const statusChoice = shallowRef('ALL')
+const directTraceId = shallowRef('')
 const detailOpen = shallowRef(false)
-const detail = shallowRef<TraceRecord | null>(null)
-const detailPending = shallowRef(false)
+const selectedTraceId = shallowRef('')
+const autoDiagnose = shallowRef(false)
 
 const replayOpen = shallowRef(false)
 const replayTraceId = shallowRef('')
@@ -25,10 +35,29 @@ const replayDone = shallowRef<TraceReplayResult['done'] | null>(null)
 
 const needsTenant = computed(() => !tenantId.value.trim())
 
-// 写入侧默认租户优先作为轨迹查询上下文，未登记调用产生的轨迹才不会被已登记租户遮住。
+function applyStatusChoice(choice: string) {
+  statusChoice.value = choice
+  if (choice === 'ERROR' || choice === 'OK') {
+    status.value = choice
+    hasErrorOnly.value = false
+  } else if (choice === 'PARTIAL_ERRORS') {
+    status.value = ''
+    hasErrorOnly.value = true
+  } else {
+    status.value = ''
+    hasErrorOnly.value = false
+  }
+  resetToFirst()
+}
+
 watch(
   [tenants, bootstrapConfig, bootstrapPending],
   ([list, bootstrap, isPending]) => {
+    const queryTenant = typeof route.query.tenantId === 'string' ? route.query.tenantId : ''
+    if (queryTenant && !tenantId.value) {
+      tenantId.value = queryTenant
+      return
+    }
     if (tenantId.value || isPending || !list.length) return
     const preferred = bootstrap
       ? (list.find((t) => t.tenantId === bootstrap.defaultTenant) ?? list[0])
@@ -38,21 +67,36 @@ watch(
   { immediate: true },
 )
 
-// 筛选条件变化后回第 1 页重查。
 watch([userId, sessionId], () => resetToFirst())
 
-async function openDetail(traceId: string) {
-  detailPending.value = true
+function openDetail(traceId: string, diagnose = false) {
+  selectedTraceId.value = traceId
+  autoDiagnose.value = diagnose
   detailOpen.value = true
-  try {
-    detail.value = await loadDetail(traceId)
-  } catch (cause) {
-    detailOpen.value = false
-    ElMessage.error(cause instanceof Error ? cause.message : String(cause))
-  } finally {
-    detailPending.value = false
-  }
 }
+
+function openDirectTrace() {
+  const id = directTraceId.value.trim()
+  if (!id) {
+    ElMessage.warning('请输入 Trace ID')
+    return
+  }
+  if (!tenantId.value.trim()) {
+    ElMessage.warning('请先选择该 Trace 归属的租户')
+    return
+  }
+  openDetail(id, false)
+}
+
+watch(
+  [tenantId, () => route.query.traceId],
+  ([tid, qTrace]) => {
+    if (typeof qTrace === 'string' && qTrace && tid) {
+      openDetail(qTrace, route.query.diagnose === '1')
+    }
+  },
+  { immediate: true },
+)
 
 function spanField(span: Record<string, unknown>, key: string): string {
   const value = span[key]
@@ -76,7 +120,7 @@ async function openReplay(traceId: string) {
     replayDone.value = result.done
   } catch (cause) {
     replayOpen.value = false
-    ElMessage.error(cause instanceof Error ? cause.message : String(cause))
+    notifyApiError(cause, { tenantId: tenantId.value })
   } finally {
     replayPending.value = false
   }
@@ -90,31 +134,52 @@ async function openReplay(traceId: string) {
       <el-button :disabled="needsTenant" @click="reload">刷新</el-button>
     </div>
 
-    <p class="hint">轨迹只按租户查询，单条读取也校验归属。未登记调用归属默认租户（下拉中标注「默认租户（未登记）」）。先选租户，再按用户或会话缩小范围，点击行查看 spans 详情，或在操作列回放该轮次。</p>
+    <p class="hint">
+      按业务租户查看端到端调用链（浏览器 fetch / HTTP 边界 / Agent 轮次 / 模型 / 工具）。状态列区分「整体失败」「部分异常（已自动恢复）」与「正常」；点行可查看瀑布图与一键 AI 诊断。
+    </p>
 
     <div class="filters">
       <TenantSelect v-model="tenantId" :tenants="tenants" class="tenant-select" placeholder="租户（必填）" />
-      <el-input v-model="userId" placeholder="按用户过滤" clearable />
-      <el-input v-model="sessionId" placeholder="按会话过滤" clearable />
+      <el-input v-model="userId" placeholder="按用户过滤" clearable class="filter-input" />
+      <el-input v-model="sessionId" placeholder="按会话过滤" clearable class="filter-input" />
+      <el-select :model-value="statusChoice" class="status-select" @change="applyStatusChoice">
+        <el-option label="全部状态" value="ALL" />
+        <el-option label="仅整体失败" value="ERROR" />
+        <el-option label="含内部异常节点" value="PARTIAL_ERRORS" />
+        <el-option label="仅整体成功" value="OK" />
+      </el-select>
+      <el-input v-model="directTraceId" placeholder="输入 Trace ID 直达" clearable class="trace-input" @keyup.enter="openDirectTrace" />
+      <el-button @click="openDirectTrace">按 Trace 打开</el-button>
     </div>
 
     <el-alert v-if="bootstrapError" :title="`默认租户配置加载失败，仅显示已登记租户：${bootstrapError}`" type="warning" show-icon class="alert" />
     <el-alert v-if="error" :title="error" type="error" show-icon class="alert" />
 
-    <el-empty v-if="needsTenant" description="请输入租户 ID 以查询轨迹" />
-    <el-table v-else :data="items" v-loading="pending" stripe empty-text="该租户暂无轨迹" @row-click="openDetail($event.traceId)">
-      <el-table-column prop="traceId" label="Trace ID" min-width="200" />
-      <el-table-column prop="userId" label="用户" min-width="140" />
-      <el-table-column prop="sessionId" label="会话" min-width="160" />
-      <el-table-column label="创建时间" min-width="180">
+    <el-empty v-if="needsTenant" description="请选择或输入租户 ID 以查询轨迹" />
+    <el-table v-else :data="items" v-loading="pending" stripe empty-text="该租户暂无符合过滤条件的轨迹" @row-click="openDetail($event.traceId)">
+      <el-table-column label="状态" width="150">
+        <template #default="{ row }">
+          <el-tag v-if="row.status === 'ERROR'" type="danger" size="small">失败</el-tag>
+          <el-tag v-else-if="row.errorCount > 0" type="warning" size="small">部分异常（已恢复）</el-tag>
+          <el-tag v-else type="success" size="small">正常</el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column prop="traceId" label="Trace ID" min-width="210" show-overflow-tooltip />
+      <el-table-column prop="entryName" label="入口" min-width="170" show-overflow-tooltip />
+      <el-table-column label="耗时" width="100">
+        <template #default="{ row }">{{ row.durationMs }} ms</template>
+      </el-table-column>
+      <el-table-column label="错误节点" width="90">
+        <template #default="{ row }">{{ row.errorCount }}</template>
+      </el-table-column>
+      <el-table-column prop="rootError" label="错误摘要" min-width="220" show-overflow-tooltip />
+      <el-table-column label="创建时间" min-width="170">
         <template #default="{ row }">{{ formatDateTime(row.createdAt) }}</template>
       </el-table-column>
-      <el-table-column label="Spans" width="90">
-        <template #default="{ row }">{{ row.spanCount ?? 0 }}</template>
-      </el-table-column>
-      <el-table-column label="操作" width="100">
+      <el-table-column label="操作" width="140" fixed="right">
         <template #default="{ row }">
-          <el-button size="small" @click.stop="openReplay(row.traceId)">回放</el-button>
+          <el-button size="small" link type="primary" @click.stop="openDetail(row.traceId, true)">诊断</el-button>
+          <el-button size="small" link @click.stop="openReplay(row.traceId)">回放</el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -127,15 +192,14 @@ async function openReplay(traceId: string) {
       @change="goTo"
     />
 
-    <el-dialog draggable v-model="detailOpen" :title="`轨迹详情 · ${detail?.traceId ?? ''}`" width="760px">
-      <el-descriptions v-if="detail" :column="2" border class="detail-desc">
-        <el-descriptions-item label="租户">{{ detail.tenantId }}</el-descriptions-item>
-        <el-descriptions-item label="用户">{{ detail.userId }}</el-descriptions-item>
-        <el-descriptions-item label="会话">{{ detail.sessionId }}</el-descriptions-item>
-        <el-descriptions-item label="创建时间">{{ formatDateTime(detail.createdAt) }}</el-descriptions-item>
-      </el-descriptions>
-      <div class="spans-title">Spans（结构化字段）</div>
-      <pre class="spans" v-loading="detailPending">{{ detail ? JSON.stringify(detail.spans, null, 2) : '' }}</pre>
+    <el-dialog draggable v-model="detailOpen" :title="`轨迹详情与诊断 · ${selectedTraceId}`" width="1120px">
+      <TraceDetailPanel
+        v-if="detailOpen && selectedTraceId"
+        :key="`${selectedTraceId}:${tenantId}:${autoDiagnose}`"
+        :trace-id="selectedTraceId"
+        :tenant-id="tenantId"
+        :auto-diagnose="autoDiagnose"
+      />
       <template #footer>
         <el-button @click="detailOpen = false">关闭</el-button>
       </template>
@@ -165,8 +229,8 @@ async function openReplay(traceId: string) {
 </template>
 
 <style scoped>
-.detail-desc { margin-bottom: 16px; }
-.spans-title { font-weight: 600; margin-bottom: 8px; }
-.spans { background: var(--yunxi-surface-2); padding: 12px; border-radius: var(--yunxi-radius-sm); max-height: 360px; overflow: auto; font-size: 12px; }
+.filter-input { width: 160px; }
+.status-select { width: 170px; }
+.trace-input { width: 250px; }
 .replay-summary { color: var(--yunxi-ink-2); font-size: 13px; margin-bottom: 12px; }
 </style>
